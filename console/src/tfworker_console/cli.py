@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -8,8 +9,9 @@ import click
 import pyotp
 import uvicorn
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError
 from tfworker.util.duration import parse_duration
+from uvicorn.config import STARTUP_FAILURE
 
 from . import db, version
 from .app import create_app
@@ -31,6 +33,18 @@ from .settings import ConfigError, ConsoleSettings, load_settings
 from .stores import load_stores
 
 
+def _database_problem(error: DBAPIError) -> str:
+    """The driver's first line; SQLAlchemy's own message adds the SQL and a link."""
+    lines = str(error.orig or error).strip().splitlines() or [type(error).__name__]
+    message = lines[0]
+    missing_table = "no such table" in message or (
+        type(error.orig).__name__ == "UndefinedTable"
+    )
+    if missing_table:
+        message += "; run `tfworker-console db upgrade` first"
+    return message
+
+
 class ConsoleGroup(click.Group):
     """Reports configuration and database errors as one line, exit 1."""
 
@@ -39,9 +53,8 @@ class ConsoleGroup(click.Group):
             return super().invoke(ctx)
         except ConfigError as e:
             raise click.ClickException(f"configuration: {e}") from None
-        except OperationalError as e:
-            # the driver's own message; SQLAlchemy's adds the SQL and a link
-            raise click.ClickException(f"database: {e.orig or e}") from None
+        except DBAPIError as e:
+            raise click.ClickException(f"database: {_database_problem(e)}") from None
 
 
 @click.group(cls=ConsoleGroup)
@@ -75,7 +88,9 @@ def serve(host, port, reload, demo) -> None:
     settings = load_settings()
     if reload:
         # the reloader builds the app in a child process, where a bad
-        # setting would be a traceback; build it once here to check first
+        # setting would be a traceback; build it once here to check first.
+        # This is development only: the check runs the app's startup work
+        # twice, and a setting broken while reloading is still a traceback.
         create_app(settings)
         uvicorn.run(
             APP, factory=True, host=settings.host, port=settings.port, reload=True
@@ -85,7 +100,15 @@ def serve(host, port, reload, demo) -> None:
     # build the app before serving, so a bad setting is reported, not raised
     # from inside the server's startup
     config.load()
-    uvicorn.Server(config).run()
+    server = uvicorn.Server(config)
+    # as uvicorn.run does: Ctrl-C is a clean stop, and a server that never
+    # started (a port in use, a failed startup) exits non-zero
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    if not server.started:
+        sys.exit(STARTUP_FAILURE)
 
 
 def _database_url(settings: ConsoleSettings) -> str:

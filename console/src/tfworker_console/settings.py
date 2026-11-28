@@ -96,7 +96,7 @@ def load_settings() -> ConsoleSettings:
         return ConsoleSettings()
     except ValidationError as e:
         raise ConfigError(
-            _problems(e, lambda loc: ENV_PREFIX + str(loc[0]).upper())
+            _problems(e, lambda loc: ENV_PREFIX + str(loc[0]).upper() if loc else "")
         ) from None
 
 
@@ -111,6 +111,8 @@ def load_config_file(path: str, variable: str, model: Type[Model]) -> Model:
         data = yaml.safe_load(Path(path).read_text())
     except OSError as e:
         raise ConfigError(f"{where}: {e.strerror or e}") from None
+    except UnicodeDecodeError:
+        raise ConfigError(f"{where}: not UTF-8 text") from None
     except yaml.YAMLError as e:
         mark = getattr(e, "problem_mark", None)
         at = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""

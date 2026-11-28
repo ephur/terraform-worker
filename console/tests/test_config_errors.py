@@ -4,7 +4,7 @@ from unittest import mock
 
 import pytest
 from click.testing import CliRunner
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from tfworker_console import cli
 from tfworker_console.app import create_app
@@ -17,10 +17,10 @@ from tfworker_console.stores import load_stores
 
 def run(*args):
     result = CliRunner().invoke(cli.main, list(args))
-    # a ClickException exits 1; anything else would leave an exception here
+    # a ClickException exits 1 through SystemExit; an uncaught error would
+    # be left in result.exception instead
     assert result.exit_code == 1, result.output
-    assert not isinstance(result.exception, ConfigError)
-    assert "Traceback" not in result.output
+    assert isinstance(result.exception, SystemExit), result.exception
     lines = result.output.strip().splitlines()
     assert len(lines) == 1, result.output
     assert lines[0].startswith("Error: ")
@@ -104,9 +104,57 @@ def test_unreachable_database(monkeypatch):
         assert run("db", "upgrade") == "Error: database: connection refused"
 
 
-def test_database_url_password_not_shown(monkeypatch):
-    monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "nosuch://u:hunter2@h/d")
+@pytest.mark.parametrize(
+    "url",
+    [
+        "nosuch://u:hunter2@h/d",
+        "postgresql://u:hunter2@h:abc/d",
+        # an unencoded @ and : put part of the password where the port goes
+        "postgresql://u:p@ss:hunter2@h/d",
+    ],
+)
+def test_database_url_password_not_shown(monkeypatch, url):
+    monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", url)
     assert "hunter2" not in run("db", "upgrade")
+
+
+def test_unparsable_port(monkeypatch):
+    monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "postgresql://u:pw@h:abc/d")
+    assert "cannot be parsed; check the port" in run("tokens", "list")
+
+
+def test_driver_errors_are_one_line(monkeypatch):
+    monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "sqlite://")
+    refused = OperationalError(
+        "SELECT 1", {}, Exception("connection failed: refused\n\tIs it running?")
+    )
+    with mock.patch("tfworker_console.cli.upgrade", side_effect=refused):
+        assert run("db", "upgrade") == "Error: database: connection failed: refused"
+
+
+def test_other_database_errors(monkeypatch):
+    monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "sqlite://")
+    bad = ProgrammingError("x", {}, Exception('invalid connection option "foo"'))
+    with mock.patch("tfworker_console.cli.upgrade", side_effect=bad):
+        assert run("db", "upgrade") == (
+            'Error: database: invalid connection option "foo"'
+        )
+
+
+def test_missing_tables_suggest_upgrading(monkeypatch):
+    # an empty SQLite database has no tables yet
+    monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "sqlite://")
+    assert run("users", "list") == (
+        "Error: database: no such table: users; "
+        "run `tfworker-console db upgrade` first"
+    )
+
+    class UndefinedTable(Exception):
+        pass
+
+    missing = ProgrammingError("x", {}, UndefinedTable('relation "users" missing'))
+    with mock.patch("tfworker_console.cli.upgrade", side_effect=missing):
+        assert run("db", "upgrade").endswith("run `tfworker-console db upgrade` first")
 
 
 FILES = [
@@ -162,6 +210,13 @@ def test_unreadable_file(tmp_path):
         load_stores(str(tmp_path))
 
 
+def test_not_utf8(tmp_path):
+    path = tmp_path / "groups.yaml"
+    path.write_bytes(b"\xff\xfe\x00binary")
+    with pytest.raises(ConfigError, match=r"GROUPS_FILE \(.*\): not UTF-8 text"):
+        load_groups(str(path))
+
+
 def test_empty_file(tmp_path):
     path = tmp_path / "empty.yaml"
     path.write_text("")
@@ -180,3 +235,22 @@ def test_roles_naming_an_unknown_group(tmp_path, monkeypatch):
         f"TFWORKER_CONSOLE_ROLES_FILE ({roles}): the mapping for 'ops': "
         "no deployment group named 'Nope'"
     )
+
+
+class TestServe:
+    @pytest.fixture
+    def server(self, monkeypatch):
+        monkeypatch.setenv("TFWORKER_CONSOLE_PORT", "8000")
+        with mock.patch("tfworker_console.cli.uvicorn.Server") as server:
+            yield server.return_value
+
+    def test_ctrl_c_is_a_clean_stop(self, server):
+        server.run.side_effect = KeyboardInterrupt
+        server.started = True
+        result = CliRunner().invoke(cli.main, ["serve"])
+        assert result.exit_code == 0, result.output
+
+    def test_a_server_that_never_started_fails(self, server):
+        server.started = False
+        result = CliRunner().invoke(cli.main, ["serve"])
+        assert result.exit_code == 3

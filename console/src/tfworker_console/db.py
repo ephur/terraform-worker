@@ -277,8 +277,16 @@ def engine_for(url: str) -> Engine:
     try:
         engine = create_engine(url, future=True)
     except ArgumentError as e:
-        # neither message repeats the URL, which can hold a password
+        # SQLAlchemy's messages here don't repeat the URL, which can hold a
+        # password
         raise ConfigError(f"TFWORKER_CONSOLE_DATABASE_URL: {e}") from None
+    except ValueError:
+        # such as a port that is not a number; its message can quote part of
+        # a password, so it is not repeated
+        raise ConfigError(
+            "TFWORKER_CONSOLE_DATABASE_URL cannot be parsed; check the port, and "
+            "URL-encode special characters in the user name and password"
+        ) from None
     except ImportError as e:
         raise ConfigError(
             f"TFWORKER_CONSOLE_DATABASE_URL: its driver is not installed ({e})"
