@@ -226,6 +226,14 @@ def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
                 region=settings.events_region,
             )
 
+    if not settings.demo and (
+        app.state.reconciler is None or not app.state.reconciler.stores
+    ):
+        log.warning(
+            "no stores are configured, so the console has nothing to show; set "
+            "TFWORKER_CONSOLE_STORES_FILE to a file listing the worker's buckets"
+            + ("" if settings.database_url else " and TFWORKER_CONSOLE_DATABASE_URL")
+        )
     app.state.metrics = None
     if settings.metrics != "off":
         if settings.metrics == "token" and not settings.database_url:

@@ -251,9 +251,15 @@ backend stores in a YAML file and point `TFWORKER_CONSOLE_STORES_FILE` at it:
       - name: dev
         region: us-west-2
         bucket: dev-terraform-state
-        prefix: terraform/state/{deployment}
+        # prefix left out: the worker's default, terraform/state/{deployment}
         credentials:
           profile: dev          # or leave credentials out for the ambient ones
+
+`prefix` is the worker's `--backend-prefix` with `{deployment}` where the
+deployment's name sits. Left out, it is the worker's own default,
+`terraform/state/{deployment}`, so a store for workers run without
+`--backend-prefix` needs none. Left-out credentials use boto3's usual chain,
+so `AWS_PROFILE` and the standard environment variables work.
 
 What the console knows lives in Postgres (`TFWORKER_CONSOLE_DATABASE_URL`,
 for example `postgresql+psycopg://console@db/console`). It is a projection:

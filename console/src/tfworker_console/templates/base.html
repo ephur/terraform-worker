@@ -28,10 +28,12 @@
     .notice.ok { border-left-color: var(--ok); } .notice.bad { border-left-color: var(--failing); }
     .outcome-refused, .outcome-forbidden, .outcome-failed { color: var(--failing); }
     .dev-banner { background: var(--drifted); color: #fff; padding: 6px 16px; font-weight: 600; }
+    .setup-banner { border-bottom: 1px solid var(--line); border-left: 4px solid var(--failing); padding: 6px 16px; }
   </style>
 </head>
 <body>
 {% if dev_mode %}<div class="dev-banner" role="alert">Authentication is off. Everyone who can reach this console is an admin.</div>{% endif %}
+{% if no_stores %}<div class="setup-banner" role="alert">No stores are configured, so the console has nothing to read. List the worker's state buckets and prefixes in a YAML file and set <code>TFWORKER_CONSOLE_STORES_FILE</code> to it.</div>{% endif %}
 <header>
   <strong>tfworker console</strong>
   <a href="/{% if scope_query %}?{{ scope_query }}{% endif %}">Fleet</a><a href="/groups{% if scope_query %}?{{ scope_query }}{% endif %}">Groups</a><a href="/deployments{% if scope_query %}?{{ scope_query }}{% endif %}">Deployments</a><a href="/plans{% if scope_query %}?{{ scope_query }}{% endif %}">Plans</a>

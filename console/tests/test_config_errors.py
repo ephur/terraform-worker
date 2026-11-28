@@ -254,3 +254,12 @@ class TestServe:
         server.started = False
         result = CliRunner().invoke(cli.main, ["serve"])
         assert result.exit_code == 3
+
+
+def test_reconcile_needs_a_stores_file(monkeypatch):
+    monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "sqlite://")
+    monkeypatch.delenv("TFWORKER_CONSOLE_STORES_FILE", raising=False)
+    assert run("reconcile") == (
+        "Error: configuration: set TFWORKER_CONSOLE_STORES_FILE to a file listing "
+        "the stores to reconcile"
+    )

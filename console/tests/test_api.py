@@ -729,8 +729,36 @@ class TestScreens:
                 session.execute(table.delete())
             session.commit()
         client = TestClient(app)
-        assert "Every definition is ok." in client.get("/").text
+        page = client.get("/").text
+        assert "Every definition is ok." not in page
+        assert "No definitions yet." in page
+        assert "run <code>tfworker-console reconcile</code>" in page
+        # nothing to read, so every screen says why
+        assert "No stores are configured" in page
         assert "No deployments yet" in client.get("/deployments").text
+        assert "match this filter" in client.get("/?store=nope").text
+
+    def test_no_banner_with_stores(self, engine, sessions, tmp_path, caplog):
+        stores = tmp_path / "stores.yaml"
+        stores.write_text(
+            "stores:\n  - {name: s, region: r, bucket: b, prefix: '{deployment}'}\n"
+        )
+        app = create_app(
+            ConsoleSettings(
+                database_url=engine.url.render_as_string(hide_password=False),
+                stores_file=str(stores),
+                reconcile_interval=0,
+            )
+        )
+        app.state.sessions = sessions
+        page = TestClient(app).get("/").text
+        assert "No stores are configured" not in page
+        assert "no stores are configured" not in caplog.text
+
+    def test_no_stores_warning(self, caplog):
+        create_app(ConsoleSettings(reconcile_interval=0))
+        assert "no stores are configured" in caplog.text
+        assert "TFWORKER_CONSOLE_DATABASE_URL" in caplog.text
 
 
 class TestWithoutADatabase:

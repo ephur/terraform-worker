@@ -17,15 +17,18 @@ listed in a YAML file:
       - name: dev
         region: us-west-2
         bucket: dev-terraform-state
-        prefix: terraform/state/{deployment}
         credentials:
           profile: dev
+
+``prefix`` defaults to the worker's own ``--backend-prefix`` default,
+``terraform/state/{deployment}``.
 """
 
 from typing import Iterator, List, Optional, Tuple
 
 import boto3
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from tfworker.constants import DEFAULT_BACKEND_PREFIX
 
 from .settings import load_config_file
 
@@ -83,7 +86,12 @@ class StoreConfig(BaseModel):
     name: str = Field(pattern=r"^[A-Za-z0-9_.-]+$")
     region: str
     bucket: str
-    prefix: str = Field(description="The backend prefix, with {deployment} in it")
+    # the worker's --backend-prefix; the same default, so a store for a worker
+    # run without one needs no prefix either
+    prefix: str = Field(
+        default=DEFAULT_BACKEND_PREFIX,
+        description="The backend prefix, with {deployment} in it",
+    )
     credentials: Credentials = Field(default_factory=Credentials)
 
     @field_validator("prefix")

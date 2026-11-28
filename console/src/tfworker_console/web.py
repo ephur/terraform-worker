@@ -24,6 +24,14 @@ templates.env.globals["format_duration"] = format_duration
 router = APIRouter(include_in_schema=False)
 
 
+def _no_stores(app) -> bool:
+    """Whether the console has no stores to read, so it can never show anything."""
+    if app.state.settings.demo:
+        return False
+    reconciler = app.state.reconciler
+    return reconciler is None or not reconciler.stores
+
+
 def _render(request: Request, name: str, session: Session, scope: Scope, **context):
     visible = Scope(resolver=scope.resolver, allowed=scope.allowed)
     deployments = session.execute(
@@ -44,6 +52,7 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
             "partial": partial,
             "principal": getattr(request.state, "principal", None),
             "dev_mode": request.app.state.settings.auth == "none",
+            "no_stores": _no_stores(request.app),
             "actions_enabled": request.app.state.actions is not None,
             "scope": scope,
             "stores": sorted({store for store, _ in deployments}),

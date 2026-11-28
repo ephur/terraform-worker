@@ -137,6 +137,10 @@ def db_upgrade() -> None:
 def reconcile(stores, rebuild) -> None:
     """Project the stores' run records, status, plans and locks into the database."""
     settings = load_settings()
+    if not settings.stores_file:
+        raise ConfigError(
+            "set TFWORKER_CONSOLE_STORES_FILE to a file listing the stores to reconcile"
+        )
     configured = load_stores(settings.stores_file)
     unknown = sorted(set(stores) - {store.name for store in configured})
     if unknown:
