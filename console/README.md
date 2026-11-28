@@ -422,13 +422,11 @@ screen sets them, and htmx swaps the content in place.
 
 | Screen | API | Shows |
 |---|---|---|
-| `/` | `GET /api/v1/fleet` | health counts, then every definition that is failing, drifted, pending or locked; unreported ones are counted, and listed too with `?unreported=true` |
-| `/deployments` | `GET /api/v1/deployments` | each deployment, its record name and its health counts |
+| `/` | `GET /api/v1/fleet`, `GET /api/v1/deployments` | health counts, then every definition that is failing, drifted, pending or locked (unreported ones are counted, and listed too with `?unreported=true`), then each deployment by group with its record name and health counts; selecting a deployment scopes the screen to it |
 | `/definitions/{name}` | `GET /api/v1/definitions/{name}` and `.../timeline` | one definition across deployments: health, pending plan, previews, lock, recent runs, module versions and skew, and a timeline of phases and plan changes |
 | `/plans` | `GET /api/v1/plans` | plan manifests, filtered by `status` and `definition` |
 | `/locks` | `GET /api/v1/locks` | held locks; `live` when the holder's lease is fresh, `stale` when it stopped or, without a lease, after `TFWORKER_CONSOLE_LOCK_STALE_AFTER` seconds (7200) |
 | `/runs` | `GET /api/v1/runs`, `GET /api/v1/runs/{store}/{record_id}` | run records, and the full record |
-| `/tracking/local-modules` | `GET /api/v1/tracking/local-modules` | the weekly share of applies that used a module from a local path |
 
 Health is worst first. A definition is *failing* when its newest failure is
 newer than its newest successful plan or apply, *drifted* while a drift check
@@ -446,7 +444,15 @@ every group.
 
 Groups such as Production, Non-prod and Sandbox are defined in a YAML file
 named by `TFWORKER_CONSOLE_GROUPS_FILE`. It lives beside the stores file
-rather than in the database, so a rebuild of the projection keeps it.
+rather than in the database, so a rebuild of the projection keeps it. With
+the Helm chart, put the same YAML under `groups:` in the values, or name an
+existing ConfigMap holding `groups.yaml` with `groupsConfigMap`.
+
+Rules and assignments name deployments. A deployment's name is the
+`{deployment}` segment of its store's prefix template (see
+[Stores and the projection](#stores-and-the-projection)), and an assignment
+under `deployments:` is `store/deployment`. Rules are tried in order and the
+first match wins; an assignment wins over every rule.
 
 ```yaml
 groups:                 # listed in fleet sort order
@@ -474,6 +480,8 @@ the default policy: no plan TTL, and only admins may force-unlock.
 Groups affect the console in these ways:
 - Every view can be scoped with `group`, and the screens have a group picker.
 - Within each health level, the fleet sorts by group order.
+- Fleet lists deployments by group, in group order. A group with a problem
+  starts expanded; with a single group, the header is left out.
 - `GET /api/v1/groups` and `/groups` list each group's policy, members and
   health counts.
 - A group's plan TTL flags older pending saved plans as `over_ttl`, with their

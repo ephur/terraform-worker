@@ -2,7 +2,7 @@
   <div class="brand"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></svg><span>tfworker <b>console</b></span></div>
   <nav class="nav" aria-label="Main">
     {% set here = request.url.path %}
-    {% for path, label in [("/", "Fleet"), ("/groups", "Groups"), ("/deployments", "Deployments"), ("/plans", "Plans"), ("/locks", "Locks"), ("/runs", "Runs"), ("/tracking/local-modules", "Local modules"), ("/audit", "Audit")] %}
+    {% for path, label in [("/", "Fleet"), ("/groups", "Groups"), ("/plans", "Plans"), ("/locks", "Locks"), ("/runs", "Runs"), ("/audit", "Audit")] %}
     <a href="{{ path }}{% if scope_query %}?{{ scope_query }}{% endif %}"{% if here == path or (path == "/" and here.startswith("/definitions/")) %} aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>

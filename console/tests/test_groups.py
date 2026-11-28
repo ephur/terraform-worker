@@ -185,6 +185,14 @@ class TestViews:
         ]
         assert locked == [("Production", "alpha"), ("Sandbox", "sandbox")]
 
+    def test_fleet_lists_deployments_by_group(self, client):
+        page = client.get("/").text
+        assert page.count('<details class="group"') == 2
+        assert page.index("<strong>Production</strong>") < page.index(
+            "<strong>Sandbox</strong>"
+        )
+        assert '<details class="group" open>' in page
+
     def test_scope_by_group(self, client):
         body = client.get("/api/v1/fleet?group=Sandbox").json()
         assert {e["deployment"] for e in body["exceptions"]} == {"sandbox"}
