@@ -24,8 +24,6 @@ templates.env.globals["format_duration"] = format_duration
 router = APIRouter(include_in_schema=False)
 
 FLEET_PAGE_SIZE = 48
-# counted everywhere, but listed only when the Fleet is filtered to them
-UNLISTED = ("ok", "unreported")
 # definitions a deployment card lists before linking to the rest on Fleet
 DEPLOYMENT_CARD_ROWS = 6
 
@@ -61,6 +59,8 @@ def _filters(request: Request, scope: Scope) -> list:
         + [("deployment", d) for d in scope.deployments]
     )
     path = request.url.path
+    # whatever else the screen was asked for, such as a status, stays
+    others = _unscoped(request)
     return [
         {
             "kind": kind,
@@ -68,11 +68,20 @@ def _filters(request: Request, scope: Scope) -> list:
             "without": path
             + (
                 "?" + urlencode(rest)
-                if (rest := [f for f in active if f != (kind, value)])
+                if (rest := [f for f in active if f != (kind, value)] + others)
                 else ""
             ),
         }
         for kind, value in active
+    ]
+
+
+def _unscoped(request: Request) -> list:
+    """The query's parameters other than the scope filters, such as a status."""
+    return [
+        (k, v)
+        for k, v in request.query_params.multi_items()
+        if k not in ("group", "store", "deployment")
     ]
 
 
@@ -83,8 +92,8 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
         .where(*visible.where(db.Deployment, db.Deployment.name))
         .order_by(db.Deployment.store, db.Deployment.name)
     ).all()
-    # htmx swaps only the content when the picker or a filter changes, but a
-    # history restore needs the whole page back
+    # htmx swaps the page below <body> when a picker changes, but a history
+    # restore needs the whole document back
     partial = (
         request.headers.get("HX-Request") == "true"
         and request.headers.get("HX-History-Restore-Request") != "true"
@@ -107,6 +116,9 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
             ],
             "all_deployments": sorted({name for _, name in deployments}),
             "filters": _filters(request, scope),
+            "unscoped_query": urlencode(_unscoped(request)),
+            # a scope change keeps the screen's own filters, from the first page
+            "picker_keeps": [(k, v) for k, v in _unscoped(request) if k != "page"],
             # appended to links so the scope follows navigation
             "scope_query": urlencode(_scope_pairs(scope)),
             "scope_pairs": _scope_pairs(scope),
@@ -134,6 +146,7 @@ def fleet_page(
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
+    unreported: bool = False,
 ):
     if health not in queries.HEALTH_ORDER:
         health = None
@@ -144,7 +157,8 @@ def fleet_page(
     if health:
         items = [h for h in everything if h.health == health]
     else:
-        items = [h for h in everything if h.health not in UNLISTED]
+        quiet = queries.QUIET - {"unreported"} if unreported else queries.QUIET
+        items = [h for h in everything if h.health not in quiet]
     pages = max(1, -(-len(items) // FLEET_PAGE_SIZE))
     page = min(page, pages)
     start = (page - 1) * FLEET_PAGE_SIZE
@@ -162,6 +176,7 @@ def fleet_page(
         first=start + 1,
         page=page,
         pages=pages,
+        unreported=unreported,
     )
 
 
@@ -191,7 +206,7 @@ def deployments_page(
     healths = queries.definition_healths(session, scope, now)
     problems: dict = {}
     for item in healths:
-        if item.health not in UNLISTED:
+        if item.health not in queries.QUIET:
             problems.setdefault((item.store, item.deployment), []).append(item)
     sections: dict = {}
     for summary in queries.deployments(session, scope, now, healths):

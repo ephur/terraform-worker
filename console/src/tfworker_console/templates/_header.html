@@ -7,17 +7,18 @@
     {% endfor %}
   </nav>
   <form class="picker" autocomplete="off" hx-get="{{ request.url.path }}" hx-target="#page" hx-push-url="true" hx-trigger="change">
-    <label><span>Group</span><select name="group" aria-label="Group">
+    {% for key, value in picker_keeps %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    <label><span>Group</span><select id="pick-group" name="group" aria-label="Group">
       <option value="">All groups</option>
       {% for name in groups %}<option {% if name in scope.groups %}selected{% endif %}>{{ name }}</option>{% endfor %}
       {% for name in scope.groups if name not in groups %}<option selected>{{ name }}</option>{% endfor %}
     </select></label>
-    <label><span>Store</span><select name="store" aria-label="Store">
+    <label><span>Store</span><select id="pick-store" name="store" aria-label="Store">
       <option value="">All stores</option>
       {% for store in stores %}<option {% if store in scope.stores %}selected{% endif %}>{{ store }}</option>{% endfor %}
       {% for store in scope.stores if store not in stores %}<option selected>{{ store }}</option>{% endfor %}
     </select></label>
-    <label><span>Deployment</span><select name="deployment" aria-label="Deployment">
+    <label><span>Deployment</span><select id="pick-deployment" name="deployment" aria-label="Deployment">
       <option value="">All deployments</option>
       {% for name in all_deployments %}<option {% if name in scope.deployments %}selected{% endif %}>{{ name }}</option>{% endfor %}
       {% for name in scope.deployments if name not in all_deployments %}<option selected>{{ name }}</option>{% endfor %}

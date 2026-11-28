@@ -272,7 +272,7 @@ def _failing(body: dict) -> bool:
     return not successes or failure.at >= max(successes)
 
 
-def _health(body: dict, locked: bool, pending: bool) -> Health:
+def _health(body: dict, locked: bool, pending: bool, has_state: bool = True) -> Health:
     if _failing(body):
         return "failing"
     if body.get("drift"):
@@ -283,7 +283,7 @@ def _health(body: dict, locked: bool, pending: bool) -> Health:
         return "locked"
     # a state file with no status snapshot: the worker has never reported on
     # it, because reporting is off or no configuration runs it any more
-    if not body:
+    if not body and has_state:
         return "unreported"
     return "ok"
 
@@ -295,7 +295,7 @@ def _pending_plans(session: Session, scope: Scope, now: datetime) -> dict:
     query = (
         select(db.Plan)
         .where(db.Plan.status == "pending", *scope.where(db.Plan))
-        .order_by(db.Plan.created_at)
+        .order_by(db.Plan.created_at, db.Plan.plan_id)
     )
     return {
         (row.store, row.deployment, row.definition): row
@@ -333,12 +333,14 @@ def _healths(session: Session, scope: Scope, now: datetime) -> List[DefinitionHe
         (row.store, row.deployment, row.definition): row.body
         for row in session.scalars(select(db.Status).where(*scope.where(db.Status)))
     }
-    keys = {
-        (row.store, row.deployment, row.name)
-        for row in session.scalars(
-            select(db.Definition).where(*scope.where(db.Definition))
-        )
-    } | set(statuses)
+    # the definitions whose state file was last seen; a row from run records
+    # alone, or whose state is gone, has nothing to be unreported about
+    state = {}
+    for row in session.scalars(
+        select(db.Definition).where(*scope.where(db.Definition))
+    ):
+        state[(row.store, row.deployment, row.name)] = row.state_key is not None
+    keys = set(state) | set(statuses)
     healths = []
     for key in keys:
         store, deployment, name = key
@@ -349,7 +351,9 @@ def _healths(session: Session, scope: Scope, now: datetime) -> List[DefinitionHe
                 deployment=deployment,
                 group=scope.group(store, deployment),
                 definition=name,
-                health=_health(body, key in locks, key in pending),
+                health=_health(
+                    body, key in locks, key in pending, state.get(key, False)
+                ),
                 last_plan=_event(body.get("last_plan")),
                 last_apply=_event(body.get("last_apply")),
                 last_failure=_event(body.get("last_failure")),
@@ -391,11 +395,19 @@ def count_healths(items: List[DefinitionHealth]) -> Dict[str, int]:
     return _count(items)
 
 
-def fleet(session: Session, scope: Scope, now: datetime) -> Fleet:
+def fleet(
+    session: Session, scope: Scope, now: datetime, unreported: bool = False
+) -> Fleet:
+    """
+    Counts for every definition, and the ones that need attention. Unreported
+    definitions are listed only when asked for, since a fleet adopting run
+    reporting can have hundreds of them.
+    """
     healths = _healths(session, scope, now)
+    quiet = QUIET - {"unreported"} if unreported else QUIET
     return Fleet(
         counts=_count(healths),
-        exceptions=[h for h in healths if h.health not in QUIET],
+        exceptions=[h for h in healths if h.health not in quiet],
     )
 
 
