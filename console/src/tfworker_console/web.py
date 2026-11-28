@@ -35,6 +35,8 @@ def _filters(request: Request, scope: Scope) -> list:
         + [("deployment", d) for d in scope.deployments]
     )
     path = request.url.path
+    # whatever else the screen was asked for, such as a status, stays
+    others = _unscoped(request)
     return [
         {
             "kind": kind,
@@ -42,11 +44,20 @@ def _filters(request: Request, scope: Scope) -> list:
             "without": path
             + (
                 "?" + urlencode(rest)
-                if (rest := [f for f in active if f != (kind, value)])
+                if (rest := [f for f in active if f != (kind, value)] + others)
                 else ""
             ),
         }
         for kind, value in active
+    ]
+
+
+def _unscoped(request: Request) -> list:
+    """The query's parameters other than the scope filters, such as a status."""
+    return [
+        (k, v)
+        for k, v in request.query_params.multi_items()
+        if k not in ("group", "store", "deployment")
     ]
 
 
@@ -57,8 +68,8 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
         .where(*visible.where(db.Deployment, db.Deployment.name))
         .order_by(db.Deployment.store, db.Deployment.name)
     ).all()
-    # htmx swaps only the content when the picker or a filter changes, but a
-    # history restore needs the whole page back
+    # htmx swaps the page below <body> when a picker changes, but a history
+    # restore needs the whole document back
     partial = (
         request.headers.get("HX-Request") == "true"
         and request.headers.get("HX-History-Restore-Request") != "true"
@@ -81,6 +92,7 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
             ],
             "all_deployments": sorted({name for _, name in deployments}),
             "filters": _filters(request, scope),
+            "unscoped_query": urlencode(_unscoped(request)),
             # appended to links so the scope follows navigation
             "scope_query": urlencode(
                 [("store", s) for s in scope.stores]
@@ -100,9 +112,15 @@ def fleet_page(
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
+    unreported: bool = False,
 ):
     return _render(
-        request, "fleet.html", session, scope, fleet=queries.fleet(session, scope, now)
+        request,
+        "fleet.html",
+        session,
+        scope,
+        fleet=queries.fleet(session, scope, now, unreported=unreported),
+        unreported=unreported,
     )
 
 

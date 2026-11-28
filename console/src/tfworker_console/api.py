@@ -99,9 +99,13 @@ def fleet(
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
+    unreported: bool = False,
 ):
-    """Health counts, and every definition that is not ok, exceptions first."""
-    return queries.fleet(session, scope, now)
+    """
+    Health counts, and every definition that needs attention, worst first.
+    Unreported definitions are counted, and listed too with unreported=true.
+    """
+    return queries.fleet(session, scope, now, unreported=unreported)
 
 
 @router.get("/groups", response_model=List[queries.GroupView])

@@ -422,7 +422,7 @@ screen sets them, and htmx swaps the content in place.
 
 | Screen | API | Shows |
 |---|---|---|
-| `/` | `GET /api/v1/fleet` | health counts, then every definition that is failing, drifted, pending or locked; unreported ones are counted, not listed |
+| `/` | `GET /api/v1/fleet` | health counts, then every definition that is failing, drifted, pending or locked; unreported ones are counted, and listed too with `?unreported=true` |
 | `/deployments` | `GET /api/v1/deployments` | each deployment, its record name and its health counts |
 | `/definitions/{name}` | `GET /api/v1/definitions/{name}` and `.../timeline` | one definition across deployments: health, pending plan, previews, lock, recent runs, module versions and skew, and a timeline of phases and plan changes |
 | `/plans` | `GET /api/v1/plans` | plan manifests, filtered by `status` and `definition` |
