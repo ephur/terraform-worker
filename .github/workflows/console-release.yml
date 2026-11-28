@@ -3,14 +3,15 @@ name: Console release
 # Publishes the console from a console-v<semver> tag (console-v0.3.0,
 # console-v0.3.0-rc.1):
 #   - the image at ghcr.io/<owner>/tfworker-console:<version>, for amd64 and
-#     arm64; a final release also moves :latest
+#     arm64; the highest final release also moves :latest
 #   - the Helm chart at oci://ghcr.io/<owner>/charts/tfworker-console, with
 #     version and appVersion set to the tag's version
 #   - a GitHub release holding the chart, wheel and sdist
 #
-# A pull request that changes this workflow, and a manual run, do everything
-# except log in, push and release, so the workflow can be checked without
-# publishing. Pushing a tag is the only way to release.
+# A pull request that changes this workflow, and a manual run (even one
+# started from a tag), do everything except log in, push and release, so the
+# workflow can be checked without publishing. Pushing a tag is the only way
+# to release.
 
 on:
   push:
@@ -39,6 +40,7 @@ jobs:
       python-version: ${{ steps.version.outputs.python-version }}
       worker-version: ${{ steps.version.outputs.worker-version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
+      latest: ${{ steps.version.outputs.latest }}
       publish: ${{ steps.version.outputs.publish }}
       owner: ${{ steps.version.outputs.owner }}
     steps:
@@ -59,37 +61,40 @@ jobs:
       - name: Work out the version
         id: version
         env:
+          EVENT_NAME: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          if [ "${REF_TYPE}" = tag ]; then
+          # only a pushed tag publishes; a manual run started from a tag is
+          # still a dry run
+          if [ "${EVENT_NAME}" = push ] && [ "${REF_TYPE}" = tag ]; then
             version="${REF_NAME#console-v}"
             publish=true
           else
             # a dry run gets a version no release will ever use
-            version="0.0.0-dev.${RUN_NUMBER}"
+            version="0.0.0-alpha.${RUN_NUMBER}"
             publish=false
           fi
-          # images and charts need semver; the Python packages get its PEP 440 form
-          if ! echo "${version}" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'; then
-            echo "::error::${REF_NAME} is not console-v<semver>, such as console-v0.3.0 or console-v0.3.0-rc.1"
+          # semver for the image and chart, limited to the pre-releases that
+          # mean the same in PEP 440, which the Python packages use
+          if ! echo "${version}" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$'; then
+            echo "::error::${REF_NAME} is not console-v<major>.<minor>.<patch>, optionally followed by -alpha.N, -beta.N or -rc.N"
             exit 1
           fi
-          if ! python_version="$(uv run --package tfworker-console --with packaging python -c \
-            'import sys; from packaging.version import Version; print(Version(sys.argv[1]))' "${version}")"; then
-            echo "::error::${version} has no PEP 440 form; use a pre-release such as -rc.1, -beta.1 or -alpha.1"
-            exit 1
-          fi
-          installed="$(uv run --package tfworker-console python -c \
-            'from importlib.metadata import version; print(version("tfworker-console"))')"
+          python_version="$(uv run --package tfworker-console --with packaging python -c \
+            'import sys; from packaging.version import Version; print(Version(sys.argv[1]))' "${version}")"
           worker="$(uv run --package tfworker-console python -c \
             'from importlib.metadata import version; print(version("terraform-worker"))')"
+          case "${version}" in
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
+          esac
+          latest=false
           if [ "${publish}" = true ]; then
-            # hatch-vcs read the same tag, so the package is versioned the same
-            if [ "${installed}" != "${python_version}" ]; then
-              echo "::error::the package version is ${installed}, not ${python_version}; is ${REF_NAME} on this commit?"
+            if ! git tag --points-at "${GITHUB_SHA}" | grep -Fxq "${REF_NAME}"; then
+              echo "::error::${REF_NAME} does not point at ${GITHUB_SHA}"
               exit 1
             fi
             # only release what is on master
@@ -98,16 +103,21 @@ jobs:
               echo "::error::${REF_NAME} is not on master"
               exit 1
             fi
+            # :latest follows the highest final release, so tagging a fix for
+            # an older line doesn't move it back
+            if [ "${prerelease}" = false ]; then
+              highest="$(git tag --list 'console-v[0-9]*' | grep -E '^console-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+              if [ "${highest}" = "${REF_NAME}" ]; then
+                latest=true
+              fi
+            fi
           fi
-          case "${version}" in
-            *-*) prerelease=true ;;
-            *) prerelease=false ;;
-          esac
           {
             echo "version=${version}"
             echo "python-version=${python_version}"
             echo "worker-version=${worker}"
             echo "prerelease=${prerelease}"
+            echo "latest=${latest}"
             echo "publish=${publish}"
             echo "owner=${GITHUB_REPOSITORY_OWNER,,}"
           } | tee -a "$GITHUB_OUTPUT"
@@ -126,6 +136,8 @@ jobs:
     env:
       IMAGE: ghcr.io/${{ needs.version.outputs.owner }}/tfworker-console
       VERSION: ${{ needs.version.outputs.version }}
+      # the release attaches only the chart and Python packages
+      DOCKER_BUILD_RECORD_UPLOAD: false
     steps:
       - uses: actions/checkout@v4
 
@@ -147,7 +159,7 @@ jobs:
           {
             echo "tags<<EOF"
             echo "${IMAGE}:${VERSION}"
-            if [ "${{ needs.version.outputs.prerelease }}" = false ]; then
+            if [ "${{ needs.version.outputs.latest }}" = true ]; then
               echo "${IMAGE}:latest"
             fi
             echo "EOF"
@@ -176,7 +188,8 @@ jobs:
 
   chart:
     name: Helm chart
-    needs: [version, checks]
+    # after the image, so a published chart never points at a missing image
+    needs: [version, checks, image]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -198,8 +211,14 @@ jobs:
           # package a copy whose image is the one this release publishes
           mkdir -p build dist
           cp -r console/chart build/tfworker-console
-          sed -i "s|^  repository: tfworker-console$|  repository: ghcr.io/${OWNER}/tfworker-console|" \
-            build/tfworker-console/values.yaml
+          values=build/tfworker-console/values.yaml
+          sed -i -e '/^  # No image is published yet/,/^  # registry\.$/d' \
+            -e "s|^  repository: tfworker-console$|  repository: ghcr.io/${OWNER}/tfworker-console|" \
+            "${values}"
+          if grep -q "No image is published yet" "${values}"; then
+            echo "::error::values.yaml's image comment changed; update this step"
+            exit 1
+          fi
           helm package build/tfworker-console --version "${VERSION}" --app-version "${VERSION}" -d dist
           chart="dist/tfworker-console-${VERSION}.tgz"
           helm show chart "${chart}"
@@ -254,7 +273,6 @@ jobs:
   release:
     name: GitHub release
     needs: [version, image, chart, python]
-    if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -263,6 +281,8 @@ jobs:
       TAG: ${{ github.ref_name }}
       OWNER: ${{ needs.version.outputs.owner }}
       VERSION: ${{ needs.version.outputs.version }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+      PUBLISH: ${{ needs.version.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -270,12 +290,14 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
+          pattern: "{chart,python}"
           path: dist
           merge-multiple: true
 
       - name: Create the release
         run: |
           set -euo pipefail
+          ls dist
           cat > notes.md <<NOTES
           Image: \`ghcr.io/${OWNER}/tfworker-console:${VERSION}\`
 
@@ -283,13 +305,32 @@ jobs:
 
           See CHANGELOG.md for the console's changes.
           NOTES
-          # notes run from the previous console release, not the worker's tags
-          previous="$(git describe --tags --abbrev=0 --match 'console-v[0-9]*' "${TAG}^" 2>/dev/null || true)"
-          args=(--title "Console ${VERSION}" --notes-file notes.md --generate-notes --latest=false --verify-tag)
-          if [ -n "${previous}" ]; then
-            args+=(--notes-start-tag "${previous}")
+          args=(--title "Console ${VERSION}" --notes-file notes.md --latest=false --verify-tag)
+          # generated notes start at the previous console release (a final
+          # release skips the pre-releases before it); the first console
+          # release has none, and GitHub would start at a worker release
+          exclude=()
+          if [ "${PRERELEASE}" = false ]; then
+            exclude=(--exclude 'console-v*-*')
           fi
-          if [ "${{ needs.version.outputs.prerelease }}" = true ]; then
+          previous=""
+          if [ "${PUBLISH}" = true ]; then
+            previous="$(git describe --tags --abbrev=0 --match 'console-v[0-9]*' "${exclude[@]}" "${TAG}^" 2>/dev/null || true)"
+          fi
+          if [ -n "${previous}" ]; then
+            args+=(--generate-notes --notes-start-tag "${previous}")
+          fi
+          if [ "${PRERELEASE}" = true ]; then
             args+=(--prerelease)
           fi
-          gh release create "${TAG}" "${args[@]}" dist/*
+          if [ "${PUBLISH}" != true ]; then
+            echo "dry run: gh release create ${TAG} ${args[*]} dist/*"
+            cat notes.md
+            exit 0
+          fi
+          # a re-run after a partial upload adds what is missing
+          if gh release view "${TAG}" > /dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+          else
+            gh release create "${TAG}" "${args[@]}" dist/*
+          fi

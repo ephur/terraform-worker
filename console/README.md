@@ -106,9 +106,10 @@ ready replicas:
 
 ## Helm chart
 
-`console/chart` deploys the console to Kubernetes. No image or packaged chart
-is published yet, so build `console/Dockerfile`, push it to your registry and
-set `image.repository` and `image.tag`. Installed from the repository, the
+`console/chart` deploys the console to Kubernetes. Released charts are
+published with their image (see [Releasing](#releasing)). Until there is a
+release, or to run your own build, build `console/Dockerfile`, push it to your
+registry and set `image.repository` and `image.tag`. Installed from the repository, the
 chart's version is `0.0.0-dev` and the image tag defaults to that too, so set
 `image.tag`. A release packages the chart with its `console-v*` version:
 `helm package console/chart --version 0.3.0 --app-version 0.3.0`. The chart bundles no database. Give it
@@ -648,22 +649,27 @@ The console is released from its own tags, `console-v<semver>`, separate
 from the worker's `v*` tags. Pushing one runs `.github/workflows/console-release.yml`,
 which:
 
-1. Checks the tag is semver (`console-v0.3.0`, or a pre-release such as
-   `console-v0.3.0-rc.1`, `-beta.1` or `-alpha.1`), that the package built
-   from it has the same version, and that the commit is on `master`.
+1. Checks the tag is `console-v<major>.<minor>.<patch>`, optionally with
+   `-alpha.N`, `-beta.N` or `-rc.N` (`console-v0.3.0`, `console-v0.3.0-rc.1`),
+   and that the tagged commit is on `master`. The image and chart use that
+   version; the Python packages use its PEP 440 form (`0.3.0rc1`).
 2. Runs the console's CI: lint, tests on SQLite and Postgres, the chart
    tests and the image smoke test.
 3. Pushes the image, for amd64 and arm64, to
-   `ghcr.io/<owner>/tfworker-console:<version>`. A final release also moves
-   `:latest`; a pre-release doesn't.
-4. Packages the chart with `version` and `appVersion` set to the tag's version
+   `ghcr.io/<owner>/tfworker-console:<version>`. `:latest` moves only for the
+   highest final release, so neither a pre-release nor a fix tagged for an
+   older line moves it.
+4. After the image is pushed, packages the chart with `version` and `appVersion` set to the tag's version
    and `image.repository` set to that image, and pushes it to
    `oci://ghcr.io/<owner>/charts/tfworker-console`.
 5. Creates a GitHub release named "Console <version>" that holds the chart,
-   the wheel and the sdist. Its notes cover the pull requests since the last
-   console release. A pre-release tag makes a pre-release, and a console
-   release is never marked as the repository's latest release, which stays
-   the worker's.
+   the wheel and the sdist. Its notes give the image and install command,
+   followed by GitHub's generated list of every pull request merged since the
+   previous console release, worker ones included (a final release counts from
+   the previous final release; the first console release has no list). A
+   pre-release tag makes a pre-release, and a console release is never marked
+   as the repository's latest release, which stays the worker's. Re-running a
+   failed release job uploads what is missing to the existing release.
 
 To cut a release, update the CHANGELOG, then tag a commit on `master`:
 
@@ -676,10 +682,13 @@ Then install it with:
       --version 0.3.0 -f values.yaml
 
 A pull request that changes the release workflow, and a manual run from the
-Actions tab, do a dry run: everything except logging in, pushing and
-releasing, with the version `0.0.0-dev.<run number>`.
+Actions tab (even one started from a tag), do a dry run: everything except
+logging in, pushing and releasing, with the version `0.0.0-alpha.<run number>`.
+The release job prints the release it would create.
 
 GHCR makes a new package private. After the first release, make the
 `tfworker-console` image and `charts/tfworker-console` chart packages public
 (or grant access) in the owner's package settings. A fork releases to its own
-owner's GHCR namespace.
+owner's GHCR namespace. A package of the same name that already exists under
+the owner must be linked to this repository (its "Manage Actions access"
+settings), or the push is refused.
