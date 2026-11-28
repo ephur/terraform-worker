@@ -21,6 +21,8 @@ on:
       - "uv.lock"
       - ".dockerignore"
       - ".github/workflows/console.yml"
+  # the release workflow runs these checks before it publishes anything
+  workflow_call:
 
 jobs:
   console:
