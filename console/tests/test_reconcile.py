@@ -816,7 +816,7 @@ class TestCli:
     def test_needs_a_database(self, monkeypatch):
         monkeypatch.delenv("TFWORKER_CONSOLE_DATABASE_URL", raising=False)
         result = CliRunner().invoke(main, ["db", "upgrade"])
-        assert result.exit_code == 2
+        assert result.exit_code == 1
         assert "TFWORKER_CONSOLE_DATABASE_URL" in result.output
 
     def test_reconcile_one_store(self, env):

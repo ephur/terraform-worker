@@ -23,7 +23,7 @@ from .migrate import upgrade
 from .reconcile import Reconciler
 from .scheduler import ReconcileScheduler
 from .security import Forbidden, LoginRequired
-from .settings import ConsoleSettings
+from .settings import ConfigError, ConsoleSettings, load_settings
 from .stores import Credentials, load_stores
 
 log = logging.getLogger(__name__)
@@ -80,7 +80,7 @@ def _check_auth(settings: ConsoleSettings) -> None:
     """Refuse settings that would serve the console without working sign-in."""
     if settings.auth == "none":
         if not _loopback(settings.host) and not settings.auth_allow_remote_none:
-            raise ValueError(
+            raise ConfigError(
                 "TFWORKER_CONSOLE_AUTH=none lets anyone act as an admin, so it only "
                 "listens on loopback; set TFWORKER_CONSOLE_AUTH_ALLOW_REMOTE_NONE=true "
                 "to listen on "
@@ -88,16 +88,16 @@ def _check_auth(settings: ConsoleSettings) -> None:
             )
         return
     if not settings.secret_key:
-        raise ValueError("set TFWORKER_CONSOLE_SECRET_KEY to sign session cookies")
+        raise ConfigError("set TFWORKER_CONSOLE_SECRET_KEY to sign session cookies")
     if not settings.database_url:
-        raise ValueError(
+        raise ConfigError(
             "sign-in keeps accounts in the database; set "
             "TFWORKER_CONSOLE_DATABASE_URL, or TFWORKER_CONSOLE_AUTH=none to develop"
         )
     if settings.auth == "oidc" and not (
         settings.oidc_issuer and settings.oidc_client_id and settings.public_url
     ):
-        raise ValueError(
+        raise ConfigError(
             "TFWORKER_CONSOLE_AUTH=oidc needs TFWORKER_CONSOLE_OIDC_ISSUER, "
             "TFWORKER_CONSOLE_OIDC_CLIENT_ID and TFWORKER_CONSOLE_PUBLIC_URL"
         )
@@ -129,7 +129,7 @@ def _cross_origin(request: Request, public_url: Optional[str]) -> bool:
 
 
 def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
-    settings = settings or ConsoleSettings()
+    settings = settings or load_settings()
     _check_auth(settings)
     if settings.auth == "none":
         log.warning(
@@ -159,18 +159,18 @@ def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
     app.state.groups = load_groups(settings.groups_file)
     if settings.demo:
         if not settings.database_url:
-            raise ValueError(
+            raise ConfigError(
                 "TFWORKER_CONSOLE_DEMO needs TFWORKER_CONSOLE_DATABASE_URL"
             )
         if settings.stores_file:
-            raise ValueError(
+            raise ConfigError(
                 "TFWORKER_CONSOLE_DEMO shows sample data; leave out "
                 "TFWORKER_CONSOLE_STORES_FILE, which would reconcile it away"
             )
         if not settings.groups_file:
             app.state.groups = demo.GROUPS
     if settings.events_queue_url and not settings.database_url:
-        raise ValueError(
+        raise ConfigError(
             "TFWORKER_CONSOLE_EVENTS_QUEUE_URL needs TFWORKER_CONSOLE_DATABASE_URL"
         )
     if settings.database_url:
@@ -215,7 +215,7 @@ def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
             )
         if settings.events_queue_url:
             if app.state.reconciler is None or not app.state.reconciler.stores:
-                raise ValueError(
+                raise ConfigError(
                     "TFWORKER_CONSOLE_EVENTS_QUEUE_URL needs the stores the events "
                     "come from in TFWORKER_CONSOLE_STORES_FILE"
                 )
@@ -229,7 +229,7 @@ def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
     app.state.metrics = None
     if settings.metrics != "off":
         if settings.metrics == "token" and not settings.database_url:
-            raise ValueError(
+            raise ConfigError(
                 "TFWORKER_CONSOLE_METRICS=token checks API tokens, which needs "
                 "TFWORKER_CONSOLE_DATABASE_URL"
             )
@@ -253,7 +253,13 @@ def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
     app.state.roles = load_roles(settings.roles_file)
     for mapping in app.state.roles.role_mappings:
         if mapping.groups is not None:
-            mapping.groups = [app.state.groups.canonical(g) for g in mapping.groups]
+            try:
+                mapping.groups = [app.state.groups.canonical(g) for g in mapping.groups]
+            except ValueError as e:
+                raise ConfigError(
+                    f"TFWORKER_CONSOLE_ROLES_FILE ({settings.roles_file}): "
+                    f"the mapping for {mapping.claim!r}: {e}"
+                ) from None
     app.state.oidc = (
         OIDCClient(
             settings.oidc_issuer,

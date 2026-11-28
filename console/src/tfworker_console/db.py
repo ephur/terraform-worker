@@ -20,8 +20,10 @@ from sqlalchemy import (
     event,
 )
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
+from .settings import ConfigError
 from .sqltypes import Timestamp
 
 
@@ -272,7 +274,23 @@ PROJECTION = (
 
 
 def engine_for(url: str) -> Engine:
-    engine = create_engine(url, future=True)
+    try:
+        engine = create_engine(url, future=True)
+    except ArgumentError as e:
+        # SQLAlchemy's messages here don't repeat the URL, which can hold a
+        # password
+        raise ConfigError(f"TFWORKER_CONSOLE_DATABASE_URL: {e}") from None
+    except ValueError:
+        # such as a port that is not a number; its message can quote part of
+        # a password, so it is not repeated
+        raise ConfigError(
+            "TFWORKER_CONSOLE_DATABASE_URL cannot be parsed; check the port, and "
+            "URL-encode special characters in the user name and password"
+        ) from None
+    except ImportError as e:
+        raise ConfigError(
+            f"TFWORKER_CONSOLE_DATABASE_URL: its driver is not installed ({e})"
+        ) from None
     if engine.dialect.name == "sqlite":
         _sqlite_savepoints(engine)
     return engine

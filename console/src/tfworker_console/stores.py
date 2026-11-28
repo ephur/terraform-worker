@@ -22,12 +22,12 @@ listed in a YAML file:
           profile: dev
 """
 
-from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
 import boto3
-import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from .settings import load_config_file
 
 PLACEHOLDER = "{deployment}"
 
@@ -138,8 +138,7 @@ class StoresFile(BaseModel):
 def load_stores(path: Optional[str]) -> List[StoreConfig]:
     if not path:
         return []
-    data = yaml.safe_load(Path(path).read_text()) or {}
-    return StoresFile.model_validate(data).stores
+    return load_config_file(path, "STORES_FILE", StoresFile).stores
 
 
 def list_keys(client, bucket: str, prefix: str) -> Iterator[Tuple[str, str]]:

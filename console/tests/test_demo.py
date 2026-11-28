@@ -172,7 +172,9 @@ def test_the_demo_migrates_by_itself(tmp_path):
 def test_serve_demo(monkeypatch):
     # serve writes its options to the environment; set them so they are restored
     monkeypatch.setenv("TFWORKER_CONSOLE_DEMO", "false")
-    with mock.patch("tfworker_console.cli.uvicorn.run"):
+    # serve builds the app first, and the demo needs a database
+    monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "sqlite://")
+    with mock.patch("tfworker_console.cli.uvicorn.Server"):
         result = CliRunner().invoke(main, ["serve", "--demo"])
     assert result.exit_code == 0, result.output
     assert ConsoleSettings().demo is True
