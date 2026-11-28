@@ -1,6 +1,21 @@
 # Configuration
 
-The worker reads one or more configuration files (`--config-file`, default `./worker.yaml`). Everything lives under a top-level `terraform` key. Files ending in `.hcl` are parsed as HCL; anything else is parsed as YAML, which includes JSON. When several files are given, they are merged in order and later files win.
+The worker reads one or more configuration files (`--config-file`, default `./worker.yaml`). Everything the worker reads lives under the `terraform` key, which is the worker's namespace in the file: other tools can keep their own configuration in the same file, and YAML anchors can sit beside it, because the worker ignores every other key at the root. That includes keys with the same names as worker sections, so a `reporting` or `locking` block takes effect only inside `terraform`:
+
+```yaml
+squall_repo: &squallRepo git@github.com:example/squall.git   # an anchor, ignored
+
+terraform:
+  worker_options:
+    backend: s3
+  reporting: {}        # turns on run reporting
+  locking: {}          # turns on state lock waiting
+  definitions:
+    network:
+      path: *squallRepo
+```
+
+Every section named in these docs, such as `definitions`, `providers`, `handlers`, `worker_options`, `reporting` and `locking`, goes under `terraform`. Files ending in `.hcl` are parsed as HCL; anything else is parsed as YAML, which includes JSON. When several files are given, they are merged in order and later files win.
 
 Every key is listed in the [configuration reference](reference/config.md). This page explains how they work together.
 
