@@ -12,6 +12,7 @@ import logging
 import logging.config
 import re
 import sys
+import threading
 from datetime import datetime, timezone
 from typing import Any, Dict, Literal, Optional
 
@@ -19,6 +20,7 @@ import botocore.exceptions
 from pydantic import ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import exc as sa
+from tfworker.util import log as worker_log
 
 from .settings import ENV_PREFIX, ConfigError, problems
 
@@ -95,7 +97,14 @@ def describe(error: BaseException) -> str:
     orig = (
         getattr(error, "orig", None) if isinstance(error, sa.StatementError) else None
     )
-    text = _BACKGROUND.sub("", str(orig if orig is not None else error))
+    if orig is not None:
+        text = str(orig)
+    elif isinstance(error, sa.StatementError):
+        # its str() adds the SQL and the bound parameters, which can be secrets
+        text = str(error.args[0]) if error.args and error.args[0] else ""
+    else:
+        text = str(error)
+    text = _BACKGROUND.sub("", text)
     lines = [line.strip() for line in text.strip().splitlines()]
     message = "; ".join(line for line in lines if line) or type(error).__name__
     if "no such table" in message or type(orig).__name__ == "UndefinedTable":
@@ -143,6 +152,9 @@ def _access_fields(record: logging.LogRecord) -> Dict[str, Any]:
 
 
 class JsonFormatter(logging.Formatter):
+    def __init__(self, use_colors: Optional[bool] = None) -> None:
+        super().__init__()
+
     def format(self, record: logging.LogRecord) -> str:
         payload: Dict[str, Any] = {
             key: value
@@ -165,7 +177,7 @@ class JsonFormatter(logging.Formatter):
 
 
 class TextFormatter(logging.Formatter):
-    def __init__(self) -> None:
+    def __init__(self, use_colors: Optional[bool] = None) -> None:
         super().__init__("%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     def format(self, record: logging.LogRecord) -> str:
@@ -175,6 +187,10 @@ class TextFormatter(logging.Formatter):
             return super().format(record)
         finally:
             record.levelname = levelname
+
+    def formatMessage(self, record: logging.LogRecord) -> str:
+        # a message is one line, so text from a request can't forge another
+        return super().formatMessage(record).replace("\n", "\\n")
 
 
 class StderrHandler(logging.StreamHandler):
@@ -204,7 +220,8 @@ def logging_config(log_format: LogFormat = "json", log_level: str = "INFO") -> d
     return {
         "version": 1,
         "disable_existing_loggers": False,
-        # uvicorn's own config names these two; it may set options on them
+        # uvicorn's own config names these two, and sets use_colors on them
+        # when it is given
         "formatters": {"default": formatter, "access": dict(formatter)},
         "handlers": {"stderr": {"()": StderrHandler, "formatter": "default"}},
         "root": {
@@ -232,10 +249,45 @@ def load_log_settings() -> LogSettings:
         ) from None
 
 
+_log = logging.getLogger(__name__)
+
+
+def _thread_failed(args: threading.ExceptHookArgs) -> None:
+    if args.exc_value is None or isinstance(args.exc_value, SystemExit):
+        return
+    name = args.thread.name if args.thread is not None else "a thread"
+    failure(_log, f"{name} stopped", args.exc_value)
+
+
+def _uncaught(kind, error, tb) -> None:
+    if issubclass(kind, KeyboardInterrupt):
+        sys.__excepthook__(kind, error, tb)
+        return
+    failure(_log, "uncaught error", error)
+
+
 def configure(settings: Optional[LogSettings] = None) -> dict:
-    """Apply the logging settings, returning the config so uvicorn can reuse it."""
+    """
+    Apply the logging settings, returning the config so uvicorn can reuse
+    it. Warnings, errors that escape a thread or the process, and the
+    worker library's own log go through it too.
+    """
     logging.addLevelName(TRACE, "TRACE")
     settings = settings or LogSettings.model_construct()
     config = logging_config(settings.log_format, settings.log_level)
     logging.config.dictConfig(config)
+    logging.captureWarnings(True)
+    threading.excepthook = _thread_failed
+    sys.excepthook = _uncaught
+    worker_log.log_format = (
+        worker_log.LogFormat.JSON
+        if settings.log_format == "json"
+        else worker_log.LogFormat.TEXT
+    )
+    worker_log.log_level = worker_log.LogLevel[
+        level_name(
+            LEVELS.get(settings.log_level) or logging.getLevelName(settings.log_level)
+        )
+    ]
+    worker_log.log_to_stderr = True
     return config

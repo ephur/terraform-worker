@@ -12,7 +12,12 @@ from click.testing import CliRunner
 from fastapi import APIRouter
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
+from sqlalchemy.exc import (
+    IntegrityError,
+    OperationalError,
+    ProgrammingError,
+    StatementError,
+)
 
 from tfworker_console import errors, logs
 from tfworker_console.app import create_app
@@ -110,6 +115,18 @@ def test_text_format():
     assert made.levelname == "WARNING"
 
 
+def test_a_text_message_is_one_line():
+    line = logs.TextFormatter().format(record("GET /a\n2026 ERROR forged"))
+    assert line.endswith("GET /a\\n2026 ERROR forged")
+
+
+def test_uvicorn_may_set_colors():
+    import uvicorn
+
+    config = logs.logging_config("text")
+    uvicorn.Config("x:y", log_config=config, use_colors=False)
+
+
 class TestDescribe:
     def test_the_driver_message_without_sql_or_link(self):
         error = OperationalError(
@@ -136,6 +153,15 @@ class TestDescribe:
     def test_an_error_without_a_driver_error(self):
         error = OperationalError("SELECT 1", {}, None)
         assert "Background on this error" not in logs.describe(error)
+
+    def test_never_the_sql_or_its_parameters(self):
+        error = StatementError(
+            "bad param", "SELECT * FROM t WHERE token=:t", {"t": "s3cr3t"}, None
+        )
+        assert logs.describe(error) == "bad param"
+        assert logs.describe(StatementError(None, "SELECT 1", {}, None)) == (
+            "StatementError"
+        )
 
     def test_an_empty_message_is_the_type(self):
         assert logs.describe(KeyError()) == "KeyError"
@@ -205,6 +231,64 @@ class TestConfigure:
         logs.configure(logs.LogSettings(log_format="json", log_level="INFO"))
         early.warning("still here")
         assert json.loads(capsys.readouterr().err)["message"] == "still here"
+
+    def test_warnings_are_records(self, capsys):
+        import warnings
+
+        logs.configure()
+        warnings.warn("old", UserWarning, stacklevel=1)
+        payload = json.loads(capsys.readouterr().err)
+        assert payload["logger"] == "py.warnings" and "old" in payload["message"]
+
+    def test_a_thread_that_dies_is_one_record(self, capsys):
+        import threading
+
+        logs.configure()
+
+        def boom():
+            raise OperationalError("SELECT 1", {}, Exception("down"))
+
+        thread = threading.Thread(target=boom, name="tfworker-console-x")
+        thread.start()
+        thread.join()
+        payload = json.loads(capsys.readouterr().err)
+        assert payload["message"] == "tfworker-console-x stopped: down"
+        assert "traceback" not in payload
+
+    def test_a_thread_exiting_is_quiet(self, capsys):
+        import threading
+
+        logs.configure()
+        threading.excepthook(
+            threading.ExceptHookArgs((SystemExit, SystemExit(), None, None))
+        )
+        threading.excepthook(
+            threading.ExceptHookArgs((KeyError, KeyError("k"), None, None))
+        )
+        payload = json.loads(capsys.readouterr().err)
+        assert payload["message"] == "a thread stopped: 'k'"
+
+    def test_an_uncaught_error_is_one_record(self, capsys):
+        logs.configure()
+        sys.excepthook(KeyError, KeyError("k"), None)
+        assert json.loads(capsys.readouterr().err)["message"] == "uncaught error: 'k'"
+        with mock.patch.object(sys, "__excepthook__") as default:
+            sys.excepthook(KeyboardInterrupt, KeyboardInterrupt(), None)
+        default.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "log_format, level, worker_format, worker_level",
+        [("json", "INFO", "JSON", "INFO"), ("text", "WARNING", "TEXT", "WARN")],
+    )
+    def test_the_worker_library_logs_the_same_way(
+        self, log_format, level, worker_format, worker_level
+    ):
+        from tfworker.util import log as worker_log
+
+        logs.configure(logs.LogSettings(log_format=log_format, log_level=level))
+        assert worker_log.log_format == worker_log.LogFormat[worker_format]
+        assert worker_log.log_level == worker_log.LogLevel[worker_level]
+        assert worker_log.log_to_stderr
 
     def test_writes_to_the_current_stderr(self, capsys):
         logs.configure()
@@ -438,13 +522,28 @@ class TestReadiness:
             if readiness.check()[0]:
                 break
             time.sleep(0.01)
-        not_ready, ready = caplog.records
+        not_ready, ready = [r for r in caplog.records if r.name.endswith("probes")]
         assert not_ready.getMessage() == (
             "the console is not ready: database unreachable (OperationalError): "
             "password authentication failed"
         )
         assert not_ready.checks == {"database": "unreachable (OperationalError)"}
         assert ready.getMessage() == "the console is ready"
+
+    def test_a_new_reason_is_logged(self, engine, caplog, monkeypatch):
+        readiness = self.readiness(engine)
+        down = OperationalError("SELECT 1", {}, Exception("refused"))
+        monkeypatch.setattr(readiness, "_revision", mock.Mock(side_effect=down))
+        readiness.check()
+        monkeypatch.setattr(readiness, "_revision", lambda: None)
+        for _ in range(100):
+            if readiness.check()[1].get("schema"):
+                break
+            time.sleep(0.01)
+        assert [r.getMessage() for r in caplog.records] == [
+            "the console is not ready: database unreachable (OperationalError): refused",
+            "the console is not ready: schema not migrated",
+        ]
 
     def test_a_schema_behind(self, engine, caplog, monkeypatch):
         readiness = self.readiness(engine)

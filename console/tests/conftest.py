@@ -20,7 +20,17 @@ def _restore_logging():
         for name in names
         for logger in [logging.getLogger(name)]
     }
+    import sys
+    import threading
+
+    from tfworker.util import log as worker_log
+
+    hooks = (threading.excepthook, sys.excepthook)
+    worker = (worker_log.log_format, worker_log.log_level, worker_log.log_to_stderr)
     yield
+    logging.captureWarnings(False)
+    threading.excepthook, sys.excepthook = hooks
+    worker_log.log_format, worker_log.log_level, worker_log.log_to_stderr = worker
     root.setLevel(saved[0])
     root.handlers[:] = saved[1]
     for name, (level, handlers, propagate) in loggers.items():

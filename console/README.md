@@ -387,6 +387,9 @@ No error reaches the output as a bare traceback:
   carry on.
 - A command's configuration or database error is one `ERROR` record and exit
   status 1.
+- Python warnings, an error that escapes a thread, and the worker library's
+  own log lines (from reading plans and events) go through the same log, in
+  the same format and at the same level.
 
 ## Metrics
 

@@ -36,7 +36,8 @@ async def database_error(request: Request, exc: SQLAlchemyError) -> Response:
 class Guard:
     """
     The app's outermost own layer. A request that raises is logged and
-    answered 500; the background workers start and stop with the server, and
+    answered 500. It also owns the lifespan, so the app's lifespan is the
+    background workers listed here: they start and stop with the server, and
     one that fails to start is logged and fails startup without a traceback.
     """
 
