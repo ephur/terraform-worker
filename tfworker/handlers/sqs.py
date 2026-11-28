@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Union
 
 import click
 from botocore.config import Config
+from botocore.exceptions import ClientError
 from pydantic import BaseModel, Field, model_validator
 
 import tfworker.report.events as events
@@ -67,6 +68,10 @@ if TYPE_CHECKING:
 
 
 CLOUDEVENTS_CONTENT_TYPE = "application/cloudevents+json"
+MISSING_QUEUE_CODES = {
+    "AWS.SimpleQueueService.NonExistentQueue",
+    "QueueDoesNotExist",
+}
 
 
 class QueueRule(BaseModel):
@@ -152,7 +157,9 @@ class SQSHandler(BaseHandler):
         self.config = config
         self._app_state = None
         self._sqs_client = None
+        self._sqs_clients: Dict[str, Any] = {}
         self._events_client = None
+        self._events_clients: Dict[str, Any] = {}
         self._ready = False
         if self._queue_urls():
             self._validate_queues()
@@ -186,6 +193,25 @@ class SQSHandler(BaseHandler):
                 "events", config=self._client_config()
             )
         return self._events_client
+
+    def _regional_client(self, service: str, region: Optional[str]):
+        """The session's client, or one with the same credentials in another region."""
+        default = self.sqs_client if service == "sqs" else self.events_client
+        if region is None or region == default.meta.region_name:
+            return default
+        cache = self._sqs_clients if service == "sqs" else self._events_clients
+        if region not in cache:
+            aws = self.app_state.authenticators.get("aws")
+            cache[region] = aws.session.client(
+                service, region_name=region, config=self._client_config()
+            )
+        return cache[region]
+
+    def _queue_client(self, queue_url: str):
+        return self._regional_client("sqs", queue_region(queue_url))
+
+    def _bus_client(self):
+        return self._regional_client("events", bus_region(self.config.event_bus))
 
     def _client_config(self) -> Optional[Config]:
         """Events are sent inline with the run, so a slow endpoint must give up quickly."""
@@ -222,7 +248,9 @@ class SQSHandler(BaseHandler):
         )
         for queue in queues:
             try:
-                self.sqs_client.send_message(QueueUrl=queue, MessageBody=message)
+                self._queue_client(queue).send_message(
+                    QueueUrl=queue, MessageBody=message
+                )
             except Exception as e:  # pragma: no cover - boto3 errors not easy in tests
                 log.error(f"Failed to send SQS message to {queue}: {e}")
 
@@ -231,7 +259,7 @@ class SQSHandler(BaseHandler):
         body = json.dumps(event)
         for queue in self._event_queues(event["type"]):
             try:
-                self.sqs_client.send_message(
+                self._queue_client(queue).send_message(
                     QueueUrl=queue,
                     MessageBody=body,
                     MessageAttributes={
@@ -262,7 +290,7 @@ class SQSHandler(BaseHandler):
     def _put_event(self, event: Dict[str, Any], body: str) -> None:
         bus = self.config.event_bus
         try:
-            response = self.events_client.put_events(
+            response = self._bus_client().put_events(
                 Entries=[
                     {
                         "Source": self.config.event_source,
@@ -374,21 +402,69 @@ class SQSHandler(BaseHandler):
         return list(self.config.queues.keys())
 
     def _validate_event_bus(self) -> None:
+        bus = self.config.event_bus
         try:
-            self.events_client.describe_event_bus(Name=self.config.event_bus)
+            self._bus_client().describe_event_bus(Name=bus)
+        except ClientError as e:
+            # a bus in another account can allow PutEvents but not
+            # DescribeEventBus, so its policy is left to the first publish
+            if bus.startswith("arn:") and _error_code(e) == "AccessDeniedException":
+                log.warn(
+                    f"unable to check EventBridge bus {bus}, publishing anyway: {e}"
+                )
+                return
+            raise HandlerError(f"EventBridge bus {bus} not available: {e}")
         except Exception as e:
-            raise HandlerError(
-                f"EventBridge bus {self.config.event_bus} not available: {e}"
-            )
+            raise HandlerError(f"EventBridge bus {bus} not available: {e}")
 
     def _validate_queues(self) -> None:
-        try:
-            existing = self.sqs_client.list_queues().get("QueueUrls", [])
-        except Exception as e:
-            raise HandlerError(f"Unable to list SQS queues: {e}")
-        missing = [q for q in self._queue_urls() if q not in existing]
-        if missing:
-            raise HandlerError(f"SQS queues not found: {', '.join(missing)}")
+        """Each queue is checked on its own, so it may be in any account or region."""
+        problems = []
+        for queue in self._queue_urls():
+            try:
+                self._queue_client(queue).get_queue_attributes(
+                    QueueUrl=queue, AttributeNames=["QueueArn"]
+                )
+            except ClientError as e:
+                if _error_code(e) in MISSING_QUEUE_CODES:
+                    problems.append(f"{queue} (not found)")
+                else:
+                    problems.append(f"{queue} ({e})")
+            except Exception as e:
+                problems.append(f"{queue} ({e})")
+        if problems:
+            raise HandlerError(f"SQS queues not available: {', '.join(problems)}")
+
+
+def queue_region(queue_url: str) -> Optional[str]:
+    """
+    The region an SQS queue URL names, such as us-east-1 in
+    https://sqs.us-east-1.amazonaws.com/123456789012/queue.
+    """
+    host = queue_url.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+    labels = host.split(".")
+    if "sqs" in labels:
+        at = labels.index("sqs")
+        if at + 1 < len(labels) and labels[at + 1] != "amazonaws":
+            return labels[at + 1]
+        return None
+    if len(labels) >= 4 and labels[1] == "queue":
+        return labels[0]  # the legacy <region>.queue.amazonaws.com form
+    return None
+
+
+def bus_region(bus: Optional[str]) -> Optional[str]:
+    """The region of an EventBridge bus ARN; None for a bus name."""
+    if not bus or not bus.startswith("arn:"):
+        return None
+    parts = bus.split(":")
+    if len(parts) < 6:
+        return None
+    return parts[3] or None
+
+
+def _error_code(error: ClientError) -> str:
+    return error.response.get("Error", {}).get("Code", "")
 
 
 def _matches(event_type: str, patterns: Optional[List[str]]) -> bool:

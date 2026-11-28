@@ -1,6 +1,7 @@
 # Unreleased
 
 ## Breaking changes
+- The `sqs` handler no longer rejects queues outside the worker's own account and region (#299). Each queue is checked with `GetQueueAttributes` instead of looking for its URL in an unpaginated `ListQueues`, and is sent to in the region its URL names. A bus given by ARN is used in its own region, and a `DescribeEventBus` denied on a bus ARN logs a warning instead of stopping the run. The worker's credentials now need `sqs:GetQueueAttributes` on each queue (in place of `sqs:ListQueues`), for both the legacy and `cloudevents` formats; a role with only `ListQueues` fails the startup check.
 - Removed GCP support (#191). The worker is only used against AWS, and the GCP code had no users while still needing maintenance, tests and the `google-cloud-storage` dependency.
   - The `gcs` backend is gone; `--backend` now only accepts `s3`.
   - The Google authenticator and the special-cased `google` / `google-beta` providers are gone. Those providers can still be configured in `providers`; they are now handled like any other provider by the generic provider, without the worker injecting credentials, region or project.
