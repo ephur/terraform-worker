@@ -55,7 +55,10 @@ def test_serve_reload_checks_first(monkeypatch):
         host="127.0.0.1",
         port=8000,
         reload=True,
+        log_config=mock.ANY,
     )
+    # the reloader's child process sets up the same logging
+    assert run.call_args.kwargs["log_config"]["disable_existing_loggers"] is False
     monkeypatch.setenv("TFWORKER_CONSOLE_AUTH", "local")
     with mock.patch("tfworker_console.cli.uvicorn.run") as run:
         result = CliRunner().invoke(main, ["serve", "--reload"])

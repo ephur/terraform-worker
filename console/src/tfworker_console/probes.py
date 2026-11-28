@@ -9,6 +9,7 @@ rotation, and neither needs a session or a token.
 """
 
 import asyncio
+import logging
 import threading
 import time
 from concurrent.futures import Future
@@ -24,8 +25,10 @@ from sqlalchemy.engine import Engine
 from tfworker.report import PLAN_SCHEMA, RUN_SCHEMA, STATUS_SCHEMA
 
 from . import version
+from .logs import describe
 from .migrate import alembic_config
 
+log = logging.getLogger(__name__)
 router = APIRouter()
 
 # How long a readiness answer is reused, so frequent probes do not load the
@@ -79,6 +82,7 @@ class Readiness:
         self._lock = threading.Lock()
         self._cached: Optional[Tuple[float, Answer]] = None
         self._running: Optional[Tuple["Future[Answer]", float]] = None
+        self._reported: Optional[Answer] = None
         self.head = (
             ScriptDirectory.from_config(alembic_config(engine)).get_current_head()
             if engine is not None
@@ -90,7 +94,7 @@ class Readiness:
         if answer is not None:
             return answer
         try:
-            return self._finish(future.result(remaining))
+            return self._finish(future.result(remaining), future)
         except FutureTimeout:
             return self._finish(TIMED_OUT)
 
@@ -101,7 +105,7 @@ class Readiness:
         try:
             # shield: a timeout must not cancel the check other callers share
             waited = asyncio.shield(asyncio.wrap_future(future))
-            return self._finish(await asyncio.wait_for(waited, remaining))
+            return self._finish(await asyncio.wait_for(waited, remaining), future)
         except asyncio.TimeoutError:
             return self._finish(TIMED_OUT)
 
@@ -119,10 +123,14 @@ class Readiness:
             future, started = self._running
         return None, future, max(started + self.timeout - now, 0.0)
 
-    def _finish(self, answer: Answer) -> Answer:
+    def _finish(self, answer: Answer, future: Optional[Future] = None) -> Answer:
         # stamped when the answer is known, so a slow answer is still reused
         with self._lock:
             self._cached = (self._clock(), answer)
+            changed = answer != self._reported
+            self._reported = answer
+        if changed:
+            _report(answer, getattr(future, "error", None))
         return answer
 
     def _start(self) -> "Future[Answer]":
@@ -131,7 +139,8 @@ class Readiness:
 
         def run() -> None:
             try:
-                future.set_result(self._check())
+                answer, future.error = self._diagnose()  # type: ignore[attr-defined]
+                future.set_result(answer)
             finally:
                 with self._lock:
                     if self._running and self._running[0] is future:
@@ -140,12 +149,20 @@ class Readiness:
         threading.Thread(target=run, name="readyz", daemon=True).start()
         return future
 
-    def _check(self) -> Answer:
+    def _diagnose(self) -> Tuple[Answer, Optional[str]]:
+        """The answer, and the whole reason a database check failed."""
         try:
             revision = self._revision()
         except Exception as e:
-            # the reason names the error type only: messages can carry hosts
-            return False, {"database": f"unreachable ({type(e).__name__})"}
+            # the answer names the error type only, as it can carry hosts;
+            # the log has the whole reason
+            return (
+                False,
+                {"database": f"unreachable ({type(e).__name__})"},
+            ), describe(e)
+        return self._schema(revision), None
+
+    def _schema(self, revision: Optional[str]) -> Answer:
         checks = {"database": "ok"}
         if revision == self.head:
             checks["schema"] = "ok"
@@ -161,6 +178,21 @@ class Readiness:
         with self.engine.connect() as connection:
             connection.execute(text("SELECT 1"))
             return MigrationContext.configure(connection).get_current_revision()
+
+
+def _report(answer: Answer, error: Optional[str]) -> None:
+    """Log readiness when it changes, rather than on every probe."""
+    ready, checks = answer
+    if ready:
+        log.info("the console is ready", extra={"checks": checks})
+        return
+    failing = ", ".join(
+        f"{name} {state}" for name, state in checks.items() if state != "ok"
+    )
+    detail = f": {error}" if error and checks.get("database") != "ok" else ""
+    log.warning(
+        f"the console is not ready: {failing}{detail}", extra={"checks": checks}
+    )
 
 
 @router.get("/readyz")

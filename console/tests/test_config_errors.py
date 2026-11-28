@@ -1,5 +1,6 @@
-"""Configuration errors are one line and exit 1, never a traceback (#277)."""
+"""Configuration errors are one log record and exit 1, never a traceback (#277, #289)."""
 
+import json
 from unittest import mock
 
 import pytest
@@ -17,14 +18,15 @@ from tfworker_console.stores import load_stores
 
 def run(*args):
     result = CliRunner().invoke(cli.main, list(args))
-    # a ClickException exits 1 through SystemExit; an uncaught error would
-    # be left in result.exception instead
+    # the error is logged and the command exits 1 through SystemExit; an
+    # uncaught error would be left in result.exception instead
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, SystemExit), result.exception
-    lines = result.output.strip().splitlines()
-    assert len(lines) == 1, result.output
-    assert lines[0].startswith("Error: ")
-    return lines[0]
+    records = [json.loads(line) for line in result.output.strip().splitlines()]
+    errors = [record for record in records if record["level"] == "ERROR"]
+    assert len(errors) == 1, result.output
+    assert "traceback" not in errors[0]
+    return errors[0]["message"]
 
 
 def test_config_error_is_a_value_error():
@@ -49,7 +51,7 @@ def test_serve_reports_bad_settings(monkeypatch, env, message):
         monkeypatch.setenv(f"TFWORKER_CONSOLE_{name}", value)
     with mock.patch("tfworker_console.cli.uvicorn.Server") as server:
         line = run("serve")
-    assert line.startswith("Error: configuration: ")
+    assert line.startswith("configuration: ")
     assert message in line
     server.assert_not_called()
 
@@ -68,9 +70,7 @@ def test_load_settings():
 
 
 def test_missing_database_url_for_commands():
-    assert run("db", "upgrade") == (
-        "Error: configuration: set TFWORKER_CONSOLE_DATABASE_URL"
-    )
+    assert run("db", "upgrade") == ("configuration: set TFWORKER_CONSOLE_DATABASE_URL")
     assert "set TFWORKER_CONSOLE_DATABASE_URL" in run("tokens", "list")
 
 
@@ -84,7 +84,7 @@ def test_missing_database_url_for_commands():
 def test_bad_database_url(monkeypatch, url, message):
     monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", url)
     line = run("db", "upgrade")
-    assert line.startswith("Error: configuration: TFWORKER_CONSOLE_DATABASE_URL: ")
+    assert line.startswith("configuration: TFWORKER_CONSOLE_DATABASE_URL: ")
     assert message in line
 
 
@@ -101,7 +101,7 @@ def test_unreachable_database(monkeypatch):
     monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "sqlite://")
     refused = OperationalError("SELECT 1", {}, Exception("connection refused"))
     with mock.patch("tfworker_console.cli.upgrade", side_effect=refused):
-        assert run("db", "upgrade") == "Error: database: connection refused"
+        assert run("db", "upgrade") == "database: connection refused"
 
 
 @pytest.mark.parametrize(
@@ -129,24 +129,24 @@ def test_driver_errors_are_one_line(monkeypatch):
         "SELECT 1", {}, Exception("connection failed: refused\n\tIs it running?")
     )
     with mock.patch("tfworker_console.cli.upgrade", side_effect=refused):
-        assert run("db", "upgrade") == "Error: database: connection failed: refused"
+        assert (
+            run("db", "upgrade")
+            == "database: connection failed: refused; Is it running?"
+        )
 
 
 def test_other_database_errors(monkeypatch):
     monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "sqlite://")
     bad = ProgrammingError("x", {}, Exception('invalid connection option "foo"'))
     with mock.patch("tfworker_console.cli.upgrade", side_effect=bad):
-        assert run("db", "upgrade") == (
-            'Error: database: invalid connection option "foo"'
-        )
+        assert run("db", "upgrade") == ('database: invalid connection option "foo"')
 
 
 def test_missing_tables_suggest_upgrading(monkeypatch):
     # an empty SQLite database has no tables yet
     monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "sqlite://")
     assert run("users", "list") == (
-        "Error: database: no such table: users; "
-        "run `tfworker-console db upgrade` first"
+        "database: no such table: users; " "run `tfworker-console db upgrade` first"
     )
 
     class UndefinedTable(Exception):
