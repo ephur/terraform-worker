@@ -820,6 +820,7 @@ class TestScreens:
         by_definition = client.get("/?q=vpc").text
         assert 'deployment=alpha"' in by_definition
         assert 'deployment=beta-us"' not in by_definition
+        assert 'aria-label=""' not in page
         nothing = client.get("/?q=zzz").text
         assert "No deployments match this filter." in nothing
         # a selected deployment keeps its siblings listed

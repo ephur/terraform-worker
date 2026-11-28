@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% from "_event.html" import event %}
 {% block title %}Fleet · tfworker console{% endblock %}
-{% macro health_bar(counts) %}<span class="bar" role="img" aria-label="{% for name, n in counts.items() if n %}{{ n }} {{ name }}{{ ', ' if not loop.last }}{% endfor %}">{% for name, n in counts.items() if n %}<span class="h-{{ name }}" style="flex: {{ n }} 1 0"></span>{% endfor %}</span>{% endmacro %}
+{% macro health_bar(counts) %}<span class="bar" role="img" aria-label="{% for name, n in counts.items() if n %}{{ n }} {{ name }}{{ ', ' if not loop.last }}{% else %}no definitions{% endfor %}">{% for name, n in counts.items() if n %}<span class="h-{{ name }}" style="flex: {{ n }} 1 0"></span>{% endfor %}</span>{% endmacro %}
 {% macro deploy_rows(deployments) %}
     <ul class="deploys">
       {% for d in deployments %}
@@ -8,7 +8,7 @@
         <span class="deploy-name"><a href="/?store={{ d.store | urlencode }}&amp;deployment={{ d.deployment | urlencode }}"{% if d.deployment in scope.deployments and (not scope.stores or d.store in scope.stores) %} aria-current="true"{% endif %}>{{ d.deployment }}</a>{% if d.record_name %} <span class="muted">({{ d.record_name }})</span>{% endif %}</span>
         <span class="tags"><span class="tag">store {{ d.store }}</span><span class="tag mono prefix" title="State prefix {{ d.prefix }}">{{ d.prefix }}</span></span>
         <span class="muted deploy-n">{{ d.definitions }} def{{ '' if d.definitions == 1 else 's' }}</span>
-        {% if d.definitions %}{{ health_bar(d.counts) }}{% else %}<span></span>{% endif %}
+        {{ health_bar(d.counts) }}
         <span class="counts">{% for name, n in d.counts.items() if n and name != 'ok' %}<span class="hc h-{{ name }}">{{ n }} {{ name }}</span>{% else %}{% if d.definitions %}<span class="hc h-ok">all ok</span>{% else %}<span class="muted">no definitions</span>{% endif %}{% endfor %}</span>
       </li>
       {% endfor %}
