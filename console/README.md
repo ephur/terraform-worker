@@ -344,7 +344,9 @@ Reading needs `sqs:ReceiveMessage`, `sqs:DeleteMessage` and
 `sqs:ChangeMessageVisibility` on the queue (and `kms:Decrypt` on its key when
 it is encrypted). With `TFWORKER_CONSOLE_EVENTS_ROLE_ARN`, the role is assumed
 again every 15 minutes and after any error, so its sessions never expire
-under the consumer.
+under the consumer. [AWS setup for the event stream](../docs/aws-events.md)
+walks through the queue, dead-letter queue, EventBridge rule, encryption and
+policies for both sides, with a Terraform example.
 
 ## Metrics
 
