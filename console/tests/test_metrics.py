@@ -192,7 +192,9 @@ class TestFleet:
         beta = {"store": "prod", "deployment": "beta", "group": "Unassigned"}
         assert value(samples, "definitions", health="pending", **beta) == 1
         dev = {"store": "dev", "deployment": "sandbox", "group": "Unassigned"}
-        assert value(samples, "definitions", health="ok", **dev) == 1
+        # its definition has no status snapshot from the worker
+        assert value(samples, "definitions", health="unreported", **dev) == 1
+        assert value(samples, "definitions", health="ok", **dev) == 0
         assert value(samples, "projection_up") == 1
 
     def test_pending_plans(self, metrics):

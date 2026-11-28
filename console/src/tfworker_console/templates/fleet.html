@@ -16,5 +16,6 @@
   {% endfor %}
 </table>
 {% elif fleet.counts.values() | sum == 0 %}<p>{% if scope.stores or scope.deployments or scope.groups %}No definitions match this filter.{% elif scope.allowed is not none %}No definitions you can see.{% elif no_stores %}No definitions yet.{% else %}No definitions yet. They appear once a reconcile reads the stores: run <code>tfworker-console reconcile</code>, or wait for the next scheduled reconcile if one is set up.{% endif %}</p>
-{% else %}<p>Every definition is ok.</p>{% endif %}
+{% elif fleet.counts.ok %}<p>Every reported definition is ok.</p>{% endif %}
+{% if fleet.counts.unreported %}<p class="muted">{{ fleet.counts.unreported }} definition{{ 's' if fleet.counts.unreported != 1 }} {{ 'have' if fleet.counts.unreported != 1 else 'has' }} a state file but no status from the worker: run reporting is off for {{ 'them' if fleet.counts.unreported != 1 else 'it' }}, or no configuration runs {{ 'them' if fleet.counts.unreported != 1 else 'it' }} any more. They are counted, not listed; see each deployment.</p>{% endif %}
 {% endblock %}

@@ -18,15 +18,19 @@ from tfworker.backends.lock import LockInfo, WorkerLease
 from . import db
 from .groups import Groups
 
-Health = Literal["failing", "drifted", "pending", "locked", "ok"]
+Health = Literal["failing", "drifted", "pending", "locked", "unreported", "ok"]
 # exceptions first, in this order
 HEALTH_ORDER: Dict[str, int] = {
     "failing": 0,
     "drifted": 1,
     "pending": 2,
     "locked": 3,
-    "ok": 4,
+    "unreported": 4,
+    "ok": 5,
 }
+# counted, but not listed with the exceptions: a fleet adopting the console
+# can hold many state files the worker has not reported on yet
+QUIET = {"unreported", "ok"}
 
 
 @dataclass
@@ -277,6 +281,10 @@ def _health(body: dict, locked: bool, pending: bool) -> Health:
         return "pending"
     if locked:
         return "locked"
+    # a state file with no status snapshot: the worker has never reported on
+    # it, because reporting is off or no configuration runs it any more
+    if not body:
+        return "unreported"
     return "ok"
 
 
@@ -375,7 +383,7 @@ def fleet(session: Session, scope: Scope, now: datetime) -> Fleet:
     healths = _healths(session, scope, now)
     return Fleet(
         counts=_count(healths),
-        exceptions=[h for h in healths if h.health != "ok"],
+        exceptions=[h for h in healths if h.health not in QUIET],
     )
 
 

@@ -21,13 +21,16 @@
       border-bottom: 1px solid var(--line); vertical-align: top; }
     th { color: var(--muted); font-weight: 600; } .muted { color: var(--muted); }
     .health { font-weight: 600; } .h-failing { color: var(--failing); } .h-drifted { color: var(--drifted); }
-    .h-pending { color: var(--pending); } .h-locked, .h-stale { color: var(--locked); } .h-ok, .h-live { color: var(--ok); }
+    .h-pending { color: var(--pending); } .h-locked, .h-stale { color: var(--locked); } .h-ok, .h-live { color: var(--ok); } .h-unreported { color: var(--muted); }
     .counts span { margin-right: 16px; } code { font-size: 12px; }
     form.act { display: inline-flex; gap: 4px; margin: 0 4px 4px 0; } form.act input { width: 9em; }
     .notice { padding: 6px 10px; border: 1px solid var(--line); border-left-width: 4px; }
     .notice.ok { border-left-color: var(--ok); } .notice.bad { border-left-color: var(--failing); }
     .outcome-refused, .outcome-forbidden, .outcome-failed { color: var(--failing); }
     .dev-banner { background: var(--drifted); color: #fff; padding: 6px 16px; font-weight: 600; }
+    .filters { padding: 6px 16px; border-bottom: 1px solid var(--line); }
+    .chip { display: inline-block; border: 1px solid var(--line); border-radius: 12px; padding: 0 8px; margin: 0 4px; }
+    .chip a { text-decoration: none; margin-left: 2px; }
     .setup-banner { border-bottom: 1px solid var(--line); border-left: 4px solid var(--failing); padding: 6px 16px; }
   </style>
 </head>
@@ -59,6 +62,9 @@
   {% if principal %}<span class="who muted">{{ principal.name }}{% if principal.highest_role %} · {{ principal.highest_role }}{% endif %}</span>
   {% if not dev_mode %}<form method="post" action="/logout"><button type="submit">Sign out</button></form>{% endif %}{% endif %}
 </header>
+{% if filters %}<nav class="filters" aria-label="Active filters">Filtered to
+  {% for f in filters %}<span class="chip">{{ f.kind }}: {{ f.value }} <a href="{{ f.without }}" aria-label="Remove the {{ f.kind }} filter {{ f.value }}">×</a></span>{% endfor %}
+  <a href="{{ request.url.path }}">Clear filters</a></nav>{% endif %}
 <main>{% block content %}{% endblock %}</main>
 {% endblock %}</div>
 </body>

@@ -24,6 +24,32 @@ templates.env.globals["format_duration"] = format_duration
 router = APIRouter(include_in_schema=False)
 
 
+def _filters(request: Request, scope: Scope) -> list:
+    """
+    Each active filter with a link to this screen without it, so a filter
+    carried along by the nav links is always visible and easy to drop.
+    """
+    active = (
+        [("group", g) for g in scope.groups]
+        + [("store", s) for s in scope.stores]
+        + [("deployment", d) for d in scope.deployments]
+    )
+    path = request.url.path
+    return [
+        {
+            "kind": kind,
+            "value": value,
+            "without": path
+            + (
+                "?" + urlencode(rest)
+                if (rest := [f for f in active if f != (kind, value)])
+                else ""
+            ),
+        }
+        for kind, value in active
+    ]
+
+
 def _render(request: Request, name: str, session: Session, scope: Scope, **context):
     visible = Scope(resolver=scope.resolver, allowed=scope.allowed)
     deployments = session.execute(
@@ -54,6 +80,7 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
                 if scope.allowed is None or name in scope.allowed
             ],
             "all_deployments": sorted({name for _, name in deployments}),
+            "filters": _filters(request, scope),
             # appended to links so the scope follows navigation
             "scope_query": urlencode(
                 [("store", s) for s in scope.stores]

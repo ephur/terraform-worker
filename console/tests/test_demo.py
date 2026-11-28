@@ -59,6 +59,7 @@ class TestDemo:
             "drifted": 1,
             "pending": 2,
             "locked": 2,
+            "unreported": 0,
             "ok": 8,
         }
         locks = {
