@@ -44,6 +44,7 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
             "partial": partial,
             "principal": getattr(request.state, "principal", None),
             "dev_mode": request.app.state.settings.auth == "none",
+            "no_stores": request.app.state.no_stores,
             "actions_enabled": request.app.state.actions is not None,
             "scope": scope,
             "stores": sorted({store for store, _ in deployments}),
