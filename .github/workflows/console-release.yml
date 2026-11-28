@@ -1,0 +1,295 @@
+name: Console release
+
+# Publishes the console from a console-v<semver> tag (console-v0.3.0,
+# console-v0.3.0-rc.1):
+#   - the image at ghcr.io/<owner>/tfworker-console:<version>, for amd64 and
+#     arm64; a final release also moves :latest
+#   - the Helm chart at oci://ghcr.io/<owner>/charts/tfworker-console, with
+#     version and appVersion set to the tag's version
+#   - a GitHub release holding the chart, wheel and sdist
+#
+# A pull request that changes this workflow, and a manual run, do everything
+# except log in, push and release, so the workflow can be checked without
+# publishing. Pushing a tag is the only way to release.
+
+on:
+  push:
+    tags:
+      - "console-v*"
+  pull_request:
+    branches:
+      - master
+    paths:
+      - ".github/workflows/console-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: console-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    name: Work out the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      python-version: ${{ steps.version.outputs.python-version }}
+      worker-version: ${{ steps.version.outputs.worker-version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      publish: ${{ steps.version.outputs.publish }}
+      owner: ${{ steps.version.outputs.owner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies
+        run: uv sync --locked --package tfworker-console
+
+      - name: Work out the version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          if [ "${REF_TYPE}" = tag ]; then
+            version="${REF_NAME#console-v}"
+            publish=true
+          else
+            # a dry run gets a version no release will ever use
+            version="0.0.0-dev.${RUN_NUMBER}"
+            publish=false
+          fi
+          # images and charts need semver; the Python packages get its PEP 440 form
+          if ! echo "${version}" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::${REF_NAME} is not console-v<semver>, such as console-v0.3.0 or console-v0.3.0-rc.1"
+            exit 1
+          fi
+          if ! python_version="$(uv run --package tfworker-console --with packaging python -c \
+            'import sys; from packaging.version import Version; print(Version(sys.argv[1]))' "${version}")"; then
+            echo "::error::${version} has no PEP 440 form; use a pre-release such as -rc.1, -beta.1 or -alpha.1"
+            exit 1
+          fi
+          installed="$(uv run --package tfworker-console python -c \
+            'from importlib.metadata import version; print(version("tfworker-console"))')"
+          worker="$(uv run --package tfworker-console python -c \
+            'from importlib.metadata import version; print(version("terraform-worker"))')"
+          if [ "${publish}" = true ]; then
+            # hatch-vcs read the same tag, so the package is versioned the same
+            if [ "${installed}" != "${python_version}" ]; then
+              echo "::error::the package version is ${installed}, not ${python_version}; is ${REF_NAME} on this commit?"
+              exit 1
+            fi
+            # only release what is on master
+            git fetch --no-tags origin master
+            if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/master; then
+              echo "::error::${REF_NAME} is not on master"
+              exit 1
+            fi
+          fi
+          case "${version}" in
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
+          esac
+          {
+            echo "version=${version}"
+            echo "python-version=${python_version}"
+            echo "worker-version=${worker}"
+            echo "prerelease=${prerelease}"
+            echo "publish=${publish}"
+            echo "owner=${GITHUB_REPOSITORY_OWNER,,}"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  checks:
+    name: Console checks
+    uses: ./.github/workflows/console.yml
+
+  image:
+    name: Image
+    needs: [version, checks]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ needs.version.outputs.owner }}/tfworker-console
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: needs.version.outputs.publish == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tags
+        id: tags
+        run: |
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:${VERSION}"
+            if [ "${{ needs.version.outputs.prerelease }}" = false ]; then
+              echo "${IMAGE}:latest"
+            fi
+            echo "EOF"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: console/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ needs.version.outputs.publish == 'true' }}
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: |
+            CONSOLE_VERSION=${{ needs.version.outputs.python-version }}
+            TFWORKER_VERSION=${{ needs.version.outputs.worker-version }}
+          labels: |
+            org.opencontainers.image.title=tfworker-console
+            org.opencontainers.image.description=The terraform-worker console
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha,scope=console-release
+          cache-to: type=gha,scope=console-release,mode=max
+
+  chart:
+    name: Helm chart
+    needs: [version, checks]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      OWNER: ${{ needs.version.outputs.owner }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          # package a copy whose image is the one this release publishes
+          mkdir -p build dist
+          cp -r console/chart build/tfworker-console
+          sed -i "s|^  repository: tfworker-console$|  repository: ghcr.io/${OWNER}/tfworker-console|" \
+            build/tfworker-console/values.yaml
+          helm package build/tfworker-console --version "${VERSION}" --app-version "${VERSION}" -d dist
+          chart="dist/tfworker-console-${VERSION}.tgz"
+          helm show chart "${chart}"
+          # the packaged chart runs the image this release publishes
+          helm template console "${chart}" \
+            --set database.existingSecret=db \
+            --set auth.mode=local \
+            --set auth.secretKey.existingSecret=session \
+            | grep -F "image: ghcr.io/${OWNER}/tfworker-console:${VERSION}"
+
+      - name: Push
+        if: needs.version.outputs.publish == 'true'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          echo "${TOKEN}" | helm registry login ghcr.io --username "${ACTOR}" --password-stdin
+          helm push "dist/tfworker-console-${VERSION}.tgz" "oci://ghcr.io/${OWNER}/charts"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chart
+          path: dist/
+
+  python:
+    name: Python packages
+    needs: [version, checks]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+
+      - name: Build the wheel and sdist
+        env:
+          SETUPTOOLS_SCM_PRETEND_VERSION_FOR_TFWORKER_CONSOLE: ${{ needs.version.outputs.python-version }}
+        run: |
+          uv build --package tfworker-console --out-dir dist
+          ls dist
+          test -f "dist/tfworker_console-${{ needs.version.outputs.python-version }}-py3-none-any.whl"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python
+          path: dist/
+
+  release:
+    name: GitHub release
+    needs: [version, image, chart, python]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.ref_name }}
+      OWNER: ${{ needs.version.outputs.owner }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release
+        run: |
+          set -euo pipefail
+          cat > notes.md <<NOTES
+          Image: \`ghcr.io/${OWNER}/tfworker-console:${VERSION}\`
+
+          Chart: \`helm install console oci://ghcr.io/${OWNER}/charts/tfworker-console --version ${VERSION}\`
+
+          See CHANGELOG.md for the console's changes.
+          NOTES
+          # notes run from the previous console release, not the worker's tags
+          previous="$(git describe --tags --abbrev=0 --match 'console-v[0-9]*' "${TAG}^" 2>/dev/null || true)"
+          args=(--title "Console ${VERSION}" --notes-file notes.md --generate-notes --latest=false --verify-tag)
+          if [ -n "${previous}" ]; then
+            args+=(--notes-start-tag "${previous}")
+          fi
+          if [ "${{ needs.version.outputs.prerelease }}" = true ]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${TAG}" "${args[@]}" dist/*

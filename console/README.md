@@ -641,3 +641,45 @@ console's role needs `s3:GetObject` on the state files for re-checks, and
 needs none of these. Actions are refused while the console shows the demo. On the screens, each
 action sends the browser back to `/plans` or `/locks` with the outcome, so
 reloading doesn't repeat it.
+
+## Releasing
+
+The console is released from its own tags, `console-v<semver>`, separate
+from the worker's `v*` tags. Pushing one runs `.github/workflows/console-release.yml`,
+which:
+
+1. Checks the tag is semver (`console-v0.3.0`, or a pre-release such as
+   `console-v0.3.0-rc.1`, `-beta.1` or `-alpha.1`), that the package built
+   from it has the same version, and that the commit is on `master`.
+2. Runs the console's CI: lint, tests on SQLite and Postgres, the chart
+   tests and the image smoke test.
+3. Pushes the image, for amd64 and arm64, to
+   `ghcr.io/<owner>/tfworker-console:<version>`. A final release also moves
+   `:latest`; a pre-release doesn't.
+4. Packages the chart with `version` and `appVersion` set to the tag's version
+   and `image.repository` set to that image, and pushes it to
+   `oci://ghcr.io/<owner>/charts/tfworker-console`.
+5. Creates a GitHub release named "Console <version>" that holds the chart,
+   the wheel and the sdist. Its notes cover the pull requests since the last
+   console release. A pre-release tag makes a pre-release, and a console
+   release is never marked as the repository's latest release, which stays
+   the worker's.
+
+To cut a release, update the CHANGELOG, then tag a commit on `master`:
+
+    git tag console-v0.3.0 origin/master
+    git push origin console-v0.3.0
+
+Then install it with:
+
+    helm install console oci://ghcr.io/<owner>/charts/tfworker-console \
+      --version 0.3.0 -f values.yaml
+
+A pull request that changes the release workflow, and a manual run from the
+Actions tab, do a dry run: everything except logging in, pushing and
+releasing, with the version `0.0.0-dev.<run number>`.
+
+GHCR makes a new package private. After the first release, make the
+`tfworker-console` image and `charts/tfworker-console` chart packages public
+(or grant access) in the owner's package settings. A fork releases to its own
+owner's GHCR namespace.
