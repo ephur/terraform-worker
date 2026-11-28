@@ -832,7 +832,15 @@ class TestScreens:
     def test_no_stores_warning(self, caplog):
         create_app(ConsoleSettings(reconcile_interval=0))
         assert "No stores are configured" in caplog.text
-        assert "set TFWORKER_CONSOLE_DATABASE_URL too" in caplog.text
+        assert "TFWORKER_CONSOLE_DATABASE_URL is not set" in caplog.text
+
+    def test_stores_without_a_database_are_not_missing(self, tmp_path, caplog):
+        stores = tmp_path / "stores.yaml"
+        stores.write_text("stores:\n  - {name: s, region: r, bucket: b}\n")
+        app = create_app(ConsoleSettings(stores_file=str(stores), reconcile_interval=0))
+        assert app.state.no_stores is None
+        assert "nothing to read" not in caplog.text
+        assert "TFWORKER_CONSOLE_DATABASE_URL is not set" in caplog.text
 
 
 class TestWithoutADatabase:
