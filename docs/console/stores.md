@@ -1,0 +1,41 @@
+# Stores and the projection
+
+A store is a backend bucket the worker writes state to. The console reads the run records, status snapshots, plan manifests and state locks the worker writes beside each deployment's state there. List the stores in a YAML file and point `TFWORKER_CONSOLE_STORES_FILE` at it:
+
+``` yaml
+stores:
+  - name: prod
+    region: us-east-1
+    bucket: prod-terraform-state
+    prefix: terraform/state/{deployment}
+    credentials:
+      role_arn: arn:aws:iam::123456789012:role/tfworker-console-read
+  - name: dev
+    region: us-west-2
+    bucket: dev-terraform-state
+    credentials:
+      profile: dev
+```
+
+`prefix` is the worker's `--backend-prefix`, with `{deployment}` where the deployment's name sits. Left out, it is the worker's own default, `terraform/state/{deployment}`. Left-out credentials use boto3's usual chain, so `AWS_PROFILE` and the standard environment variables work. Every field is in the [reference](../reference/console.md#stores-file).
+
+## Reconciling
+
+What the console knows lives in its database. It is a projection of the stores: every row can be rebuilt from them.
+
+    tfworker-console db upgrade              # create or migrate the schema
+    tfworker-console reconcile               # every store; forgets removed stores
+    tfworker-console reconcile --store prod  # one store
+    tfworker-console reconcile --rebuild     # empty the projection, then reconcile
+
+While serving, the console reconciles every `TFWORKER_CONSOLE_RECONCILE_INTERVAL` seconds (300 by default, 0 turns it off). In Kubernetes a CronJob usually does it instead; see the [Helm chart](install.md#helm-chart). Admins can also reconcile now from the API (see [Screens and API](screens.md#reconciling-now)). To follow runs without waiting for the schedule, add [events](events.md).
+
+Deployments are found by listing the path segment where `{deployment}` sits, and that segment is the deployment's identity; the name its newest run record gives is shown beside it. Objects whose ETag hasn't changed are skipped. A deployment whose prefix is gone or holds nothing the worker wrote, a deleted state, and a store removed from the stores file all leave the projection on the next reconcile.
+
+Each store reconciles in one transaction that holds its row locked, so the schedule, the CLI and other replicas take turns. An object or deployment that can't be read or stored is reported in the store's `last_error`, and the rest still land.
+
+Accounts, API tokens and the audit log are the console's own, so `--rebuild` keeps them. [Deployment groups](groups.md) live in their own file and survive it too.
+
+## Permissions
+
+The reconciler never reads state files. It needs `s3:ListBucket` on the prefix, and `s3:GetObject` on `<prefix>/_tfworker/*`, `*.tflock` and `*.tfworker-lease.*`. [Plan and lock actions](actions.md#permissions) need more.

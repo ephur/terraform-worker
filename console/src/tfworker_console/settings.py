@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Literal, Optional, Type, TypeVar
 
 import yaml
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ENV_PREFIX = "TFWORKER_CONSOLE_"
@@ -21,63 +21,119 @@ class ConsoleSettings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix=ENV_PREFIX)
 
-    host: str = "127.0.0.1"
-    port: int = 8000
-    database_url: Optional[str] = None
-    # a YAML file listing the backend stores to read (see tfworker_console.stores)
-    stores_file: Optional[str] = None
-    # a YAML file defining deployment groups (see tfworker_console.groups)
-    groups_file: Optional[str] = None
-    # apply pending database migrations at startup (the image turns this on)
-    auto_migrate: bool = False
-    # seed sample data into an empty database, so the console can be tried
-    # without any stores; see tfworker_console.demo
-    demo: bool = False
-    # seconds between scheduled reconciles while serving; 0 turns them off
-    reconcile_interval: float = 300.0
-    # an SQS queue the worker's sqs handler sends CloudEvents to; when set,
-    # events are applied as they arrive (see tfworker_console.ingest)
-    events_queue_url: Optional[str] = None
-    # a role to assume to read the queue; the ambient credentials otherwise
-    events_role_arn: Optional[str] = None
-    # the queue's region, when its URL does not name one
-    events_region: Optional[str] = None
-    # GET /metrics: off; token, on this port for a bearer token with the
-    # metrics role; or port, without auth on its own listener (see
-    # tfworker_console.metrics)
-    metrics: Literal["off", "token", "port"] = "off"
-    metrics_host: str = "0.0.0.0"
-    metrics_port: int = 9090
-    # label per-definition metrics by definition; turn off for very large fleets
-    metrics_definition_label: bool = True
-    # seconds a scrape's fleet metrics are reused, so scrapes don't load the
-    # database
-    metrics_cache_seconds: float = 30.0
-    # a lock with no fresh worker lease is shown as stale once older than this
-    lock_stale_after: float = 7200.0
+    host: str = Field("127.0.0.1", description="Interface to listen on.")
+    port: int = Field(8000, description="Port to listen on.")
+    database_url: Optional[str] = Field(
+        None,
+        description="SQLAlchemy URL of the projection database, such as "
+        "`postgresql+psycopg://console@db/console` or `sqlite:////data/console.db`.",
+    )
+    stores_file: Optional[str] = Field(
+        None, description="YAML file listing the backend stores to read."
+    )
+    groups_file: Optional[str] = Field(
+        None, description="YAML file defining deployment groups."
+    )
+    auto_migrate: bool = Field(
+        False,
+        description="Apply pending database migrations at startup. The image turns this on.",
+    )
+    demo: bool = Field(
+        False,
+        description="Seed sample data into an empty database, so the console can be "
+        "tried without any stores.",
+    )
+    reconcile_interval: float = Field(
+        300.0,
+        description="Seconds between scheduled reconciles while serving; `0` turns them off.",
+    )
+    events_queue_url: Optional[str] = Field(
+        None,
+        description="SQS queue the worker's `sqs` handler sends CloudEvents to. "
+        "When set, events are applied as they arrive.",
+    )
+    events_role_arn: Optional[str] = Field(
+        None,
+        description="Role to assume to read the queue; the ambient credentials otherwise.",
+    )
+    events_region: Optional[str] = Field(
+        None, description="The queue's region, when its URL does not name one."
+    )
+    metrics: Literal["off", "token", "port"] = Field(
+        "off",
+        description="`GET /metrics`: `token` serves it on the console's port to a "
+        "bearer token with the `metrics` role; `port` serves it without auth on its "
+        "own listener.",
+    )
+    metrics_host: str = Field(
+        "0.0.0.0", description="Where the `port` metrics listener binds."
+    )
+    metrics_port: int = Field(9090, description="The `port` metrics listener's port.")
+    metrics_definition_label: bool = Field(
+        True,
+        description="Label per-definition metrics by definition; turn off for very "
+        "large fleets.",
+    )
+    metrics_cache_seconds: float = Field(
+        30.0,
+        description="Seconds a computed set of fleet metrics is reused before the "
+        "projection is read again.",
+    )
+    lock_stale_after: float = Field(
+        7200.0,
+        description="Seconds after which a lock with no fresh worker lease is shown as stale.",
+    )
 
-    # local: passwords only; oidc: SSO plus local accounts; none: no sign-in,
-    # everyone is an admin (development only, loopback addresses only)
-    auth: Literal["local", "oidc", "none"] = "local"
-    # signs session cookies; required unless auth is none
-    secret_key: Optional[str] = None
-    session_max_age: int = 8 * 3600
-    # send the session cookie over HTTPS only
-    secure_cookies: bool = True
-    # with oidc, only break-glass accounts may sign in with a password
-    sso_enforced: bool = False
-    # the URL people reach the console at, for the OIDC redirect
-    public_url: Optional[str] = None
-    oidc_issuer: Optional[str] = None
-    oidc_client_id: Optional[str] = None
-    oidc_client_secret: Optional[str] = None
-    oidc_scopes: str = "openid profile email groups"
-    oidc_groups_claim: str = "groups"
-    oidc_username_claim: str = "preferred_username"
-    # a YAML file mapping SSO groups to roles (see tfworker_console.auth)
-    roles_file: Optional[str] = None
-    # let auth=none listen beyond loopback, as it must inside a container
-    auth_allow_remote_none: bool = False
+    auth: Literal["local", "oidc", "none"] = Field(
+        "local",
+        description="`local`: accounts in the database; `oidc`: single sign-on plus "
+        "local accounts; `none`: no sign-in, everyone is an admin (development only).",
+    )
+    secret_key: Optional[str] = Field(
+        None,
+        description="Long random string that signs session cookies; required unless "
+        "`auth` is `none`.",
+    )
+    session_max_age: int = Field(
+        8 * 3600, description="Seconds a sign-in session lasts."
+    )
+    secure_cookies: bool = Field(
+        True,
+        description="Send the session cookie over HTTPS only; plain-HTTP testing needs `false`.",
+    )
+    sso_enforced: bool = Field(
+        False,
+        description="With `oidc`, only break-glass accounts may sign in with a password.",
+    )
+    public_url: Optional[str] = Field(
+        None,
+        description="The URL people reach the console at; OIDC redirects to "
+        "`<public URL>/auth/callback`.",
+    )
+    oidc_issuer: Optional[str] = Field(
+        None, description="The OIDC provider's issuer URL."
+    )
+    oidc_client_id: Optional[str] = Field(None, description="The OIDC client id.")
+    oidc_client_secret: Optional[str] = Field(
+        None, description="The OIDC client secret; leave unset for a public client."
+    )
+    oidc_scopes: str = Field(
+        "openid profile email groups", description="Scopes requested at sign-in."
+    )
+    oidc_groups_claim: str = Field(
+        "groups", description="ID token claim holding the user's groups."
+    )
+    oidc_username_claim: str = Field(
+        "preferred_username",
+        description="ID token claim holding the username; falls back to `sub`.",
+    )
+    roles_file: Optional[str] = Field(
+        None, description="YAML file mapping SSO groups to roles."
+    )
+    auth_allow_remote_none: bool = Field(
+        False,
+        description="Let `auth=none` listen beyond loopback, as it must inside a container.",
+    )
 
 
 def _problems(error: ValidationError, name=None) -> str:

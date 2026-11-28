@@ -130,7 +130,7 @@ def db_upgrade() -> None:
 
 
 @main.command()
-@click.option("--store", "stores", multiple=True, help="Only this store (repeatable)")
+@click.option("--store", "stores", multiple=True, help="Only this store")
 @click.option(
     "--rebuild", is_flag=True, help="Empty the projection first, then reconcile all"
 )
@@ -200,12 +200,12 @@ def users() -> None:
 
 @users.command("create")
 @click.argument("username")
-@click.option("--role", type=ROLE, required=True)
+@click.option("--role", type=ROLE, required=True, help="viewer, operator or admin")
 @click.option(
     "--group",
     "groups",
     multiple=True,
-    help="Only in this deployment group (repeatable)",
+    help="Only in this deployment group",
 )
 @click.option(
     "--break-glass",
@@ -246,8 +246,8 @@ def users_create(username, role, groups, break_glass, totp, password) -> None:
 
 @users.command("grant")
 @click.argument("username")
-@click.option("--role", type=ROLE, required=True)
-@click.option("--group", "groups", multiple=True)
+@click.option("--role", type=ROLE, required=True, help="viewer, operator or admin")
+@click.option("--group", "groups", multiple=True, help="Only in this deployment group")
 @click.option("--replace", is_flag=True, help="Drop the account's other roles first")
 def users_grant(username, role, groups, replace) -> None:
     """Give a local account a role, on every group or only some."""
@@ -313,6 +313,7 @@ def users_sign_out(username) -> None:
 
 @users.command("list")
 def users_list() -> None:
+    """List local and SSO accounts with their grants."""
     with _sessions(load_settings())() as session:
         for user in session.scalars(select(db.User).order_by(db.User.username)):
             grants = ", ".join(
@@ -343,9 +344,9 @@ def tokens() -> None:
     required=True,
     help="metrics makes a token that can only scrape /metrics",
 )
-@click.option("--group", "groups", multiple=True)
+@click.option("--group", "groups", multiple=True, help="Only in this deployment group")
 @click.option("--expires-in", default=None, help="A duration such as 90d")
-@click.option("--created-by", default="cli")
+@click.option("--created-by", default="cli", help="Recorded as the token's creator")
 def tokens_create(name, role, groups, expires_in, created_by) -> None:
     """Create a token; it is shown once."""
     settings = load_settings()
@@ -384,6 +385,7 @@ def tokens_create(name, role, groups, expires_in, created_by) -> None:
 @tokens.command("revoke")
 @click.argument("name")
 def tokens_revoke(name) -> None:
+    """Revoke a token; integrations using it are refused at once."""
     with _sessions(load_settings())() as session:
         row = session.get(db.ApiToken, name)
         if row is None:
@@ -395,6 +397,7 @@ def tokens_revoke(name) -> None:
 
 @tokens.command("list")
 def tokens_list() -> None:
+    """List tokens with their roles and expiry; never the tokens themselves."""
     with _sessions(load_settings())() as session:
         for row in session.scalars(select(db.ApiToken).order_by(db.ApiToken.name)):
             expires = row.expires_at.isoformat() if row.expires_at else "never"

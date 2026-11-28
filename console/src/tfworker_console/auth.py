@@ -253,11 +253,14 @@ def token_principal(session: Session, token: str, now: datetime) -> Optional[Pri
 class RoleMapping(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # a value of the groups claim, such as an Okta group name
-    claim: str = Field(min_length=1)
-    role: Role
-    # deployment groups the role applies to; unset means every group
-    groups: Optional[List[str]] = None
+    claim: str = Field(
+        min_length=1, description="A value of the groups claim, such as an Okta group."
+    )
+    role: Role = Field(description="The role it grants.")
+    groups: Optional[List[str]] = Field(
+        None,
+        description="Deployment groups the role applies to; every group when left out.",
+    )
 
 
 class RolesFile(BaseModel):
@@ -265,7 +268,10 @@ class RolesFile(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    role_mappings: List[RoleMapping] = Field(default_factory=list)
+    role_mappings: List[RoleMapping] = Field(
+        default_factory=list,
+        description="Every mapping whose claim the user has applies.",
+    )
 
     def grants(self, claims: Iterable[str]) -> List[Grant]:
         held = set(claims)
