@@ -20,6 +20,7 @@ from gen_reference import (
 from tfworker_console.auth import RoleMapping, RolesFile
 from tfworker_console.cli import main as console_cli
 from tfworker_console.groups import Group, GroupsFile, Rule
+from tfworker_console.logs import LogSettings
 from tfworker_console.settings import ENV_PREFIX, ConsoleSettings
 from tfworker_console.stores import Credentials, StoreConfig
 
@@ -37,7 +38,8 @@ def _settings_table() -> list[str]:
         "| Variable | Type | Default | Description |",
         "| --- | --- | --- | --- |",
     ]
-    for name, field in ConsoleSettings.model_fields.items():
+    fields = {**ConsoleSettings.model_fields, **LogSettings.model_fields}
+    for name, field in fields.items():
         lines.append(
             f"| `{ENV_PREFIX}{name.upper()}` | {_type_name(field.annotation)} "
             f"| {_field_default(field)} | {_escape(field.description or '')} |"

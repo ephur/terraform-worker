@@ -16,6 +16,7 @@ The worker's [run reporting](../reporting.md) writes run records, status snapsho
 - [Screens and API](screens.md): what each screen shows, health, and the read API.
 - [Plan and lock actions](actions.md): re-checking and discarding saved plans, force-unlocking dead locks, and the audit log.
 - [Metrics](metrics.md): fleet and console metrics for Prometheus or Datadog.
+- [Logging](logging.md): JSON logs and how errors are reported.
 - [Releasing](releasing.md): cutting a console release.
 
 Every setting, command and configuration file is listed in the [console reference](../reference/console.md).

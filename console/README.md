@@ -24,5 +24,5 @@ To develop, from the repository root:
 
 ## Documentation
 
-- [Console guide](../docs/console/README.md): installing (Docker and Helm), stores, events, groups, sign-in, screens and API, actions, metrics and releasing.
+- [Console guide](../docs/console/README.md): installing (Docker and Helm), stores, events, groups, sign-in, screens and API, actions, metrics, logging and releasing.
 - [Console reference](../docs/reference/console.md): every setting, command and configuration file.

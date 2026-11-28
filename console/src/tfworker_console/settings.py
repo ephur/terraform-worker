@@ -136,7 +136,7 @@ class ConsoleSettings(BaseSettings):
     )
 
 
-def _problems(error: ValidationError, name=None) -> str:
+def problems(error: ValidationError, name=None) -> str:
     """One line per pydantic error, each led by where it is."""
     lines = []
     for item in error.errors():
@@ -152,7 +152,7 @@ def load_settings() -> ConsoleSettings:
         return ConsoleSettings()
     except ValidationError as e:
         raise ConfigError(
-            _problems(e, lambda loc: ENV_PREFIX + str(loc[0]).upper() if loc else "")
+            problems(e, lambda loc: ENV_PREFIX + str(loc[0]).upper() if loc else "")
         ) from None
 
 
@@ -181,4 +181,4 @@ def load_config_file(path: str, variable: str, model: Type[Model]) -> Model:
     try:
         return model.model_validate(data)
     except ValidationError as e:
-        raise ConfigError(f"{where}: {_problems(e)}") from None
+        raise ConfigError(f"{where}: {problems(e)}") from None

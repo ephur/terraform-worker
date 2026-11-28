@@ -43,6 +43,8 @@ from `values.yaml`; `extraEnv` sets the rest.
 | `TFWORKER_CONSOLE_OIDC_USERNAME_CLAIM` | string | `preferred_username` | ID token claim holding the username; falls back to `sub`. |
 | `TFWORKER_CONSOLE_ROLES_FILE` | string |  | YAML file mapping SSO groups to roles. |
 | `TFWORKER_CONSOLE_AUTH_ALLOW_REMOTE_NONE` | boolean | `false` | Let `auth=none` listen beyond loopback, as it must inside a container. |
+| `TFWORKER_CONSOLE_LOG_FORMAT` | `json` \| `text` | `json` | `json`: one JSON record per line; `text`: `&lt;time&gt; &lt;level&gt; &lt;logger&gt;: &lt;message&gt;` lines. |
+| `TFWORKER_CONSOLE_LOG_LEVEL` | `TRACE` \| `DEBUG` \| `INFO` \| `WARN` \| `WARNING` \| `ERROR` | `INFO` | Any case. Libraries (boto, httpx) log at `WARN` and up unless the level is lower. |
 
 ## Commands
 
