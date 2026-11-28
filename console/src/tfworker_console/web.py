@@ -174,23 +174,47 @@ def fleet_page(
         page=page,
         pages=pages,
         unreported=unreported,
-        deployment_groups=_deployment_groups(
-            queries.deployments(session, scope, now, scoped), health, needle
-        ),
+        **_deployment_section(session, scope, now, scoped, everything, health, needle),
     )
 
 
-def _deployment_groups(summaries: list, health: Optional[str], needle: str) -> list:
-    """Deployments by group, narrowed by the screen's health filter and search."""
+def _deployment_section(session, scope, now, scoped, matched, health, needle) -> dict:
+    """
+    Deployments by group, narrowed by the screen's health filter and search.
+    A deployment scope still lists its siblings, so another can be picked.
+    """
+    if scope.deployments:
+        siblings = Scope(
+            scope.stores,
+            groups=scope.groups,
+            resolver=scope.resolver,
+            allowed=scope.allowed,
+        )
+        summaries = queries.deployments(session, siblings, now)
+    else:
+        summaries = queries.deployments(session, scope, now, scoped)
+    owners = {(h.store, h.deployment) for h in matched}
     sections: dict = {}
     for d in summaries:
         if health and not d.counts.get(health):
             continue
-        if needle and not any(
-            needle in value.lower() for value in (d.deployment, d.group, d.store)
+        if (
+            needle
+            and (d.store, d.deployment) not in owners
+            and not any(
+                needle in (value or "").lower()
+                for value in (d.deployment, d.record_name, d.group, d.store)
+            )
         ):
             continue
         sections.setdefault(d.group, []).append(d)
+    return {
+        "deployment_total": len(summaries),
+        "deployment_groups": _sections(sections),
+    }
+
+
+def _sections(sections: dict) -> list:
     return [
         {
             "group": name,

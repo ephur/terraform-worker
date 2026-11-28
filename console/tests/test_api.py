@@ -816,8 +816,16 @@ class TestScreens:
         failing = client.get("/?health=failing").text
         assert 'deployment=alpha"' in failing and 'deployment=beta-us"' not in failing
         assert 'deployment=alpha"' not in client.get("/?q=beta").text
+        # a definition name finds the deployment that holds it
+        by_definition = client.get("/?q=vpc").text
+        assert 'deployment=alpha"' in by_definition
+        assert 'deployment=beta-us"' not in by_definition
+        nothing = client.get("/?q=zzz").text
+        assert "No deployments match this filter." in nothing
+        # a selected deployment keeps its siblings listed
         scoped = client.get("/?store=prod&deployment=alpha").text
         assert 'deployment=alpha" aria-current="true"' in scoped
+        assert 'deployment=beta-us"' in scoped
 
     def test_retired_screens_are_gone(self, client):
         for path in ("/deployments", "/tracking/local-modules"):

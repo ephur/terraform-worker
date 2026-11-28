@@ -6,9 +6,9 @@
       {% for d in deployments %}
       <li>
         <span class="deploy-name"><a href="/?store={{ d.store | urlencode }}&amp;deployment={{ d.deployment | urlencode }}"{% if d.deployment in scope.deployments and (not scope.stores or d.store in scope.stores) %} aria-current="true"{% endif %}>{{ d.deployment }}</a>{% if d.record_name %} <span class="muted">({{ d.record_name }})</span>{% endif %}</span>
-        <span class="tags"><span class="tag">store {{ d.store }}</span><span class="tag mono" title="State prefix">{{ d.prefix }}</span></span>
+        <span class="tags"><span class="tag">store {{ d.store }}</span><span class="tag mono prefix" title="State prefix {{ d.prefix }}">{{ d.prefix }}</span></span>
         <span class="muted deploy-n">{{ d.definitions }} def{{ '' if d.definitions == 1 else 's' }}</span>
-        {{ health_bar(d.counts) }}
+        {% if d.definitions %}{{ health_bar(d.counts) }}{% else %}<span></span>{% endif %}
         <span class="counts">{% for name, n in d.counts.items() if n and name != 'ok' %}<span class="hc h-{{ name }}">{{ n }} {{ name }}</span>{% else %}{% if d.definitions %}<span class="hc h-ok">all ok</span>{% else %}<span class="muted">no definitions</span>{% endif %}{% endfor %}</span>
       </li>
       {% endfor %}
@@ -89,14 +89,15 @@
 </div>
 {% endif %}
 
-{% if deployment_groups %}
+{% if deployment_total %}
 <section id="deployments" aria-labelledby="deployments-title" style="display: flex; flex-direction: column; gap: 14px">
   <div class="section-head">
     <h2 id="deployments-title">Deployments</h2>
     {% set shown = deployment_groups | sum(attribute='deployments', start=[]) | length %}
     <span class="muted">{{ shown }} deployment{{ '' if shown == 1 else 's' }}{% if health %} with {{ health }} definitions{% endif %}{% if q %} matching “{{ q }}”{% endif %}{% if deployment_groups | length > 1 %}, by group{% endif %} · select one to scope Fleet to it</span>
   </div>
-  {% if deployment_groups | length == 1 %}
+  {% if not deployment_groups %}<p class="empty">No deployments match this filter.</p>
+  {% elif deployment_groups | length == 1 %}
   <div class="group">{{ deploy_rows(deployment_groups[0].deployments) }}</div>
   {% else %}
   {% for section in deployment_groups %}

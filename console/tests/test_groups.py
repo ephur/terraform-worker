@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -191,7 +193,17 @@ class TestViews:
         assert page.index("<strong>Production</strong>") < page.index(
             "<strong>Sandbox</strong>"
         )
-        assert '<details class="group" open>' in page
+        opened = dict(
+            (name, bool(state))
+            for state, name in re.findall(
+                r'<details class="group"( open)?>\s*<summary>\s*<span><strong>([^<]+)',
+                page,
+            )
+        )
+        # both hold a definition that needs attention
+        assert opened == {"Production": True, "Sandbox": True}
+        # a filter that leaves one group drops its header
+        assert "<details" not in client.get("/?health=failing").text
 
     def test_scope_by_group(self, client):
         body = client.get("/api/v1/fleet?group=Sandbox").json()
