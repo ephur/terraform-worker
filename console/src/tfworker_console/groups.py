@@ -26,12 +26,12 @@ names is in Unassigned, which comes last and has the default policy.
 """
 
 from fnmatch import fnmatchcase
-from pathlib import Path
 from typing import Dict, Iterable, List, Literal, Optional
 
-import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from tfworker.util.duration import parse_duration
+
+from .settings import load_config_file
 
 UNASSIGNED = "Unassigned"
 
@@ -189,5 +189,4 @@ class Groups:
 def load_groups(path: Optional[str]) -> Groups:
     if not path:
         return Groups()
-    data = yaml.safe_load(Path(path).read_text()) or {}
-    return Groups(GroupsFile.model_validate(data))
+    return Groups(load_config_file(path, "GROUPS_FILE", GroupsFile))

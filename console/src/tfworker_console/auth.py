@@ -18,13 +18,11 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Literal, Optional, Set
 
 import httpx
 import jwt
 import pyotp
-import yaml
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from pydantic import BaseModel, ConfigDict, Field
@@ -32,6 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import db
+from .settings import load_config_file
 
 Role = Literal["viewer", "operator", "admin"]
 RANKS: Dict[str, int] = {"viewer": 0, "operator": 1, "admin": 2}
@@ -280,7 +279,7 @@ class RolesFile(BaseModel):
 def load_roles(path: Optional[str]) -> RolesFile:
     if not path:
         return RolesFile()
-    return RolesFile.model_validate(yaml.safe_load(Path(path).read_text()) or {})
+    return load_config_file(path, "ROLES_FILE", RolesFile)
 
 
 # OIDC

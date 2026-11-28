@@ -1,0 +1,182 @@
+"""Configuration errors are one line and exit 1, never a traceback (#277)."""
+
+from unittest import mock
+
+import pytest
+from click.testing import CliRunner
+from sqlalchemy.exc import OperationalError
+
+from tfworker_console import cli
+from tfworker_console.app import create_app
+from tfworker_console.auth import load_roles
+from tfworker_console.db import engine_for
+from tfworker_console.groups import load_groups
+from tfworker_console.settings import ConfigError, load_settings
+from tfworker_console.stores import load_stores
+
+
+def run(*args):
+    result = CliRunner().invoke(cli.main, list(args))
+    # a ClickException exits 1; anything else would leave an exception here
+    assert result.exit_code == 1, result.output
+    assert not isinstance(result.exception, ConfigError)
+    assert "Traceback" not in result.output
+    lines = result.output.strip().splitlines()
+    assert len(lines) == 1, result.output
+    assert lines[0].startswith("Error: ")
+    return lines[0]
+
+
+def test_config_error_is_a_value_error():
+    # direct callers of create_app keep seeing a ValueError
+    assert issubclass(ConfigError, ValueError)
+
+
+@pytest.mark.parametrize(
+    "env, message",
+    [
+        ({"AUTH": "local"}, "set TFWORKER_CONSOLE_SECRET_KEY"),
+        ({"AUTH": "local", "SECRET_KEY": "k"}, "set TFWORKER_CONSOLE_DATABASE_URL"),
+        ({"AUTH": "oidc", "SECRET_KEY": "k", "DATABASE_URL": "sqlite://"}, "OIDC"),
+        ({"HOST": "0.0.0.0"}, "only listens on loopback"),
+        ({"DEMO": "true"}, "TFWORKER_CONSOLE_DEMO needs"),
+        ({"METRICS": "token"}, "METRICS=token"),
+        ({"EVENTS_QUEUE_URL": "https://q"}, "EVENTS_QUEUE_URL needs"),
+    ],
+)
+def test_serve_reports_bad_settings(monkeypatch, env, message):
+    for name, value in env.items():
+        monkeypatch.setenv(f"TFWORKER_CONSOLE_{name}", value)
+    with mock.patch("tfworker_console.cli.uvicorn.Server") as server:
+        line = run("serve")
+    assert line.startswith("Error: configuration: ")
+    assert message in line
+    server.assert_not_called()
+
+
+@pytest.mark.parametrize("command", [["serve"], ["reconcile"], ["users", "list"]])
+def test_invalid_environment_values(monkeypatch, command):
+    monkeypatch.setenv("TFWORKER_CONSOLE_PORT", "abc")
+    monkeypatch.setenv("TFWORKER_CONSOLE_METRICS", "sometimes")
+    line = run(*command)
+    assert "TFWORKER_CONSOLE_PORT: Input should be a valid integer" in line
+    assert "TFWORKER_CONSOLE_METRICS: Input should be" in line
+
+
+def test_load_settings():
+    assert load_settings().auth == "none"
+
+
+def test_missing_database_url_for_commands():
+    assert run("db", "upgrade") == (
+        "Error: configuration: set TFWORKER_CONSOLE_DATABASE_URL"
+    )
+    assert "set TFWORKER_CONSOLE_DATABASE_URL" in run("tokens", "list")
+
+
+@pytest.mark.parametrize(
+    "url, message",
+    [
+        ("nonsense", "Could not parse"),
+        ("nosuchdialect://h/d", "Can't load plugin"),
+    ],
+)
+def test_bad_database_url(monkeypatch, url, message):
+    monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", url)
+    line = run("db", "upgrade")
+    assert line.startswith("Error: configuration: TFWORKER_CONSOLE_DATABASE_URL: ")
+    assert message in line
+
+
+def test_missing_database_driver():
+    with mock.patch(
+        "tfworker_console.db.create_engine",
+        side_effect=ModuleNotFoundError("No module named 'pymysql'"),
+    ):
+        with pytest.raises(ConfigError, match="driver is not installed .*pymysql"):
+            engine_for("mysql+pymysql://u:pw@h/d")
+
+
+def test_unreachable_database(monkeypatch):
+    monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "sqlite://")
+    refused = OperationalError("SELECT 1", {}, Exception("connection refused"))
+    with mock.patch("tfworker_console.cli.upgrade", side_effect=refused):
+        assert run("db", "upgrade") == "Error: database: connection refused"
+
+
+def test_database_url_password_not_shown(monkeypatch):
+    monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "nosuch://u:hunter2@h/d")
+    assert "hunter2" not in run("db", "upgrade")
+
+
+FILES = [
+    ("STORES_FILE", load_stores, "stores"),
+    ("GROUPS_FILE", load_groups, "groups"),
+    ("ROLES_FILE", load_roles, "role_mappings"),
+]
+
+
+@pytest.mark.parametrize("variable, loader, key", FILES)
+class TestConfigFiles:
+    def test_missing(self, tmp_path, variable, loader, key):
+        path = tmp_path / "missing.yaml"
+        with pytest.raises(ConfigError) as e:
+            loader(str(path))
+        assert str(e.value) == (
+            f"TFWORKER_CONSOLE_{variable} ({path}): No such file or directory"
+        )
+
+    def test_not_yaml(self, tmp_path, variable, loader, key):
+        path = tmp_path / "bad.yaml"
+        path.write_text(f"{key}: [\n")
+        with pytest.raises(ConfigError, match="not valid YAML at line 2, column 1"):
+            loader(str(path))
+
+    def test_not_a_mapping(self, tmp_path, variable, loader, key):
+        path = tmp_path / "list.yaml"
+        path.write_text("- a\n")
+        with pytest.raises(ConfigError, match="must be a mapping"):
+            loader(str(path))
+
+    def test_invalid(self, tmp_path, variable, loader, key):
+        path = tmp_path / "invalid.yaml"
+        path.write_text(f"{key}: [1]\nsurprise: true\n")
+        with pytest.raises(ConfigError) as e:
+            loader(str(path))
+        message = str(e.value)
+        assert message.startswith(f"TFWORKER_CONSOLE_{variable} ({path}): ")
+        assert f"{key}.0: " in message
+        assert "surprise: Extra inputs are not permitted" in message
+
+    def test_reported_by_the_cli(self, tmp_path, monkeypatch, variable, loader, key):
+        monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "sqlite://")
+        monkeypatch.setenv(f"TFWORKER_CONSOLE_{variable}", str(tmp_path / "x.yaml"))
+        with mock.patch("tfworker_console.cli.uvicorn.Server"):
+            line = run("serve")
+        assert f"TFWORKER_CONSOLE_{variable}" in line
+
+
+def test_unreadable_file(tmp_path):
+    # a directory cannot be read as a file
+    with pytest.raises(ConfigError, match=r"STORES_FILE \(.*\): Is a directory"):
+        load_stores(str(tmp_path))
+
+
+def test_empty_file(tmp_path):
+    path = tmp_path / "empty.yaml"
+    path.write_text("")
+    assert load_stores(str(path)) == []
+
+
+def test_roles_naming_an_unknown_group(tmp_path, monkeypatch):
+    roles = tmp_path / "roles.yaml"
+    roles.write_text(
+        "role_mappings:\n  - {claim: ops, role: operator, groups: [Nope]}\n"
+    )
+    monkeypatch.setenv("TFWORKER_CONSOLE_ROLES_FILE", str(roles))
+    with pytest.raises(ConfigError) as e:
+        create_app()
+    assert str(e.value).startswith(
+        f"TFWORKER_CONSOLE_ROLES_FILE ({roles}): the mapping for 'ops': "
+        "no deployment group named 'Nope'"
+    )

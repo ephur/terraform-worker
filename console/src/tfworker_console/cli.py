@@ -8,9 +8,11 @@ import click
 import pyotp
 import uvicorn
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from tfworker.util.duration import parse_duration
 
 from . import db, version
+from .app import create_app
 from .auth import (
     METRICS_ROLE,
     RANKS,
@@ -25,14 +27,30 @@ from .groups import load_groups
 from .migrate import upgrade
 from .reconcile import Reconciler
 from .security import sign_out_everywhere
-from .settings import ConsoleSettings
+from .settings import ConfigError, ConsoleSettings, load_settings
 from .stores import load_stores
 
 
-@click.group()
+class ConsoleGroup(click.Group):
+    """Reports configuration and database errors as one line, exit 1."""
+
+    def invoke(self, ctx):
+        try:
+            return super().invoke(ctx)
+        except ConfigError as e:
+            raise click.ClickException(f"configuration: {e}") from None
+        except OperationalError as e:
+            # the driver's own message; SQLAlchemy's adds the SQL and a link
+            raise click.ClickException(f"database: {e.orig or e}") from None
+
+
+@click.group(cls=ConsoleGroup)
 @click.version_option(version(), prog_name="tfworker-console")
 def main() -> None:
     """Run the terraform-worker console."""
+
+
+APP = "tfworker_console.app:create_app"
 
 
 @main.command()
@@ -54,19 +72,25 @@ def serve(host, port, reload, demo) -> None:
         os.environ["TFWORKER_CONSOLE_PORT"] = str(port)
     if demo:
         os.environ["TFWORKER_CONSOLE_DEMO"] = "true"
-    settings = ConsoleSettings()
-    uvicorn.run(
-        "tfworker_console.app:create_app",
-        factory=True,
-        host=settings.host,
-        port=settings.port,
-        reload=reload,
-    )
+    settings = load_settings()
+    if reload:
+        # the reloader builds the app in a child process, where a bad
+        # setting would be a traceback; build it once here to check first
+        create_app(settings)
+        uvicorn.run(
+            APP, factory=True, host=settings.host, port=settings.port, reload=True
+        )
+        return
+    config = uvicorn.Config(APP, factory=True, host=settings.host, port=settings.port)
+    # build the app before serving, so a bad setting is reported, not raised
+    # from inside the server's startup
+    config.load()
+    uvicorn.Server(config).run()
 
 
 def _database_url(settings: ConsoleSettings) -> str:
     if not settings.database_url:
-        raise click.UsageError("set TFWORKER_CONSOLE_DATABASE_URL")
+        raise ConfigError("set TFWORKER_CONSOLE_DATABASE_URL")
     return settings.database_url
 
 
@@ -78,7 +102,7 @@ def database() -> None:
 @database.command("upgrade")
 def db_upgrade() -> None:
     """Create or migrate the database schema."""
-    upgrade(engine_for(_database_url(ConsoleSettings())))
+    upgrade(engine_for(_database_url(load_settings())))
     click.echo("database is up to date")
 
 
@@ -89,7 +113,7 @@ def db_upgrade() -> None:
 )
 def reconcile(stores, rebuild) -> None:
     """Project the stores' run records, status, plans and locks into the database."""
-    settings = ConsoleSettings()
+    settings = load_settings()
     configured = load_stores(settings.stores_file)
     unknown = sorted(set(stores) - {store.name for store in configured})
     if unknown:
@@ -159,7 +183,7 @@ def users() -> None:
 @click.password_option(prompt="Password", help="Prompted when not given")
 def users_create(username, role, groups, break_glass, totp, password) -> None:
     """Create a local account."""
-    settings = ConsoleSettings()
+    settings = load_settings()
     groups = _groups(settings, groups)
     with _sessions(settings)() as session:
         if session.get(db.User, username) is not None:
@@ -194,7 +218,7 @@ def users_create(username, role, groups, break_glass, totp, password) -> None:
 @click.option("--replace", is_flag=True, help="Drop the account's other roles first")
 def users_grant(username, role, groups, replace) -> None:
     """Give a local account a role, on every group or only some."""
-    settings = ConsoleSettings()
+    settings = load_settings()
     groups = _groups(settings, groups)
     with _sessions(settings)() as session:
         if session.get(db.User, username) is None:
@@ -214,7 +238,7 @@ def users_grant(username, role, groups, replace) -> None:
 @click.password_option(prompt="New password")
 def users_set_password(username, password) -> None:
     """Set a password; this also lifts a lockout and ends open sessions."""
-    with _sessions(ConsoleSettings())() as session:
+    with _sessions(load_settings())() as session:
         user = session.get(db.User, username)
         if user is None or user.source != "local":
             raise click.UsageError(f"no local user named {username}")
@@ -230,7 +254,7 @@ def users_set_password(username, password) -> None:
 @click.argument("username")
 def users_disable(username) -> None:
     """Stop an account signing in; its open sessions end on their next request."""
-    with _sessions(ConsoleSettings())() as session:
+    with _sessions(load_settings())() as session:
         user = session.get(db.User, username)
         if user is None:
             raise click.UsageError(f"no user named {username}")
@@ -246,7 +270,7 @@ def users_sign_out(username) -> None:
     End an account's open sessions. An SSO user's roles are read at sign-in,
     so do this after changing their groups at the identity provider.
     """
-    with _sessions(ConsoleSettings())() as session:
+    with _sessions(load_settings())() as session:
         if session.get(db.User, username) is None:
             raise click.UsageError(f"no user named {username}")
         sign_out_everywhere(session, username)
@@ -256,7 +280,7 @@ def users_sign_out(username) -> None:
 
 @users.command("list")
 def users_list() -> None:
-    with _sessions(ConsoleSettings())() as session:
+    with _sessions(load_settings())() as session:
         for user in session.scalars(select(db.User).order_by(db.User.username)):
             grants = ", ".join(
                 grant.role + (f" in {'/'.join(grant.groups)}" if grant.groups else "")
@@ -291,7 +315,7 @@ def tokens() -> None:
 @click.option("--created-by", default="cli")
 def tokens_create(name, role, groups, expires_in, created_by) -> None:
     """Create a token; it is shown once."""
-    settings = ConsoleSettings()
+    settings = load_settings()
     if role == METRICS_ROLE and groups:
         raise click.UsageError("a metrics token reads the whole fleet; drop --group")
     groups = _groups(settings, groups)
@@ -327,7 +351,7 @@ def tokens_create(name, role, groups, expires_in, created_by) -> None:
 @tokens.command("revoke")
 @click.argument("name")
 def tokens_revoke(name) -> None:
-    with _sessions(ConsoleSettings())() as session:
+    with _sessions(load_settings())() as session:
         row = session.get(db.ApiToken, name)
         if row is None:
             raise click.UsageError(f"no token named {name}")
@@ -338,7 +362,7 @@ def tokens_revoke(name) -> None:
 
 @tokens.command("list")
 def tokens_list() -> None:
-    with _sessions(ConsoleSettings())() as session:
+    with _sessions(load_settings())() as session:
         for row in session.scalars(select(db.ApiToken).order_by(db.ApiToken.name)):
             expires = row.expires_at.isoformat() if row.expires_at else "never"
             used = row.last_used.isoformat() if row.last_used else "never"
