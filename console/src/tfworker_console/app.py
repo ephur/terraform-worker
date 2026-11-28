@@ -128,13 +128,13 @@ def _cross_origin(request: Request, public_url: Optional[str]) -> bool:
     return urlsplit(origin).netloc not in hosts
 
 
-def no_stores(settings: ConsoleSettings, reconciler) -> Optional[str]:
+def no_stores(settings: ConsoleSettings, stores) -> Optional[str]:
     """
     Why the console has nothing to read, or None. The console still starts
     without stores, so sign-in can be checked before any are set up; the
     demo has none on purpose.
     """
-    if settings.demo or (reconciler is not None and reconciler.stores):
+    if settings.demo or stores:
         return None
     if settings.stores_file:
         return (
@@ -246,15 +246,20 @@ def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
                 region=settings.events_region,
             )
 
-    app.state.no_stores = no_stores(settings, app.state.reconciler)
+    # judged from the stores file alone: without a database the stores are
+    # configured but unread, and that is reported on its own
+    configured = (
+        app.state.reconciler.stores
+        if app.state.reconciler is not None
+        else load_stores(settings.stores_file)
+    )
+    app.state.no_stores = no_stores(settings, configured)
     if app.state.no_stores:
+        log.warning(app.state.no_stores)
+    if not settings.database_url:
         log.warning(
-            app.state.no_stores
-            + (
-                ""
-                if settings.database_url
-                else "; set TFWORKER_CONSOLE_DATABASE_URL too"
-            )
+            "TFWORKER_CONSOLE_DATABASE_URL is not set, so the console has no "
+            "database and every screen is unavailable"
         )
     app.state.metrics = None
     if settings.metrics != "off":
