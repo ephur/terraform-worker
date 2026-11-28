@@ -138,9 +138,15 @@ def reconcile(stores, rebuild) -> None:
     """Project the stores' run records, status, plans and locks into the database."""
     settings = load_settings()
     if not settings.stores_file:
-        raise ConfigError(
-            "set TFWORKER_CONSOLE_STORES_FILE to a file listing the stores to reconcile"
+        # nothing to read, and nothing is forgotten: reconciling an empty list
+        # would drop every store's projection. Exit 0, so a scheduled
+        # reconcile on a console still being set up doesn't fail every run.
+        click.echo(
+            "warning: TFWORKER_CONSOLE_STORES_FILE is not set; nothing to reconcile",
+            err=True,
         )
+        click.echo("[]")
+        return
     configured = load_stores(settings.stores_file)
     unknown = sorted(set(stores) - {store.name for store in configured})
     if unknown:

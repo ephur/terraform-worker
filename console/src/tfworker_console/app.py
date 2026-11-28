@@ -128,6 +128,26 @@ def _cross_origin(request: Request, public_url: Optional[str]) -> bool:
     return urlsplit(origin).netloc not in hosts
 
 
+def no_stores(settings: ConsoleSettings, reconciler) -> Optional[str]:
+    """
+    Why the console has nothing to read, or None. The console still starts
+    without stores, so sign-in can be checked before any are set up; the
+    demo has none on purpose.
+    """
+    if settings.demo or (reconciler is not None and reconciler.stores):
+        return None
+    if settings.stores_file:
+        return (
+            f"TFWORKER_CONSOLE_STORES_FILE ({settings.stores_file}) lists no "
+            "stores, so the console has nothing to read"
+        )
+    return (
+        "No stores are configured, so the console has nothing to read; set "
+        "TFWORKER_CONSOLE_STORES_FILE to a YAML file listing the worker's state "
+        "buckets and prefixes"
+    )
+
+
 def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
     settings = settings or load_settings()
     _check_auth(settings)
@@ -226,13 +246,15 @@ def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
                 region=settings.events_region,
             )
 
-    if not settings.demo and (
-        app.state.reconciler is None or not app.state.reconciler.stores
-    ):
+    app.state.no_stores = no_stores(settings, app.state.reconciler)
+    if app.state.no_stores:
         log.warning(
-            "no stores are configured, so the console has nothing to show; set "
-            "TFWORKER_CONSOLE_STORES_FILE to a file listing the worker's buckets"
-            + ("" if settings.database_url else " and TFWORKER_CONSOLE_DATABASE_URL")
+            app.state.no_stores
+            + (
+                ""
+                if settings.database_url
+                else "; set TFWORKER_CONSOLE_DATABASE_URL too"
+            )
         )
     app.state.metrics = None
     if settings.metrics != "off":

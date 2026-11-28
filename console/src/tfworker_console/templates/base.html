@@ -33,7 +33,7 @@
 </head>
 <body>
 {% if dev_mode %}<div class="dev-banner" role="alert">Authentication is off. Everyone who can reach this console is an admin.</div>{% endif %}
-{% if no_stores %}<div class="setup-banner" role="alert">No stores are configured, so the console has nothing to read. List the worker's state buckets and prefixes in a YAML file and set <code>TFWORKER_CONSOLE_STORES_FILE</code> to it.</div>{% endif %}
+{% if no_stores %}<div class="setup-banner" role="alert">{{ no_stores }}.</div>{% endif %}
 <header>
   <strong>tfworker console</strong>
   <a href="/{% if scope_query %}?{{ scope_query }}{% endif %}">Fleet</a><a href="/groups{% if scope_query %}?{{ scope_query }}{% endif %}">Groups</a><a href="/deployments{% if scope_query %}?{{ scope_query }}{% endif %}">Deployments</a><a href="/plans{% if scope_query %}?{{ scope_query }}{% endif %}">Plans</a>

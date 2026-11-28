@@ -454,6 +454,18 @@ class TestTokens:
         with sessions() as session:
             assert session.get(db.ApiToken, "backstage").last_used == NOW
 
+    def test_an_empty_fleet_for_a_scoped_caller(self, client, sessions):  # noqa: F811
+        backstage = self.add(sessions, "backstage", groups=["Sandbox"])
+        with sessions() as session:
+            for table in reversed(db.Base.metadata.sorted_tables):
+                if table.name in db.PROJECTION:
+                    session.execute(table.delete())
+            session.commit()
+        page = client.get("/", headers=backstage).text
+        # the fleet may not be empty for others, so no reconcile is suggested
+        assert "No definitions you can see." in page
+        assert "tfworker-console reconcile" not in page
+
     def test_refused_tokens(self, client, sessions):  # noqa: F811
         expired = self.add(sessions, "old", expires_at=NOW - timedelta(seconds=1))
         for headers in (
