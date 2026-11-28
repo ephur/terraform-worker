@@ -480,9 +480,10 @@ the default policy: no plan TTL, and only admins may force-unlock.
 Groups affect the console in these ways:
 - Every view can be scoped with `group`, and the screens have a group picker.
 - Within each health level, the fleet sorts by group order.
-- Fleet lists deployments by group, in group order. A group with a problem
-  starts expanded; with a single group, the header is left out.
-- `GET /api/v1/groups` and `/groups` list each group's policy, members and
+- Fleet lists deployments by group, in group order, with each group's plan
+  TTL and who may force-unlock. A group with a problem starts expanded; with
+  a single group, the header is left out.
+- `GET /api/v1/groups` lists each group's policy, members and
   health counts.
 - A group's plan TTL flags older pending saved plans as `over_ttl`, with their
   `ttl_expires_at`, for cleanup. The worker still applies them, so they still

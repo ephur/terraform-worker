@@ -18,7 +18,6 @@ SCREENS = [
     "/plans",
     "/locks",
     "/runs",
-    "/groups",
     "/definitions/network",
     "/definitions/database",
 ]

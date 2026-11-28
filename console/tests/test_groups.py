@@ -332,12 +332,13 @@ class TestViews:
         assert [(g["name"], g["deployments"]) for g in rows] == [
             ("Sandbox", ["dev/sandbox"])
         ]
-        page = client.get("/groups?store=prod").text
-        assert 'href="/?group=Production&amp;store=prod"' in page
 
     def test_screens(self, client):
-        page = client.get("/groups").text
-        assert "1h00m" in page and "prod/beta-us" in page
+        assert client.get("/groups").status_code == 404
+        page = client.get("/").text
+        assert 'href="/groups' not in page
+        assert "plan TTL 1h00m · force-unlock: admins" in page
+        assert "plan TTL none · force-unlock: operators" in page
         fleet = client.get("/?group=Sandbox").text
         assert "<option selected>Sandbox</option>" in fleet
         assert "over TTL" in client.get("/plans").text

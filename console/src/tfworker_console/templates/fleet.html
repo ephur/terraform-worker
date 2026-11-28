@@ -104,7 +104,7 @@
   {% set troubled = section.definitions - section.counts.get('ok', 0) - section.counts.get('unreported', 0) %}
   <details class="group"{% if troubled or health or q %} open{% endif %}>
     <summary>
-      <span><strong>{{ section.group }}</strong><br><span class="muted" style="font-size: 12px">{{ section.deployments | length }} deployment{{ '' if section.deployments | length == 1 else 's' }} · {{ section.definitions }} definition{{ '' if section.definitions == 1 else 's' }}</span></span>
+      <span><strong>{{ section.group }}</strong><br><span class="muted" style="font-size: 12px">{{ section.deployments | length }} deployment{{ '' if section.deployments | length == 1 else 's' }} · {{ section.definitions }} definition{{ '' if section.definitions == 1 else 's' }} · plan TTL {{ format_duration(section.policy.plan_ttl) if section.policy.plan_ttl is not none else 'none' }} · force-unlock: {{ section.policy.force_unlock }}</span></span>
       {{ health_bar(section.counts) }}
       <span class="counts">{% for name, n in section.counts.items() if n and name != 'ok' %}<span class="hc h-{{ name }}">{{ n }} {{ name }}</span>{% else %}<span class="hc h-ok">all ok</span>{% endfor %}</span>
     </summary>

@@ -210,14 +210,15 @@ def _deployment_section(session, scope, now, scoped, matched, health, needle) ->
         sections.setdefault(d.group, []).append(d)
     return {
         "deployment_total": len(summaries),
-        "deployment_groups": _sections(sections),
+        "deployment_groups": _sections(sections, scope),
     }
 
 
-def _sections(sections: dict) -> list:
+def _sections(sections: dict, scope: Scope) -> list:
     return [
         {
             "group": name,
+            "policy": scope.resolver.group(name),
             "deployments": members,
             "definitions": sum(d.definitions for d in members),
             "counts": {
@@ -227,22 +228,6 @@ def _sections(sections: dict) -> list:
         }
         for name, members in sections.items()
     ]
-
-
-@router.get("/groups", response_class=HTMLResponse)
-def groups_page(
-    request: Request,
-    session: Session = Depends(get_session),
-    scope: Scope = Depends(get_scope),
-    now: datetime = Depends(get_now),
-):
-    return _render(
-        request,
-        "groups.html",
-        session,
-        scope,
-        group_views=queries.groups(session, scope, now),
-    )
 
 
 @router.get("/definitions/{name:path}", response_class=HTMLResponse)
