@@ -9,6 +9,7 @@ rotation, and neither needs a session or a token.
 """
 
 import asyncio
+import logging
 import threading
 import time
 from concurrent.futures import Future
@@ -24,8 +25,10 @@ from sqlalchemy.engine import Engine
 from tfworker.report import PLAN_SCHEMA, RUN_SCHEMA, STATUS_SCHEMA
 
 from . import version
+from .logs import describe
 from .migrate import alembic_config
 
+log = logging.getLogger(__name__)
 router = APIRouter()
 
 # How long a readiness answer is reused, so frequent probes do not load the
@@ -79,6 +82,8 @@ class Readiness:
         self._lock = threading.Lock()
         self._cached: Optional[Tuple[float, Answer]] = None
         self._running: Optional[Tuple["Future[Answer]", float]] = None
+        self._ready: Optional[bool] = None
+        self._error: Optional[str] = None
         self.head = (
             ScriptDirectory.from_config(alembic_config(engine)).get_current_head()
             if engine is not None
@@ -123,6 +128,11 @@ class Readiness:
         # stamped when the answer is known, so a slow answer is still reused
         with self._lock:
             self._cached = (self._clock(), answer)
+            changed = answer[0] != self._ready
+            self._ready = answer[0]
+            error = self._error
+        if changed:
+            _report(answer, error)
         return answer
 
     def _start(self) -> "Future[Answer]":
@@ -144,8 +154,11 @@ class Readiness:
         try:
             revision = self._revision()
         except Exception as e:
-            # the reason names the error type only: messages can carry hosts
+            # the answer names the error type only, as it can carry hosts;
+            # the log has the whole reason
+            self._error = describe(e)
             return False, {"database": f"unreachable ({type(e).__name__})"}
+        self._error = None
         checks = {"database": "ok"}
         if revision == self.head:
             checks["schema"] = "ok"
@@ -161,6 +174,21 @@ class Readiness:
         with self.engine.connect() as connection:
             connection.execute(text("SELECT 1"))
             return MigrationContext.configure(connection).get_current_revision()
+
+
+def _report(answer: Answer, error: Optional[str]) -> None:
+    """Log readiness when it changes, rather than on every probe."""
+    ready, checks = answer
+    if ready:
+        log.info("the console is ready", extra={"checks": checks})
+        return
+    failing = ", ".join(
+        f"{name} {state}" for name, state in checks.items() if state != "ok"
+    )
+    detail = f": {error}" if error and checks.get("database") != "ok" else ""
+    log.warning(
+        f"the console is not ready: {failing}{detail}", extra={"checks": checks}
+    )
 
 
 @router.get("/readyz")
