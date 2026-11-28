@@ -17,7 +17,7 @@ from tfworker.report import (
 from tfworker.report.models import LOCAL_MODULE_TAG
 from tfworker.report.status import merge_status
 
-from tfworker_console import db, queries
+from tfworker_console import db, queries, web
 from tfworker_console.app import create_app
 from tfworker_console.migrate import upgrade
 from tfworker_console.queries import Scope
@@ -719,6 +719,55 @@ class TestScreens:
         response = client.get("/?store=prod&deployment=alpha")
         assert "<option selected>prod</option>" in response.text
         assert "<option selected>alpha</option>" in response.text
+
+    def test_fleet_health_tiles_filter_the_list(self, client):
+        page = client.get("/?health=locked").text
+        assert 'href="/" aria-current="true"' in page
+        assert "/definitions/vpc" in page and "/definitions/dns" not in page
+        assert "Clear filter" in page
+        everything = client.get("/?health=nope").text
+        assert "/definitions/dns" in everything and "Clear filter" not in everything
+
+    def test_fleet_lists_ok_definitions_only_when_asked(self, client):
+        default = client.get("/").text
+        assert 'href="/?health=ok"' in default
+        assert "1 ok definition</strong>" in default
+        assert "Show ok definitions" not in client.get("/?health=ok").text
+
+    def test_fleet_search_keeps_the_scope_and_filter(self, client):
+        page = client.get("/?store=prod&health=failing&q=NE").text
+        assert '<input type="hidden" name="store" value="prod">' in page
+        assert '<input type="hidden" name="health" value="failing">' in page
+        assert "matching “NE”" in page and "/definitions/net" in page
+        assert "Nothing matches this filter." in client.get("/?q=zzz").text
+
+    def test_fleet_pages_long_lists(self, client, monkeypatch):
+        monkeypatch.setattr(web, "FLEET_PAGE_SIZE", 2)
+        first = client.get("/").text
+        assert "Showing 1–2 of 5" in first
+        assert 'href="/?page=2"' in first
+        last = client.get("/?page=99").text
+        assert "Showing 5–5 of 5" in last and 'href="/?page=2"' in last
+
+    def test_the_scope_is_shown_and_removable(self, client):
+        page = client.get("/runs?store=prod&deployment=alpha").text
+        assert "Scoped view" in page
+        assert 'href="/runs?deployment=alpha"' in page
+        assert 'href="/runs?store=prod"' in page
+        assert 'class="btn btn-scope" href="/runs"' in page
+        assert "Scoped view" not in client.get("/runs").text
+
+    def test_partials_refresh_the_navigation(self, client):
+        partial = client.get("/?store=prod", headers={"HX-Request": "true"}).text
+        assert 'id="nav" aria-label="Main" hx-swap-oob="true"' in partial
+        assert 'href="/locks?store=prod"' in partial
+
+    def test_deployment_cards_list_their_problems(self, client, monkeypatch):
+        page = client.get("/deployments").text
+        assert 'href="/?store=prod&amp;deployment=alpha"' in page
+        assert "more on Fleet" not in page
+        monkeypatch.setattr(web, "DEPLOYMENT_CARD_ROWS", 1)
+        assert "2 more on Fleet" in client.get("/deployments").text
 
     def test_empty_projection(self, engine):
         settings = ConsoleSettings(reconcile_interval=0)

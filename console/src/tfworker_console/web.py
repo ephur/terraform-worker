@@ -23,6 +23,46 @@ templates = Jinja2Templates(
 templates.env.globals["format_duration"] = format_duration
 router = APIRouter(include_in_schema=False)
 
+FLEET_PAGE_SIZE = 48
+# definitions a deployment card lists before linking to the rest on Fleet
+DEPLOYMENT_CARD_ROWS = 6
+
+
+def _scope_pairs(scope: Scope) -> list:
+    return (
+        [("store", s) for s in scope.stores]
+        + [("deployment", d) for d in scope.deployments]
+        + [("group", g) for g in scope.groups]
+    )
+
+
+def _link(scope: Scope):
+    """Builds a link that keeps the scope and adds a page's own parameters."""
+
+    def link(path: str, **params) -> str:
+        pairs = _scope_pairs(scope) + [
+            (key, value) for key, value in params.items() if value not in (None, "")
+        ]
+        return path + (f"?{urlencode(pairs)}" if pairs else "")
+
+    return link
+
+
+def _scope_chips(path: str, scope: Scope) -> list:
+    """One removable chip per scope value, each linking to the scope without it."""
+    pairs = _scope_pairs(scope)
+    chips = []
+    for index, (key, value) in enumerate(pairs):
+        rest = pairs[:index] + pairs[index + 1 :]
+        chips.append(
+            {
+                "kind": key,
+                "value": value,
+                "href": path + (f"?{urlencode(rest)}" if rest else ""),
+            }
+        )
+    return chips
+
 
 def _render(request: Request, name: str, session: Session, scope: Scope, **context):
     visible = Scope(resolver=scope.resolver, allowed=scope.allowed)
@@ -54,11 +94,10 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
             ],
             "all_deployments": sorted({name for _, name in deployments}),
             # appended to links so the scope follows navigation
-            "scope_query": urlencode(
-                [("store", s) for s in scope.stores]
-                + [("deployment", d) for d in scope.deployments]
-                + [("group", g) for g in scope.groups]
-            ),
+            "scope_query": urlencode(_scope_pairs(scope)),
+            "scope_pairs": _scope_pairs(scope),
+            "scope_chips": _scope_chips(request.url.path, scope),
+            "link": _link(scope),
             **context,
         },
     )
@@ -66,15 +105,50 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
     return response
 
 
+def _matches(item: queries.DefinitionHealth, needle: str) -> bool:
+    return any(
+        needle in value.lower()
+        for value in (item.definition, item.deployment, item.group, item.store)
+    )
+
+
 @router.get("/", response_class=HTMLResponse)
 def fleet_page(
     request: Request,
+    health: Optional[str] = None,
+    q: str = Query("", max_length=200),
+    page: int = Query(1, ge=1),
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
 ):
+    if health not in queries.HEALTH_ORDER:
+        health = None
+    everything = queries.definition_healths(session, scope, now)
+    if health:
+        items = [h for h in everything if h.health == health]
+    else:
+        items = [h for h in everything if h.health != "ok"]
+    needle = q.strip().lower()
+    if needle:
+        items = [h for h in items if _matches(h, needle)]
+    pages = max(1, -(-len(items) // FLEET_PAGE_SIZE))
+    page = min(page, pages)
+    start = (page - 1) * FLEET_PAGE_SIZE
     return _render(
-        request, "fleet.html", session, scope, fleet=queries.fleet(session, scope, now)
+        request,
+        "fleet.html",
+        session,
+        scope,
+        counts=queries.count_healths(everything),
+        total=len(everything),
+        health=health,
+        q=q.strip(),
+        items=items[start : start + FLEET_PAGE_SIZE],
+        matched=len(items),
+        first=start + 1,
+        page=page,
+        pages=pages,
     )
 
 
@@ -101,12 +175,39 @@ def deployments_page(
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
 ):
+    problems: dict = {}
+    for item in queries.definition_healths(session, scope, now):
+        if item.health != "ok":
+            problems.setdefault((item.store, item.deployment), []).append(item)
+    sections: dict = {}
+    for summary in queries.deployments(session, scope, now):
+        sections.setdefault(summary.group, []).append(
+            {
+                "summary": summary,
+                "problems": problems.get((summary.store, summary.deployment), []),
+            }
+        )
+    summaries = [card for cards in sections.values() for card in cards]
     return _render(
         request,
         "deployments.html",
         session,
         scope,
-        deployments=queries.deployments(session, scope, now),
+        deployment_total=len(summaries),
+        definition_total=sum(card["summary"].definitions for card in summaries),
+        sections=[
+            {
+                "group": name,
+                "cards": cards,
+                "counts": {
+                    health: sum(c["summary"].counts.get(health, 0) for c in cards)
+                    for health in queries.HEALTH_ORDER
+                },
+                "definitions": sum(c["summary"].definitions for c in cards),
+            }
+            for name, cards in sections.items()
+        ],
+        card_rows=DEPLOYMENT_CARD_ROWS,
     )
 
 

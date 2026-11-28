@@ -346,6 +346,18 @@ def _count(healths: List[DefinitionHealth]) -> Dict[str, int]:
     return counts
 
 
+def definition_healths(
+    session: Session, scope: Scope, now: datetime
+) -> List[DefinitionHealth]:
+    """Every definition in scope with its health, worst first."""
+    return _healths(session, scope, now)
+
+
+def count_healths(items: List[DefinitionHealth]) -> Dict[str, int]:
+    """How many of the definitions are in each health, every health listed."""
+    return _count(items)
+
+
 def fleet(session: Session, scope: Scope, now: datetime) -> Fleet:
     healths = _healths(session, scope, now)
     return Fleet(

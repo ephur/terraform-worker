@@ -1,35 +1,57 @@
-{% extends "base.html" %}{% from "_event.html" import event %}
+{% extends "base.html" %}{% from "_event.html" import event, changes %}
 {% block title %}{{ view.definition }} · tfworker console{% endblock %}
 {% block content %}
-<h1>{{ view.definition }}</h1>
-<table>
-  <tr><th>Deployment</th><th>Health</th><th>Last apply</th><th>Pending plan</th><th>Previews</th><th>Lock</th><th>Recent runs</th></tr>
+<div class="page-head">
+  <div>
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="/{% if scope_query %}?{{ scope_query }}{% endif %}">Fleet</a> / {{ view.definition }}</nav>
+    <h1 class="mono" style="font-size: 26px; font-weight: 600">{{ view.definition }}</h1>
+  </div>
+</div>
+
+<section class="cards" aria-label="Deployments" style="grid-template-columns: repeat(auto-fill, minmax(400px, 1fr))">
   {% for d in view.deployments %}
-  <tr>
-    <td>{{ d.health.deployment }} <span class="muted">{{ d.health.store }}</span></td>
-    <td class="health h-{{ d.health.health }}">{{ d.health.health }}</td>
-    <td>{{ event(d.health.last_apply) }}</td>
-    <td>{% if d.pending_plan %}<code>{{ d.pending_plan.plan_id }}</code> +{{ d.pending_plan.add }} ~{{ d.pending_plan.change }} -{{ d.pending_plan.destroy_count }}{% else %}<span class="muted">-</span>{% endif %}</td>
-    <td>{% for p in d.previews %}<code>{{ p.plan_id }}</code> {% else %}<span class="muted">-</span>{% endfor %}</td>
-    <td>{% if d.lock %}<span class="h-{{ d.lock.state }}">{{ d.lock.state }}</span> {{ d.lock.who }}{% else %}<span class="muted">-</span>{% endif %}</td>
-    <td>{% for r in d.recent_runs %}<a href="/api/v1/runs/{{ r.store | urlencode }}/{{ r.record_id | urlencode }}">{{ r.started_at.strftime('%m-%d %H:%M') }}</a> {{ r.status }}<br>{% else %}<span class="muted">-</span>{% endfor %}</td>
-  </tr>
+  <article class="card">
+    <div class="card-head">
+      <span><strong style="font-size: 16px">{{ d.health.deployment }}</strong><br><span class="muted" style="font-size: 12px">{{ d.health.group }} · store {{ d.health.store }}</span></span>
+      <span class="pill h-{{ d.health.health }}">{{ d.health.health }}</span>
+    </div>
+    <dl class="facts two">
+      <div><dt>Last apply</dt><dd>{{ event(d.health.last_apply) }}</dd></div>
+      <div><dt>Lock</dt><dd>{% if d.lock %}<span class="hc h-{{ d.lock.state }}">{{ d.lock.state }}</span> {{ d.lock.who }}{% else %}<span class="muted">none</span>{% endif %}</dd></div>
+      <div><dt>Previews</dt><dd>{% for p in d.previews %}<code>{{ p.plan_id }}</code> {% else %}<span class="muted">none</span>{% endfor %}</dd></div>
+      <div><dt>Recent runs</dt><dd class="runs-strip">{% for r in d.recent_runs %}<a class="s-{{ r.status }}" href="/api/v1/runs/{{ r.store | urlencode }}/{{ r.record_id | urlencode }}" title="{{ r.started_at.strftime('%Y-%m-%d %H:%M') }} {{ r.status }}" aria-label="Run {{ r.started_at.strftime('%m-%d %H:%M') }}, {{ r.status }}"></a>{% else %}<span class="muted">none</span>{% endfor %}</dd></div>
+    </dl>
+    {% if d.pending_plan %}{% set p = d.pending_plan %}
+    <div class="plan-box">
+      <div class="card-head"><span class="muted" style="font-size: 12px">Pending plan <code>{{ p.plan_id }}</code></span>{{ changes(p.add, p.change, p.destroy_count) }}</div>
+      <div class="muted" style="font-size: 12px; margin-top: 6px">saved {{ p.created_at.strftime('%Y-%m-%d %H:%M') }}{% if p.expires_at %} · expires {{ p.expires_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}{% if p.expired %} · <span class="hc h-failing">expired</span>{% elif p.over_ttl %} · <span class="hc h-drifted">over TTL</span>{% endif %}</div>
+      <div style="margin-top: 10px"><a class="btn" href="/plans{% if scope_query %}?{{ scope_query }}{% endif %}">Manage on Plans</a></div>
+    </div>
+    {% endif %}
+  </article>
   {% endfor %}
-</table>
-<h2>Modules</h2>
-<table>
-  <tr><th>Module</th><th>Versions</th></tr>
-  {% for m in view.modules %}
-  <tr><td>{{ m.key }}{% if m.skewed %} <span class="h-drifted">skewed</span>{% endif %}</td>
-      <td>{% for v in m.versions %}{{ v.deployment }}: <code>{{ v.source }}{% if v.ref %}@{{ v.ref }}{% endif %}</code> <span class="muted">{{ (v.sha or '')[:10] }}</span><br>{% endfor %}</td></tr>
-  {% else %}<tr><td colspan="2" class="muted">No module sources recorded.</td></tr>{% endfor %}
-</table>
-<h2>Timeline</h2>
-<table>
-  <tr><th>When</th><th>Deployment</th><th>What</th><th>Status</th><th>Run</th></tr>
-  {% for e in timeline %}
-  <tr><td>{{ e.at.strftime('%Y-%m-%d %H:%M') }}</td><td>{{ e.deployment }}</td><td>{{ e.action }}</td>
-      <td>{{ e.status }}{% if e.detail %} <span class="muted">{{ e.detail }}</span>{% endif %}</td><td class="muted">{{ e.run_id or '' }}</td></tr>
-  {% endfor %}
-</table>
+</section>
+
+<div class="split">
+  <section class="card" aria-labelledby="modules-title">
+    <h2 id="modules-title">Modules</h2>
+    {% for m in view.modules %}
+    <div style="margin-top: 12px; padding: 12px; border-radius: 10px; background: var(--bg-deep)">
+      <div class="card-head"><span class="mono">{{ m.key }}</span>{% if m.skewed %}<span class="pill h-drifted">skewed</span>{% endif %}</div>
+      {% for v in m.versions %}<div style="display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 12px"><span class="muted" style="min-width: 110px">{{ v.deployment }}</span><code>{{ v.source }}{% if v.ref %}@{{ v.ref }}{% endif %}</code><span class="muted mono">{{ (v.sha or '')[:10] }}</span></div>{% endfor %}
+    </div>
+    {% else %}<p class="muted">No module sources recorded.</p>{% endfor %}
+  </section>
+
+  <section class="card" aria-labelledby="timeline-title">
+    <h2 id="timeline-title">Timeline</h2>
+    <ol class="timeline">
+      {% for e in timeline %}
+      <li><span class="dot s-{{ e.status }}"></span>
+          <span class="muted mono">{{ e.at.strftime('%Y-%m-%d %H:%M') }}</span>
+          <span><strong>{{ e.action }}</strong> <span class="hc s-{{ e.status }}">{{ e.status }}</span> <span class="muted">· {{ e.deployment }}</span>{% if e.detail or e.run_id %}<br><span class="muted" style="font-size: 12px">{{ e.detail or '' }}{% if e.run_id %} <span class="mono">{{ e.run_id }}</span>{% endif %}</span>{% endif %}</span></li>
+      {% else %}<li style="display: block" class="muted">Nothing recorded yet.</li>{% endfor %}
+    </ol>
+  </section>
+</div>
 {% endblock %}
