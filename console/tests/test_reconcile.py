@@ -754,6 +754,16 @@ class TestStoresConfig:
         empty.write_text("")
         assert load_stores(str(empty)) == []
 
+    def test_prefix_defaults_to_the_workers(self, tmp_path):
+        from tfworker.constants import DEFAULT_BACKEND_PREFIX
+
+        path = tmp_path / "stores.yaml"
+        path.write_text("stores:\n  - {name: a, region: us-east-1, bucket: b}\n")
+        (store,) = load_stores(str(path))
+        assert store.prefix == DEFAULT_BACKEND_PREFIX == "terraform/state/{deployment}"
+        assert store.listing_prefix == "terraform/state/"
+        assert store.credentials.kind == "ambient"
+
     @pytest.mark.parametrize(
         "prefix",
         ["state", "{deployment}/{deployment}", "pre{deployment}", "{deployment}x/y"],

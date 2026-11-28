@@ -15,5 +15,6 @@
   </tr>
   {% endfor %}
 </table>
+{% elif fleet.counts.values() | sum == 0 %}<p>{% if scope.stores or scope.deployments or scope.groups %}No definitions match this filter.{% elif scope.allowed is not none %}No definitions you can see.{% elif no_stores %}No definitions yet.{% else %}No definitions yet. They appear once a reconcile reads the stores: run <code>tfworker-console reconcile</code>, or wait for the next scheduled reconcile if one is set up.{% endif %}</p>
 {% else %}<p>Every definition is ok.</p>{% endif %}
 {% endblock %}
