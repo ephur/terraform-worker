@@ -442,6 +442,30 @@ def test_deployments(client):
     assert [r["deployment"] for r in scoped] == ["alpha"]
 
 
+def test_pending_rows_show_their_plan_without_one_in_status(client, sessions):
+    def beta():
+        rows = client.get("/api/v1/fleet").json()["exceptions"]
+        (row,) = [r for r in rows if r["deployment"] == "beta-us"]
+        return row
+
+    assert beta()["health"] == "pending"
+    with sessions() as session:
+        status = session.get(db.Status, ("prod", "beta-us", "net"))
+        body = dict(status.body)
+        body.pop("pending_plan", None)
+        status.body = body
+        plan = session.get(db.Plan, ("prod", "P1"))
+        session.commit()
+        run_id, created = plan.body["run_id"], plan.created_at
+    row = beta()
+    assert row["health"] == "pending"
+    # taken from the plan's own manifest
+    assert row["pending_plan"]["run_id"] == run_id
+    assert row["pending_plan"]["status"] == "pending"
+    assert (row["pending_plan"]["add"], row["pending_plan"]["destroy"]) == (2, 1)
+    assert row["pending_plan"]["at"].startswith(created.strftime("%Y-%m-%dT%H:%M"))
+
+
 class TestDefinition:
     def test_across_deployments(self, client):
         body = client.get("/api/v1/definitions/net").json()
@@ -709,16 +733,29 @@ class TestScreens:
     def test_htmx_is_pinned_with_integrity(self, client):
         assert 'integrity="sha384-' in client.get("/").text
 
-    def test_htmx_swaps_only_the_content(self, client):
+    def test_htmx_swaps_the_page_without_the_document(self, client):
         response = client.get("/?store=prod", headers={"HX-Request": "true"})
         assert response.status_code == 200
-        assert "<html" not in response.text
-        assert "sandbox" not in response.text
+        assert "<html" not in response.text and "<body" not in response.text
+        content = response.text.split("<main>")[1]
+        assert "sandbox" not in content
+        # the header comes too, so its links and pickers follow the new scope
+        assert '<a href="/plans?store=prod">Plans</a>' in response.text
+        assert "<option selected>prod</option>" in response.text
 
     def test_picker_shows_the_scope(self, client):
         response = client.get("/?store=prod&deployment=alpha")
         assert "<option selected>prod</option>" in response.text
         assert "<option selected>alpha</option>" in response.text
+        # the browser never restores the pickers; they show the URL's scope
+        assert '<form class="picker" autocomplete="off"' in response.text
+        assert 'hx-target="#page"' in response.text
+        assert '<div id="page">' in response.text
+
+    def test_picker_shows_a_scope_it_does_not_list(self, client):
+        page = client.get("/?store=gone&deployment=gone-too").text
+        assert "<option selected>gone</option>" in page
+        assert "<option selected>gone-too</option>" in page
 
     def test_empty_projection(self, engine):
         settings = ConsoleSettings(reconcile_interval=0)
@@ -740,9 +777,9 @@ class TestScreens:
             assert "No stores are configured" in client.get(path).text, path
         assert "No deployments yet" in client.get("/deployments").text
         assert "No definitions match this filter." in client.get("/?store=nope").text
-        # an htmx swap replaces only the content; the banner stays outside it
+        # an htmx swap replaces the page, banner included
         partial = client.get("/", headers={"HX-Request": "true"}).text
-        assert "No stores are configured" not in partial
+        assert "No stores are configured" in partial
 
     def test_empty_with_stores(self, engine, tmp_path):
         stores = tmp_path / "stores.yaml"

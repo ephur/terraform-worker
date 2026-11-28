@@ -280,14 +280,39 @@ def _health(body: dict, locked: bool, pending: bool) -> Health:
     return "ok"
 
 
-def _pending_keys(session: Session, scope: Scope, now: datetime) -> set:
-    """Definitions with a saved plan that is still pending and unexpired."""
-    query = select(db.Plan).where(db.Plan.status == "pending", *scope.where(db.Plan))
+def _pending_plans(session: Session, scope: Scope, now: datetime) -> dict:
+    """
+    The newest saved plan that is still pending and unexpired, by definition.
+    """
+    query = (
+        select(db.Plan)
+        .where(db.Plan.status == "pending", *scope.where(db.Plan))
+        .order_by(db.Plan.created_at)
+    )
     return {
-        (row.store, row.deployment, row.definition)
+        (row.store, row.deployment, row.definition): row
         for row in session.scalars(query)
         if row.body.get("storage") != "preview" and not _plan_expired(row, now)
     }
+
+
+def _plan_event(body: dict, plan: "db.Plan") -> Event:
+    """
+    A pending plan as an event: the status snapshot's when it names one, or
+    else from the plan's own manifest, which is what made it pending.
+    """
+    recorded = _event(body.get("pending_plan"))
+    if recorded is not None:
+        return recorded
+    changes = plan.body.get("changes") or {}
+    return Event(
+        run_id=plan.body.get("run_id") or plan.plan_id,
+        at=plan.created_at,
+        status="pending",
+        add=changes.get("add", 0),
+        change=changes.get("change", 0),
+        destroy=changes.get("destroy", 0),
+    )
 
 
 def _healths(session: Session, scope: Scope, now: datetime) -> List[DefinitionHealth]:
@@ -295,7 +320,7 @@ def _healths(session: Session, scope: Scope, now: datetime) -> List[DefinitionHe
         (row.store, row.deployment, row.definition)
         for row in session.scalars(select(db.Lock).where(*scope.where(db.Lock)))
     }
-    pending = _pending_keys(session, scope, now)
+    pending = _pending_plans(session, scope, now)
     statuses = {
         (row.store, row.deployment, row.definition): row.body
         for row in session.scalars(select(db.Status).where(*scope.where(db.Status)))
@@ -321,7 +346,7 @@ def _healths(session: Session, scope: Scope, now: datetime) -> List[DefinitionHe
                 last_apply=_event(body.get("last_apply")),
                 last_failure=_event(body.get("last_failure")),
                 pending_plan=(
-                    _event(body.get("pending_plan")) if key in pending else None
+                    _plan_event(body, pending[key]) if key in pending else None
                 ),
                 drift=_event(body.get("drift")),
                 locked=key in locks,
