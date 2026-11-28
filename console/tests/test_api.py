@@ -399,6 +399,7 @@ class TestFleet:
             "drifted": 1,
             "pending": 1,
             "locked": 2,
+            "unreported": 0,
             "ok": 1,
         }
         assert health_of(body["exceptions"]) == [
@@ -436,10 +437,42 @@ def test_deployments(client):
         "drifted": 1,
         "pending": 0,
         "locked": 1,
+        "unreported": 0,
         "ok": 0,
     }
     scoped = client.get("/api/v1/deployments?store=prod&deployment=alpha").json()
     assert [r["deployment"] for r in scoped] == ["alpha"]
+
+
+def test_pending_rows_show_their_plan_without_one_in_status(client, sessions):
+    def beta():
+        rows = client.get("/api/v1/fleet").json()["exceptions"]
+        (row,) = [r for r in rows if r["deployment"] == "beta-us"]
+        return row
+
+    assert beta()["health"] == "pending"
+    with sessions() as session:
+        status = session.get(db.Status, ("prod", "beta-us", "net"))
+        body = dict(status.body)
+        body.pop("pending_plan", None)
+        status.body = body
+        plan = session.get(db.Plan, ("prod", "P1"))
+        session.commit()
+        run_id, created = plan.body["run_id"], plan.created_at
+    row = beta()
+    assert row["health"] == "pending"
+    # taken from the plan's own manifest
+    assert row["pending_plan"]["run_id"] == run_id
+    assert row["pending_plan"]["status"] == "pending"
+    assert (row["pending_plan"]["add"], row["pending_plan"]["destroy"]) == (2, 1)
+    assert row["pending_plan"]["at"].startswith(created.strftime("%Y-%m-%dT%H:%M"))
+    # and with no status at all
+    with sessions() as session:
+        session.delete(session.get(db.Status, ("prod", "beta-us", "net")))
+        session.commit()
+    row = beta()
+    assert row["health"] == "pending"
+    assert row["pending_plan"]["run_id"] == run_id
 
 
 class TestDefinition:
@@ -615,7 +648,9 @@ class TestHealth:
 
     def test_locked_is_the_last_exception(self):
         assert queries._health({}, True, False) == "locked"
-        assert queries._health({}, False, False) == "ok"
+        # no status snapshot at all: the worker has never reported on it
+        assert queries._health({}, False, False) == "unreported"
+        assert queries._health({"definition": "net"}, False, False) == "ok"
 
     def test_a_discarded_plan_is_no_longer_pending(self, client, sessions):
         with sessions() as session:
@@ -709,16 +744,29 @@ class TestScreens:
     def test_htmx_is_pinned_with_integrity(self, client):
         assert 'integrity="sha384-' in client.get("/").text
 
-    def test_htmx_swaps_only_the_content(self, client):
+    def test_htmx_swaps_the_page_without_the_document(self, client):
         response = client.get("/?store=prod", headers={"HX-Request": "true"})
         assert response.status_code == 200
-        assert "<html" not in response.text
-        assert "sandbox" not in response.text
+        assert "<html" not in response.text and "<body" not in response.text
+        content = response.text.split("<main>")[1]
+        assert "sandbox" not in content
+        # the header comes too, so its links and pickers follow the new scope
+        assert '<a href="/plans?store=prod">Plans</a>' in response.text
+        assert "<option selected>prod</option>" in response.text
 
     def test_picker_shows_the_scope(self, client):
         response = client.get("/?store=prod&deployment=alpha")
         assert "<option selected>prod</option>" in response.text
         assert "<option selected>alpha</option>" in response.text
+        # the browser never restores the pickers; they show the URL's scope
+        assert '<form class="picker" autocomplete="off"' in response.text
+        assert 'hx-target="#page"' in response.text
+        assert '<div id="page">' in response.text
+
+    def test_picker_shows_a_scope_it_does_not_list(self, client):
+        page = client.get("/?store=gone&deployment=gone-too").text
+        assert "<option selected>gone</option>" in page
+        assert "<option selected>gone-too</option>" in page
 
     def test_empty_projection(self, engine):
         settings = ConsoleSettings(reconcile_interval=0)
@@ -740,9 +788,9 @@ class TestScreens:
             assert "No stores are configured" in client.get(path).text, path
         assert "No deployments yet" in client.get("/deployments").text
         assert "No definitions match this filter." in client.get("/?store=nope").text
-        # an htmx swap replaces only the content; the banner stays outside it
+        # an htmx swap replaces the page, banner included
         partial = client.get("/", headers={"HX-Request": "true"}).text
-        assert "No stores are configured" not in partial
+        assert "No stores are configured" in partial
 
     def test_empty_with_stores(self, engine, tmp_path):
         stores = tmp_path / "stores.yaml"
@@ -862,3 +910,102 @@ def test_utc_datetime_type():
     assert column.process_bind_param(NOW.replace(tzinfo=None), pg) == NOW
     assert column.process_result_value(eastern, pg).tzinfo == timezone.utc
     assert column.process_result_value(NOW.replace(tzinfo=None), lite) == NOW
+
+
+class TestUnreported:
+    def test_counted_but_not_listed(self, client, sessions):
+        # a state file the worker never reported on, such as an orphan
+        with sessions() as session:
+            session.add(
+                db.Definition(
+                    store="prod",
+                    deployment="alpha",
+                    name="legacy_queue",
+                    state_key="alpha/legacy_queue/terraform.tfstate",
+                    last_seen=NOW,
+                )
+            )
+            session.commit()
+        body = client.get("/api/v1/fleet").json()
+        assert body["counts"]["unreported"] == 1
+        assert "legacy_queue" not in {r["definition"] for r in body["exceptions"]}
+        page = client.get("/").text
+        assert "1 definition has a state file but no status from the worker" in page
+        assert "<td>legacy_queue</td>" not in page
+        deployments = client.get("/api/v1/deployments").json()
+        alpha = next(d for d in deployments if d["deployment"] == "alpha")
+        assert alpha["counts"]["unreported"] == 1
+
+    def test_listed_when_asked_for(self, client, sessions):
+        with sessions() as session:
+            session.add(
+                db.Definition(
+                    store="prod",
+                    deployment="alpha",
+                    name="legacy_queue",
+                    state_key="alpha/legacy_queue/terraform.tfstate",
+                    last_seen=NOW,
+                )
+            )
+            session.commit()
+        body = client.get("/api/v1/fleet?unreported=true").json()
+        (row,) = [r for r in body["exceptions"] if r["definition"] == "legacy_queue"]
+        assert row["health"] == "unreported"
+        # after the definitions that need attention
+        assert body["exceptions"][-1] == row
+        assert 'href="/?unreported=true">List them</a>' in client.get("/").text
+        page = client.get("/?store=prod&unreported=true").text
+        assert "legacy_queue" in page
+        assert '<a href="/?store=prod">Hide them</a>' in page
+        # dropping the store filter keeps the listing
+        assert 'href="/?unreported=true" aria-label="Remove the store filter' in page
+
+    def test_without_a_state_file_it_is_not_unreported(self, client, sessions):
+        # known only from a run record, or its state file is gone
+        with sessions() as session:
+            session.add(
+                db.Definition(
+                    store="prod",
+                    deployment="alpha",
+                    name="gone",
+                    state_key=None,
+                    last_seen=NOW,
+                )
+            )
+            session.commit()
+        assert client.get("/api/v1/fleet").json()["counts"]["unreported"] == 0
+
+
+class TestFilters:
+    def test_active_filters_are_shown_with_links_to_drop_them(self, client):
+        page = client.get("/plans?store=prod&deployment=alpha").text
+        assert 'aria-label="Active filters"' in page
+        assert "store: prod" in page and "deployment: alpha" in page
+        # each × keeps the other filters
+        assert (
+            'href="/plans?deployment=alpha" aria-label="Remove the store filter prod"'
+            in page
+        )
+        assert (
+            'href="/plans?store=prod" aria-label="Remove the deployment filter alpha"'
+            in page
+        )
+        assert '<a href="/plans">Clear filters</a>' in page
+
+    def test_the_links_keep_the_screens_other_parameters(self, client):
+        page = client.get("/plans?status=pending&store=prod&store=dev").text
+        assert (
+            'href="/plans?store=dev&amp;status=pending" '
+            'aria-label="Remove the store filter prod"' in page
+        )
+        assert '<a href="/plans?status=pending">Clear filters</a>' in page
+
+    def test_no_bar_without_filters(self, client):
+        assert 'aria-label="Active filters"' not in client.get("/").text
+        # the pickers' empty values mean every one, so no filter is shown
+        page = client.get("/?group=&store=&deployment=").text
+        assert 'aria-label="Active filters"' not in page
+
+    def test_the_bar_comes_with_a_picker_change(self, client):
+        partial = client.get("/?store=prod", headers={"HX-Request": "true"}).text
+        assert "store: prod" in partial

@@ -192,6 +192,8 @@ class TestFleet:
         beta = {"store": "prod", "deployment": "beta", "group": "Unassigned"}
         assert value(samples, "definitions", health="pending", **beta) == 1
         dev = {"store": "dev", "deployment": "sandbox", "group": "Unassigned"}
+        # no status snapshot, but no state file either, so nothing is unreported
+        assert value(samples, "definitions", health="unreported", **dev) == 0
         assert value(samples, "definitions", health="ok", **dev) == 1
         assert value(samples, "projection_up") == 1
 
