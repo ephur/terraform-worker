@@ -138,13 +138,13 @@ def fleet_page(
     if health not in queries.HEALTH_ORDER:
         health = None
     everything = queries.definition_healths(session, scope, now)
+    needle = q.strip().lower()
+    if needle:
+        everything = [h for h in everything if _matches(h, needle)]
     if health:
         items = [h for h in everything if h.health == health]
     else:
         items = [h for h in everything if h.health not in UNLISTED]
-    needle = q.strip().lower()
-    if needle:
-        items = [h for h in items if _matches(h, needle)]
     pages = max(1, -(-len(items) // FLEET_PAGE_SIZE))
     page = min(page, pages)
     start = (page - 1) * FLEET_PAGE_SIZE
@@ -188,12 +188,13 @@ def deployments_page(
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
 ):
+    healths = queries.definition_healths(session, scope, now)
     problems: dict = {}
-    for item in queries.definition_healths(session, scope, now):
+    for item in healths:
         if item.health not in UNLISTED:
             problems.setdefault((item.store, item.deployment), []).append(item)
     sections: dict = {}
-    for summary in queries.deployments(session, scope, now):
+    for summary in queries.deployments(session, scope, now, healths):
         sections.setdefault(summary.group, []).append(
             {
                 "summary": summary,

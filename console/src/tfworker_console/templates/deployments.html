@@ -17,7 +17,7 @@
     <span class="counts">{% for name, n in section.counts.items() if n and name != 'ok' %}<span class="hc h-{{ name }}">{{ n }} {{ name }}</span>{% else %}<span class="hc h-ok">all ok</span>{% endfor %}</span>
   </summary>
   <div class="group-body">
-    <div class="cards" style="grid-template-columns: repeat(auto-fill, minmax(420px, 1fr))">
+    <div class="cards cards-wide">
       {% for card in section.cards %}{% set d = card.summary %}
       <article class="card">
         <div class="card-head">

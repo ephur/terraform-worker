@@ -400,10 +400,17 @@ def fleet(session: Session, scope: Scope, now: datetime) -> Fleet:
 
 
 def deployments(
-    session: Session, scope: Scope, now: datetime
+    session: Session,
+    scope: Scope,
+    now: datetime,
+    healths: Optional[List[DefinitionHealth]] = None,
 ) -> List[DeploymentSummary]:
+    """Every deployment in scope with its health counts; ``healths`` reuses a
+    `definition_healths` result for the same scope and time."""
+    if healths is None:
+        healths = _healths(session, scope, now)
     by_deployment: Dict[Tuple[str, str], List[DefinitionHealth]] = defaultdict(list)
-    for item in _healths(session, scope, now):
+    for item in healths:
         by_deployment[(item.store, item.deployment)].append(item)
     query = select(db.Deployment).where(*scope.where(db.Deployment, db.Deployment.name))
     result = []

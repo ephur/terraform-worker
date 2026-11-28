@@ -782,13 +782,28 @@ class TestScreens:
         assert "matching “NE”" in page and "/definitions/net" in page
         assert "Nothing matches this filter." in client.get("/?q=zzz").text
 
+    def test_search_is_escaped(self, client):
+        page = client.get('/?q="><script>x</script>').text
+        assert "<script>x</script>" not in page
+        assert "&#34;&gt;&lt;script&gt;" in page
+
+    def test_definition_page_shows_the_pending_plan_and_runs(self, client):
+        page = client.get("/definitions/net").text
+        assert "Pending plan <code>P1</code>" in page
+        assert "<code>P2</code>" in page  # a preview
+        assert "Manage on Plans" in page
+        assert 'aria-label="Run ' in page
+
     def test_fleet_pages_long_lists(self, client, monkeypatch):
         monkeypatch.setattr(web, "FLEET_PAGE_SIZE", 2)
         first = client.get("/").text
         assert "Showing 1–2 of 5" in first
         assert 'href="/?page=2"' in first
+        assert "page=0" not in first
+        assert '<span class="btn" aria-disabled="true">Previous</span>' in first
         last = client.get("/?page=99").text
         assert "Showing 5–5 of 5" in last and 'href="/?page=2"' in last
+        assert '<span class="btn" aria-disabled="true">Next</span>' in last
 
     def test_deployment_cards_list_their_problems(self, client, monkeypatch):
         page = client.get("/deployments").text

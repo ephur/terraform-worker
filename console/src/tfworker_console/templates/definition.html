@@ -8,7 +8,7 @@
   </div>
 </div>
 
-<section class="cards" aria-label="Deployments" style="grid-template-columns: repeat(auto-fill, minmax(400px, 1fr))">
+<section class="cards cards-wide" aria-label="Deployments">
   {% for d in view.deployments %}
   <article class="card">
     <div class="card-head">
@@ -19,7 +19,7 @@
       <div><dt>Last apply</dt><dd>{{ event(d.health.last_apply) }}</dd></div>
       <div><dt>Lock</dt><dd>{% if d.lock %}<span class="hc h-{{ d.lock.state }}">{{ d.lock.state }}</span> {{ d.lock.who }}{% else %}<span class="muted">none</span>{% endif %}</dd></div>
       <div><dt>Previews</dt><dd>{% for p in d.previews %}<code>{{ p.plan_id }}</code> {% else %}<span class="muted">none</span>{% endfor %}</dd></div>
-      <div><dt>Recent runs</dt><dd class="runs-strip">{% for r in d.recent_runs %}<a class="s-{{ r.status }}" href="/api/v1/runs/{{ r.store | urlencode }}/{{ r.record_id | urlencode }}" title="{{ r.started_at.strftime('%Y-%m-%d %H:%M') }} {{ r.status }}" aria-label="Run {{ r.started_at.strftime('%m-%d %H:%M') }}, {{ r.status }}"></a>{% else %}<span class="muted">none</span>{% endfor %}</dd></div>
+      <div><dt>Recent runs</dt><dd class="runs-strip">{% for r in d.recent_runs %}<a class="s-{{ r.status }}" href="/api/v1/runs/{{ r.store | urlencode }}/{{ r.record_id | urlencode }}" title="{{ r.started_at.strftime('%Y-%m-%d %H:%M') }} {{ r.status }}" aria-label="Run {{ r.started_at.strftime('%m-%d %H:%M') }}, {{ r.status }}">{{ {'succeeded': '✓', 'failed': '✕', 'running': '…'}.get(r.status, '•') }}</a>{% else %}<span class="muted">none</span>{% endfor %}</dd></div>
     </dl>
     {% if d.pending_plan %}{% set p = d.pending_plan %}
     <div class="plan-box">
