@@ -26,7 +26,7 @@ Sending to the same queue both directly and through a rule delivers every event 
 
 ## Worker
 
-The `sqs` handler publishes with the worker's main AWS session: the `--aws-access-key-id`, `--aws-profile` or ambient credentials, through `--aws-role-arn` when it is set, in `--aws-region`. The backend credentials (`--backend-role-arn`, `--backend-region`) are not used. See the [CLI reference](reference/cli.md).
+The `sqs` handler publishes with the worker's main AWS session: the `--aws-access-key-id`, `--aws-profile` or ambient credentials, through `--aws-role-arn` when it is set, in `--aws-region`. The backend session (`--backend-region`) is not used. See the [CLI reference](reference/cli.md).
 
 ``` yaml
 terraform:
@@ -42,7 +42,7 @@ terraform:
 When the handler starts, it checks its targets, and a run whose targets fail the check stops before any definition runs:
 
 - Each queue URL must appear, exactly as written, in the `ListQueues` result for the worker's session. `ListQueues` only returns queues in the caller's own account and region, and only the first 1,000 of them, so queues must live in the worker's account and `--aws-region`. A queue elsewhere is reported as not found even when the worker could send to it. Publish to a bus instead to reach another account.
-- The bus is checked with `DescribeEventBus`. `event_bus` takes a bus name in the worker's account and region, or a bus ARN.
+- The bus is checked with `DescribeEventBus`. Use a bus in the worker's own account and region, and forward from it with a rule to reach another account (see [EventBridge](#eventbridge)), rather than pointing `event_bus` at another account's bus.
 
 After that, a failed send is logged and never fails the run.
 
@@ -76,7 +76,7 @@ The worker's policy:
 }
 ```
 
-Keep only the statements for the targets you use. When a queue is encrypted with a customer managed KMS key, sending to it also needs `kms:GenerateDataKey` and `kms:Decrypt` on that key (see [Encryption](#encryption)). Publishing to a bus in another account also needs that bus's resource policy to allow `events:PutEvents` from the worker's account or role.
+Keep only the statements for the targets you use. When a queue is encrypted with a customer managed KMS key, sending to it also needs `kms:GenerateDataKey` and `kms:Decrypt` on that key (see [Encryption](#encryption)).
 
 ## Queue
 
@@ -86,7 +86,7 @@ Keep only the statements for the targets you use. When a queue is encrypted with
 | Visibility timeout | 30 seconds (the default) or more | A received batch of up to 10 events is applied well within it. A message whose store is reconciling is put back after 10 seconds regardless. |
 | Receive wait time | any | The console long-polls for 20 seconds on every receive. |
 | Message retention | 1 day is plenty | An event older than the store's last reconcile is skipped, since the reconcile already read the object. Retention only matters while the console is down, and its first reconcile catches up. |
-| Maximum message size | 256 KiB (the default and the maximum) | A larger run record is rejected and logged; it is still in the bucket. |
+| Maximum message size | 1 MiB (1,048,576 bytes, the largest SQS allows) | Set it explicitly, since older queues and tools default to 256 KiB. A larger run record is rejected and logged; it is still in the bucket. Through EventBridge, its own per-entry limit (256 KiB) applies first. |
 | Redrive policy | dead-letter queue, `maxReceiveCount` of 10 or more | A message that keeps failing, for example while the database is down, stops coming back. Allow for a few long reconciles, since a message waiting on one is received again. |
 | Encryption | SSE-SQS, or a customer managed key | See [Encryption](#encryption). |
 
@@ -149,7 +149,7 @@ The rule's target queue needs a policy statement that lets EventBridge send for 
 }
 ```
 
-When the console's queue is in another account or region, the usual cross-account pattern applies: a rule on the worker's bus targets a bus in the console's account (with a role allowed to put events there, and that bus's resource policy allowing the worker's account), and a rule on that bus targets the queue.
+When the console's queue is in another account in the same region, the rule can target it directly: give the target an execution role allowed `sqs:SendMessage` on the queue, and let that role in through the queue policy. For another region, a rule on the worker's bus targets a bus in the console's region (with a role allowed to put events there, and that bus's resource policy allowing it), and a rule on that bus targets the queue.
 
 ## Encryption
 
@@ -166,7 +166,7 @@ The AWS managed key `aws/sqs` cannot be used with an EventBridge target, since i
 
 ## Console
 
-The console reads the queue from its web pods. It uses the pods' ambient credentials (IRSA on EKS, or a profile from `awsProfiles.existingSecret`), and with `events.roleArn` it assumes that role first, again every 15 minutes and after any error. The region comes from the queue URL unless `events.region` sets it.
+The console reads the queue from its web pods. It uses the pods' ambient credentials (IRSA on EKS, or the default profile in the files from `awsProfiles.existingSecret`; a store's named `profile` does not apply here), and with `events.roleArn` it assumes that role first, again every 15 minutes and after a failed receive or delete. The region comes from the queue URL unless `events.region` sets it.
 
 ``` yaml
 events:
@@ -234,6 +234,7 @@ resource "aws_sqs_queue" "events" {
   visibility_timeout_seconds = 30
   message_retention_seconds  = 86400
   receive_wait_time_seconds  = 20
+  max_message_size           = 1048576
   sqs_managed_sse_enabled    = true
 
   redrive_policy = jsonencode({
@@ -348,5 +349,5 @@ With this in place, configure the worker with either the queue URL (`queues`) or
 ## Checking it works
 
 - The worker logs `Failed to send ... event to <queue>`, `Failed to put ... event on <bus>` or `EventBridge rejected ...` at error level when a send fails, and a run with an unreachable queue or bus stops at startup with `SQS queues not found` or `EventBridge bus ... not available`.
-- On the console, `tfworker_console_events_total` (see [Metrics](../console/README.md#metrics)) counts messages by type and outcome. `applied` and `unchanged` mean events are arriving. A steady `ignored` usually means no configured store holds the events' deployments, `dropped` counts messages that are not CloudEvents or do not parse, and `failed` with a growing dead-letter queue points at the database.
+- On the console, `tfworker_console_events_total` (see [Metrics](../console/README.md#metrics)) counts messages by type and outcome. `applied` and `unchanged` mean events are arriving. A steady `ignored` usually means no configured store holds the events' deployments (it also counts unknown event types and plans kept on a worker's disk), `dropped` counts messages that are not CloudEvents, do not parse or do not fit the database, and `failed` with a growing dead-letter queue points at the database.
 - The queue's `ApproximateAgeOfOldestMessage` stays near zero while the console keeps up.
