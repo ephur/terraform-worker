@@ -58,9 +58,16 @@
   </div>
   {% endif %}
   {% elif health or q %}<p class="empty">Nothing matches this filter.</p>
-  {% else %}<p class="empty">Every definition is ok.</p>{% endif %}
+  {% elif total == 0 %}<p class="empty">{% if scope.stores or scope.deployments or scope.groups %}No definitions match this filter.{% elif scope.allowed is not none %}No definitions you can see.{% elif no_stores %}No definitions yet.{% else %}No definitions yet. They appear once a reconcile reads the stores: run <code>tfworker-console reconcile</code>, or wait for the next scheduled reconcile if one is set up.{% endif %}</p>
+  {% elif counts.ok %}<p class="empty">Every reported definition is ok.</p>{% endif %}
 </section>
 
+{% if not health and counts.unreported %}
+<div class="calm quiet">
+  <span><strong class="hc h-unreported">{{ counts.unreported }} unreported</strong> <span class="muted">{{ counts.unreported }} definition{{ 's' if counts.unreported != 1 }} {{ 'have' if counts.unreported != 1 else 'has' }} a state file but no status from the worker: run reporting is off for {{ 'them' if counts.unreported != 1 else 'it' }}, or no configuration runs {{ 'them' if counts.unreported != 1 else 'it' }} any more. They are counted, not listed; see each deployment.</span></span>
+  <a class="btn" href="{{ link('/', health='unreported', q=q) }}">List them</a>
+</div>
+{% endif %}
 {% if not health and counts.ok %}
 <div class="calm">
   <span><strong>{{ counts.ok }} ok definition{{ '' if counts.ok == 1 else 's' }}</strong> <span class="muted">{{ 'is' if counts.ok == 1 else 'are' }} counted above and not listed</span></span>

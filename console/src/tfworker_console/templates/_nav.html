@@ -1,6 +1,0 @@
-<nav class="nav" id="nav" aria-label="Main"{% if partial %} hx-swap-oob="true"{% endif %}>
-    {% set here = request.url.path %}
-    {% for path, label in [("/", "Fleet"), ("/groups", "Groups"), ("/deployments", "Deployments"), ("/plans", "Plans"), ("/locks", "Locks"), ("/runs", "Runs"), ("/tracking/local-modules", "Local modules"), ("/audit", "Audit")] %}
-    <a href="{{ path }}{% if scope_query %}?{{ scope_query }}{% endif %}"{% if here == path or (path == "/" and here.startswith("/definitions/")) %} aria-current="page"{% endif %}>{{ label }}</a>
-    {% endfor %}
-  </nav>

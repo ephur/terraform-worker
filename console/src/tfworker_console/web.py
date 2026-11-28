@@ -24,6 +24,8 @@ templates.env.globals["format_duration"] = format_duration
 router = APIRouter(include_in_schema=False)
 
 FLEET_PAGE_SIZE = 48
+# counted everywhere, but listed only when the Fleet is filtered to them
+UNLISTED = ("ok", "unreported")
 # definitions a deployment card lists before linking to the rest on Fleet
 DEPLOYMENT_CARD_ROWS = 6
 
@@ -48,20 +50,30 @@ def _link(scope: Scope):
     return link
 
 
-def _scope_chips(path: str, scope: Scope) -> list:
-    """One removable chip per scope value, each linking to the scope without it."""
-    pairs = _scope_pairs(scope)
-    chips = []
-    for index, (key, value) in enumerate(pairs):
-        rest = pairs[:index] + pairs[index + 1 :]
-        chips.append(
-            {
-                "kind": key,
-                "value": value,
-                "href": path + (f"?{urlencode(rest)}" if rest else ""),
-            }
-        )
-    return chips
+def _filters(request: Request, scope: Scope) -> list:
+    """
+    Each active filter with a link to this screen without it, so a filter
+    carried along by the nav links is always visible and easy to drop.
+    """
+    active = (
+        [("group", g) for g in scope.groups]
+        + [("store", s) for s in scope.stores]
+        + [("deployment", d) for d in scope.deployments]
+    )
+    path = request.url.path
+    return [
+        {
+            "kind": kind,
+            "value": value,
+            "without": path
+            + (
+                "?" + urlencode(rest)
+                if (rest := [f for f in active if f != (kind, value)])
+                else ""
+            ),
+        }
+        for kind, value in active
+    ]
 
 
 def _render(request: Request, name: str, session: Session, scope: Scope, **context):
@@ -84,6 +96,7 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
             "partial": partial,
             "principal": getattr(request.state, "principal", None),
             "dev_mode": request.app.state.settings.auth == "none",
+            "no_stores": request.app.state.no_stores,
             "actions_enabled": request.app.state.actions is not None,
             "scope": scope,
             "stores": sorted({store for store, _ in deployments}),
@@ -93,10 +106,10 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
                 if scope.allowed is None or name in scope.allowed
             ],
             "all_deployments": sorted({name for _, name in deployments}),
+            "filters": _filters(request, scope),
             # appended to links so the scope follows navigation
             "scope_query": urlencode(_scope_pairs(scope)),
             "scope_pairs": _scope_pairs(scope),
-            "scope_chips": _scope_chips(request.url.path, scope),
             "link": _link(scope),
             **context,
         },
@@ -128,7 +141,7 @@ def fleet_page(
     if health:
         items = [h for h in everything if h.health == health]
     else:
-        items = [h for h in everything if h.health != "ok"]
+        items = [h for h in everything if h.health not in UNLISTED]
     needle = q.strip().lower()
     if needle:
         items = [h for h in items if _matches(h, needle)]
@@ -177,7 +190,7 @@ def deployments_page(
 ):
     problems: dict = {}
     for item in queries.definition_healths(session, scope, now):
-        if item.health != "ok":
+        if item.health not in UNLISTED:
             problems.setdefault((item.store, item.deployment), []).append(item)
     sections: dict = {}
     for summary in queries.deployments(session, scope, now):

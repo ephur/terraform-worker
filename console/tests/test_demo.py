@@ -48,6 +48,8 @@ class TestDemo:
         for path in SCREENS:
             response = client.get(path)
             assert response.status_code == 200, path
+            # the demo has no stores on purpose
+            assert "No stores are configured" not in response.text, path
         assert client.get("/api/v1/runs/demo-prod/payments-009").status_code == 200
 
     def test_it_shows_every_health_state(self, client):
@@ -57,6 +59,7 @@ class TestDemo:
             "drifted": 1,
             "pending": 2,
             "locked": 2,
+            "unreported": 0,
             "ok": 8,
         }
         locks = {

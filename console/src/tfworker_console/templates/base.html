@@ -1,4 +1,4 @@
-{% if partial %}{% include "_nav.html" %}{% include "_scope.html" %}{% block content %}{% endblock %}{% else %}<!doctype html>
+{% if partial %}{{ self.page() }}{% else %}<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -9,8 +9,12 @@
   {% include "_theme.html" %}
 </head>
 <body>
+<div id="page">{% block page %}
 {% if dev_mode %}<div class="banner banner-warn" role="alert">Authentication is off. Everyone who can reach this console is an admin.</div>{% endif %}
+{% if no_stores %}<div class="banner banner-bad setup-banner" role="alert">{{ no_stores }}.</div>{% endif %}
 {% include "_header.html" %}
-<main>{% include "_scope.html" %}{{ self.content() }}</main>
+{% include "_scope.html" %}
+<main>{% block content %}{% endblock %}</main>
+{% endblock %}</div>
 </body>
 </html>{% endif %}

@@ -18,15 +18,19 @@ from tfworker.backends.lock import LockInfo, WorkerLease
 from . import db
 from .groups import Groups
 
-Health = Literal["failing", "drifted", "pending", "locked", "ok"]
+Health = Literal["failing", "drifted", "pending", "locked", "unreported", "ok"]
 # exceptions first, in this order
 HEALTH_ORDER: Dict[str, int] = {
     "failing": 0,
     "drifted": 1,
     "pending": 2,
     "locked": 3,
-    "ok": 4,
+    "unreported": 4,
+    "ok": 5,
 }
+# counted, but not listed with the exceptions: a fleet adopting the console
+# can hold many state files the worker has not reported on yet
+QUIET = {"unreported", "ok"}
 
 
 @dataclass
@@ -277,17 +281,46 @@ def _health(body: dict, locked: bool, pending: bool) -> Health:
         return "pending"
     if locked:
         return "locked"
+    # a state file with no status snapshot: the worker has never reported on
+    # it, because reporting is off or no configuration runs it any more
+    if not body:
+        return "unreported"
     return "ok"
 
 
-def _pending_keys(session: Session, scope: Scope, now: datetime) -> set:
-    """Definitions with a saved plan that is still pending and unexpired."""
-    query = select(db.Plan).where(db.Plan.status == "pending", *scope.where(db.Plan))
+def _pending_plans(session: Session, scope: Scope, now: datetime) -> dict:
+    """
+    The newest saved plan that is still pending and unexpired, by definition.
+    """
+    query = (
+        select(db.Plan)
+        .where(db.Plan.status == "pending", *scope.where(db.Plan))
+        .order_by(db.Plan.created_at)
+    )
     return {
-        (row.store, row.deployment, row.definition)
+        (row.store, row.deployment, row.definition): row
         for row in session.scalars(query)
         if row.body.get("storage") != "preview" and not _plan_expired(row, now)
     }
+
+
+def _plan_event(body: dict, plan: "db.Plan") -> Event:
+    """
+    A pending plan as an event: the status snapshot's when it names one, or
+    else from the plan's own manifest, which is what made it pending.
+    """
+    recorded = _event(body.get("pending_plan"))
+    if recorded is not None:
+        return recorded
+    changes = plan.body.get("changes") or {}
+    return Event(
+        run_id=plan.body.get("run_id") or plan.plan_id,
+        at=plan.created_at,
+        status="pending",
+        add=changes.get("add", 0),
+        change=changes.get("change", 0),
+        destroy=changes.get("destroy", 0),
+    )
 
 
 def _healths(session: Session, scope: Scope, now: datetime) -> List[DefinitionHealth]:
@@ -295,7 +328,7 @@ def _healths(session: Session, scope: Scope, now: datetime) -> List[DefinitionHe
         (row.store, row.deployment, row.definition)
         for row in session.scalars(select(db.Lock).where(*scope.where(db.Lock)))
     }
-    pending = _pending_keys(session, scope, now)
+    pending = _pending_plans(session, scope, now)
     statuses = {
         (row.store, row.deployment, row.definition): row.body
         for row in session.scalars(select(db.Status).where(*scope.where(db.Status)))
@@ -321,7 +354,7 @@ def _healths(session: Session, scope: Scope, now: datetime) -> List[DefinitionHe
                 last_apply=_event(body.get("last_apply")),
                 last_failure=_event(body.get("last_failure")),
                 pending_plan=(
-                    _event(body.get("pending_plan")) if key in pending else None
+                    _plan_event(body, pending[key]) if key in pending else None
                 ),
                 drift=_event(body.get("drift")),
                 locked=key in locks,
@@ -362,7 +395,7 @@ def fleet(session: Session, scope: Scope, now: datetime) -> Fleet:
     healths = _healths(session, scope, now)
     return Fleet(
         counts=_count(healths),
-        exceptions=[h for h in healths if h.health != "ok"],
+        exceptions=[h for h in healths if h.health not in QUIET],
     )
 
 

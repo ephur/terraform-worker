@@ -254,3 +254,15 @@ class TestServe:
         server.started = False
         result = CliRunner().invoke(cli.main, ["serve"])
         assert result.exit_code == 3
+
+
+def test_reconcile_without_a_stores_file(monkeypatch):
+    monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "sqlite://")
+    monkeypatch.delenv("TFWORKER_CONSOLE_STORES_FILE", raising=False)
+    with mock.patch("tfworker_console.cli.Reconciler") as reconciler:
+        result = CliRunner().invoke(cli.main, ["reconcile"])
+    # nothing to read and nothing forgotten; a scheduled run still succeeds
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == "[]"
+    assert "TFWORKER_CONSOLE_STORES_FILE is not set" in result.stderr
+    reconciler.assert_not_called()

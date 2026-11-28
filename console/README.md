@@ -251,9 +251,15 @@ backend stores in a YAML file and point `TFWORKER_CONSOLE_STORES_FILE` at it:
       - name: dev
         region: us-west-2
         bucket: dev-terraform-state
-        prefix: terraform/state/{deployment}
+        # prefix left out: the worker's default, terraform/state/{deployment}
         credentials:
           profile: dev          # or leave credentials out for the ambient ones
+
+`prefix` is the worker's `--backend-prefix` with `{deployment}` where the
+deployment's name sits. Left out, it is the worker's own default,
+`terraform/state/{deployment}`, so a store for workers run without
+`--backend-prefix` needs none. Left-out credentials use boto3's usual chain,
+so `AWS_PROFILE` and the standard environment variables work.
 
 What the console knows lives in Postgres (`TFWORKER_CONSOLE_DATABASE_URL`,
 for example `postgresql+psycopg://console@db/console`). It is a projection:
@@ -365,7 +371,7 @@ labels.
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
-| `tfworker_console_definitions` | store, deployment, group, health | Definitions by health: `failing`, `drifted`, `pending`, `locked` or `ok`, as on the screens. |
+| `tfworker_console_definitions` | store, deployment, group, health | Definitions by health: `failing`, `drifted`, `pending`, `locked`, `unreported` or `ok`, as on the screens. |
 | `tfworker_console_pending_plans` | store, deployment, group | Saved plans waiting to be applied (not previews or expired ones). |
 | `tfworker_console_oldest_pending_plan_age_seconds` | store, deployment, group | Age of the oldest of them. |
 | `tfworker_console_locks` | store, deployment, group, state | Held state locks, `live` or `stale`. |
@@ -416,7 +422,7 @@ screen sets them, and htmx swaps the content in place.
 
 | Screen | API | Shows |
 |---|---|---|
-| `/` | `GET /api/v1/fleet` | health counts, then every definition that is failing, drifted, pending or locked |
+| `/` | `GET /api/v1/fleet` | health counts, then every definition that is failing, drifted, pending or locked; unreported ones are counted, not listed |
 | `/deployments` | `GET /api/v1/deployments` | each deployment, its record name and its health counts |
 | `/definitions/{name}` | `GET /api/v1/definitions/{name}` and `.../timeline` | one definition across deployments: health, pending plan, previews, lock, recent runs, module versions and skew, and a timeline of phases and plan changes |
 | `/plans` | `GET /api/v1/plans` | plan manifests, filtered by `status` and `definition` |
@@ -426,7 +432,9 @@ screen sets them, and htmx swaps the content in place.
 
 Health is worst first. A definition is *failing* when its newest failure is
 newer than its newest successful plan or apply, *drifted* while a drift check
-found changes, and *pending* while a saved plan is pending and unexpired. Lock
+found changes, *pending* while a saved plan is pending and unexpired, and
+*unreported* when it has a state file but no status snapshot from the worker
+(run reporting is off for it, or no configuration runs it any more). Lock
 state is judged as of the reconcile that saw it, and each lock shows how long
 ago that was. Times are stored and returned in UTC on every database.
 

@@ -1,6 +1,5 @@
-{% if scope_chips %}<div class="scope" role="region" aria-label="Active scope">
+{% if filters %}<nav class="filters scope" aria-label="Active filters">
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4-2v-4z"/></svg>
-  <strong>Scoped view</strong><span class="muted">Every page shows only:</span>
-  {% for chip in scope_chips %}<a class="chip" href="{{ chip.href }}" title="Remove this filter"><span class="muted">{{ chip.kind }}</span> {{ chip.value }} <span aria-hidden="true">✕</span><span class="sr">remove</span></a>{% endfor %}
-  <a class="btn btn-scope" href="{{ request.url.path }}">Clear all</a>
-</div>{% endif %}
+  <strong>Filtered to</strong>
+  {% for f in filters %}<span class="chip">{{ f.kind }}: {{ f.value }} <a href="{{ f.without }}" aria-label="Remove the {{ f.kind }} filter {{ f.value }}">×</a></span>{% endfor %}
+  <a class="btn btn-scope" href="{{ request.url.path }}">Clear filters</a></nav>{% endif %}
