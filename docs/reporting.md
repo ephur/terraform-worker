@@ -11,7 +11,7 @@ terraform:
     status_retries: 5
 ```
 
-Reporting is part of the worker, configured by a `reporting` block under `terraform:` (beside `worker_options` and `definitions`, like `locking`), and off when the block is absent. A `reporting` key at the root of the file, outside `terraform:`, belongs to whatever else shares the file and is ignored (see [Configuration](configuration.md)). All fields are optional; `reporting: {}` turns it on with the defaults. It needs a backend that can store reports (S3); with another backend the worker warns and runs without it. Handlers are not involved, and a failure to record never changes the outcome of a run.
+Reporting is part of the worker, configured by a `reporting` block under `terraform:` (beside `worker_options` and `definitions`, like `locking`), and off when the block is absent. A `reporting` key at the root of the file, outside `terraform:`, belongs to whatever else shares the file and is ignored (see [Configuration](configuration.md)). All fields are optional; `reporting: {}` under `terraform:` turns it on with the defaults. It needs a backend that can store reports (S3); with another backend the worker warns and runs without it. Handlers are not involved, and a failure to record never changes the outcome of a run.
 
 ## Where records live
 

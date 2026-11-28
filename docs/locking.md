@@ -34,7 +34,7 @@ terraform:
     actions: [plan, apply, destroy]
 ```
 
-All fields are optional and the values above are the defaults, so `locking: {}` turns locking on with them. Reading locks needs the S3 backend. Besides what terraform already needs, the backend credentials need:
+All fields are optional and the values above are the defaults, so `locking: {}` under `terraform:` turns locking on with them. Reading locks needs the S3 backend. Besides what terraform already needs, the backend credentials need:
 
 - `s3:GetObject` on `<state key>.tflock` (Terraform 1.12 and later), or `dynamodb:GetItem` on the `terraform-<deployment>` table (earlier versions).
 - `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on `<state key>.tfworker-lease.*`.
