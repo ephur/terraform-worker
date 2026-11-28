@@ -383,6 +383,18 @@ def _count(healths: List[DefinitionHealth]) -> Dict[str, int]:
     return counts
 
 
+def definition_healths(
+    session: Session, scope: Scope, now: datetime
+) -> List[DefinitionHealth]:
+    """Every definition in scope with its health, worst first."""
+    return _healths(session, scope, now)
+
+
+def count_healths(items: List[DefinitionHealth]) -> Dict[str, int]:
+    """How many of the definitions are in each health, every health listed."""
+    return _count(items)
+
+
 def fleet(
     session: Session, scope: Scope, now: datetime, unreported: bool = False
 ) -> Fleet:
@@ -400,10 +412,17 @@ def fleet(
 
 
 def deployments(
-    session: Session, scope: Scope, now: datetime
+    session: Session,
+    scope: Scope,
+    now: datetime,
+    healths: Optional[List[DefinitionHealth]] = None,
 ) -> List[DeploymentSummary]:
+    """Every deployment in scope with its health counts; ``healths`` reuses a
+    `definition_healths` result for the same scope and time."""
+    if healths is None:
+        healths = _healths(session, scope, now)
     by_deployment: Dict[Tuple[str, str], List[DefinitionHealth]] = defaultdict(list)
-    for item in _healths(session, scope, now):
+    for item in healths:
         by_deployment[(item.store, item.deployment)].append(item)
     query = select(db.Deployment).where(*scope.where(db.Deployment, db.Deployment.name))
     result = []

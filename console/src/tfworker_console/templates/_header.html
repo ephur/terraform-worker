@@ -1,0 +1,29 @@
+<header class="top">
+  <div class="brand"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></svg><span>tfworker <b>console</b></span></div>
+  <nav class="nav" aria-label="Main">
+    {% set here = request.url.path %}
+    {% for path, label in [("/", "Fleet"), ("/groups", "Groups"), ("/deployments", "Deployments"), ("/plans", "Plans"), ("/locks", "Locks"), ("/runs", "Runs"), ("/tracking/local-modules", "Local modules"), ("/audit", "Audit")] %}
+    <a href="{{ path }}{% if scope_query %}?{{ scope_query }}{% endif %}"{% if here == path or (path == "/" and here.startswith("/definitions/")) %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  <form class="picker" autocomplete="off" hx-get="{{ request.url.path }}" hx-target="#page" hx-push-url="true" hx-trigger="change">
+    {% for key, value in picker_keeps %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    <label><span>Group</span><select id="pick-group" name="group" aria-label="Group">
+      <option value="">All groups</option>
+      {% for name in groups %}<option {% if name in scope.groups %}selected{% endif %}>{{ name }}</option>{% endfor %}
+      {% for name in scope.groups if name not in groups %}<option selected>{{ name }}</option>{% endfor %}
+    </select></label>
+    <label><span>Store</span><select id="pick-store" name="store" aria-label="Store">
+      <option value="">All stores</option>
+      {% for store in stores %}<option {% if store in scope.stores %}selected{% endif %}>{{ store }}</option>{% endfor %}
+      {% for store in scope.stores if store not in stores %}<option selected>{{ store }}</option>{% endfor %}
+    </select></label>
+    <label><span>Deployment</span><select id="pick-deployment" name="deployment" aria-label="Deployment">
+      <option value="">All deployments</option>
+      {% for name in all_deployments %}<option {% if name in scope.deployments %}selected{% endif %}>{{ name }}</option>{% endfor %}
+      {% for name in scope.deployments if name not in all_deployments %}<option selected>{{ name }}</option>{% endfor %}
+    </select></label>
+  </form>
+  {% if principal %}<div class="who"><span class="avatar" aria-hidden="true">{{ principal.name[:2] | upper }}</span><span>{{ principal.name }}{% if principal.highest_role %} · {{ principal.highest_role }}{% endif %}</span>
+  {% if not dev_mode %}<form method="post" action="/logout"><button class="btn" type="submit">Sign out</button></form>{% endif %}</div>{% endif %}
+</header>

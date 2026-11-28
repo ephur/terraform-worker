@@ -1,21 +1,77 @@
 {% extends "base.html" %}{% from "_event.html" import event %}
 {% block title %}Fleet · tfworker console{% endblock %}
 {% block content %}
-<h1>Fleet</h1>
-<p class="counts">{% for health, n in fleet.counts.items() %}<span class="health h-{{ health }}">{{ n }} {{ health }}</span>{% endfor %}</p>
-{% if fleet.exceptions %}
-<table>
-  <tr><th>Health</th><th>Definition</th><th>Deployment</th><th>Group</th><th>Store</th><th>Last apply</th><th>Last failure</th><th>Pending plan</th></tr>
-  {% for h in fleet.exceptions %}
-  <tr>
-    <td class="health h-{{ h.health }}">{{ h.health }}{% if h.locked and h.health != 'locked' %} · locked{% endif %}</td>
-    <td><a href="/definitions/{{ h.definition | urlencode }}{% if scope_query %}?{{ scope_query }}{% endif %}">{{ h.definition }}</a></td>
-    <td>{{ h.deployment }}</td><td>{{ h.group }}</td><td>{{ h.store }}</td>
-    <td>{{ event(h.last_apply) }}</td><td>{{ event(h.last_failure) }}</td><td>{{ event(h.pending_plan) }}</td>
-  </tr>
+<div class="page-head">
+  <div>
+    <h1>Fleet</h1>
+    <p>{{ total }} definition{{ '' if total == 1 else 's' }} in view</p>
+  </div>
+  <form class="toolbar" method="get" action="/" role="search">
+    {% for key, value in scope_pairs %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    {% if health %}<input type="hidden" name="health" value="{{ health }}">{% endif %}
+    <label class="field"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input type="search" name="q" value="{{ q }}" placeholder="Search definitions, deployments, groups" aria-label="Search definitions"></label>
+  </form>
+</div>
+
+<nav class="tiles{% if health %} filtered{% endif %}" aria-label="Filter by health">
+  {% for name, n in counts.items() %}
+  <a class="tile h-{{ name }}{% if n and name != 'ok' %} hot{% endif %}" href="{{ link('/', health=(None if health == name else name), q=q) }}"{% if health == name %} aria-current="true"{% endif %}>
+    <span class="label">{{ name }}</span><span class="n">{{ n }}</span>
+  </a>
   {% endfor %}
-</table>
-{% elif fleet.counts.values() | sum == 0 %}<p>{% if scope.stores or scope.deployments or scope.groups %}No definitions match this filter.{% elif scope.allowed is not none %}No definitions you can see.{% elif no_stores %}No definitions yet.{% else %}No definitions yet. They appear once a reconcile reads the stores: run <code>tfworker-console reconcile</code>, or wait for the next scheduled reconcile if one is set up.{% endif %}</p>
-{% elif fleet.counts.ok %}<p>Every reported definition is ok.</p>{% endif %}
-{% if fleet.counts.unreported %}<p class="muted">{{ fleet.counts.unreported }} definition{{ 's' if fleet.counts.unreported != 1 }} {{ 'have' if fleet.counts.unreported != 1 else 'has' }} a state file but no status from the worker: run reporting is off for {{ 'them' if fleet.counts.unreported != 1 else 'it' }}, or no configuration runs {{ 'them' if fleet.counts.unreported != 1 else 'it' }} any more. {% if unreported %}They are listed with the rest. <a href="/{% if scope_query %}?{{ scope_query }}{% endif %}">Hide them</a>{% else %}They are counted, not listed. <a href="/?{% if scope_query %}{{ scope_query }}&amp;{% endif %}unreported=true">List them</a>{% endif %}</p>{% endif %}
+</nav>
+
+<section aria-labelledby="list-title" style="display: flex; flex-direction: column; gap: 14px">
+  <div class="section-head">
+    <h2 id="list-title">{% if health %}{{ health | capitalize }}{% else %}Needs attention{% endif %}</h2>
+    <span class="muted">{{ matched }} definition{{ '' if matched == 1 else 's' }}{% if q %} matching “{{ q }}”{% endif %}{% if not health %}, worst first{% endif %}</span>
+    {% if health or q %}<a class="btn btn-ghost" style="height: 28px" href="{{ link('/') }}">Clear filter ✕</a>{% endif %}
+  </div>
+  {% if items %}
+  <div class="cards">
+    {% for h in items %}
+    <article class="card">
+      <div class="card-head">
+        <a class="card-title" href="/definitions/{{ h.definition | urlencode }}{% if scope_query %}?{{ scope_query }}{% endif %}">{{ h.definition }}</a>
+        <span class="pill h-{{ h.health }}">{{ h.health }}</span>
+      </div>
+      <div class="tags">
+        <span class="tag tag-strong">{{ h.deployment }}</span><span class="tag">{{ h.group }}</span><span class="tag">store {{ h.store }}</span>
+        {% if h.locked and h.health != 'locked' %}<span class="tag hc h-locked">locked</span>{% endif %}
+      </div>
+      <dl class="facts">
+        <div><dt>Last apply</dt><dd>{{ event(h.last_apply) }}</dd></div>
+        <div><dt>Last failure</dt><dd{% if h.last_failure %} class="hc h-failing"{% endif %}>{{ event(h.last_failure) }}</dd></div>
+        <div><dt>Pending plan</dt><dd>{% if h.pending_plan %}{{ event(h.pending_plan) }}{% else %}<span class="muted">none</span>{% endif %}</dd></div>
+      </dl>
+    </article>
+    {% endfor %}
+  </div>
+  {% if pages > 1 %}
+  <div class="pager">
+    <span>Showing {{ first }}–{{ first + items | length - 1 }} of {{ matched }}</span>
+    <span style="display: flex; gap: 6px">
+      {% if page > 1 %}<a class="btn" href="{{ link('/', health=health, q=q, page=page - 1) }}">Previous</a>{% else %}<span class="btn" aria-disabled="true">Previous</span>{% endif %}
+      {% if page < pages %}<a class="btn" href="{{ link('/', health=health, q=q, page=page + 1) }}">Next</a>{% else %}<span class="btn" aria-disabled="true">Next</span>{% endif %}
+    </span>
+  </div>
+  {% endif %}
+  {% elif health or q %}<p class="empty">Nothing matches this filter.</p>
+  {% elif total == 0 %}<p class="empty">{% if scope.stores or scope.deployments or scope.groups %}No definitions match this filter.{% elif scope.allowed is not none %}No definitions you can see.{% elif no_stores %}No definitions yet.{% else %}No definitions yet. They appear once a reconcile reads the stores: run <code>tfworker-console reconcile</code>, or wait for the next scheduled reconcile if one is set up.{% endif %}</p>
+  {% elif counts.ok %}<p class="empty">Every reported definition is ok.</p>{% endif %}
+</section>
+
+{% if not health and counts.unreported %}
+<div class="calm quiet">
+  <span><strong class="hc h-unreported">{{ counts.unreported }} unreported</strong> <span class="muted">{{ counts.unreported }} definition{{ 's' if counts.unreported != 1 }} {{ 'have' if counts.unreported != 1 else 'has' }} a state file but no status from the worker: run reporting is off for {{ 'them' if counts.unreported != 1 else 'it' }}, or no configuration runs {{ 'them' if counts.unreported != 1 else 'it' }} any more. {% if unreported %}They are listed with the rest.{% else %}They are counted, not listed.{% endif %}</span></span>
+  {% if unreported %}<a class="btn" href="{{ link('/', q=q) }}">Hide them</a>{% else %}<a class="btn" href="{{ link('/', unreported='true', q=q) }}">List them</a>{% endif %}
+</div>
+{% endif %}
+{% if not health and counts.ok %}
+<div class="calm">
+  <span><strong>{{ counts.ok }} ok definition{{ '' if counts.ok == 1 else 's' }}</strong> <span class="muted">{{ 'is' if counts.ok == 1 else 'are' }} counted above and not listed</span></span>
+  <a class="btn" href="{{ link('/', health='ok', q=q) }}">Show ok definitions</a>
+</div>
+{% endif %}
 {% endblock %}

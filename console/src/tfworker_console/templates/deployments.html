@@ -1,16 +1,46 @@
-{% extends "base.html" %}
+{% extends "base.html" %}{% from "_event.html" import changes %}
 {% block title %}Deployments · tfworker console{% endblock %}
+{% macro health_bar(counts) %}<span class="bar" role="img" aria-label="{% for name, n in counts.items() if n %}{{ n }} {{ name }}{{ ', ' if not loop.last }}{% endfor %}">{% for name, n in counts.items() if n %}<span class="h-{{ name }}" style="flex: {{ n }} 1 0"></span>{% endfor %}</span>{% endmacro %}
 {% block content %}
-<h1>Deployments</h1>
-<table>
-  <tr><th>Deployment</th><th>Group</th><th>Store</th><th>Definitions</th><th>Failing</th><th>Drifted</th><th>Pending</th><th>Locked</th><th>Unreported</th><th>Prefix</th><th>Last seen</th></tr>
-  {% for d in deployments %}
-  <tr>
-    <td><a href="/?store={{ d.store | urlencode }}&amp;deployment={{ d.deployment | urlencode }}">{{ d.deployment }}</a>{% if d.record_name %} <span class="muted">({{ d.record_name }})</span>{% endif %}</td><td>{{ d.group }}</td><td>{{ d.store }}</td><td>{{ d.definitions }}</td>
-    <td class="h-failing">{{ d.counts.failing or '' }}</td><td class="h-drifted">{{ d.counts.drifted or '' }}</td>
-    <td class="h-pending">{{ d.counts.pending or '' }}</td><td class="h-locked">{{ d.counts.locked or '' }}</td><td class="h-unreported">{{ d.counts.unreported or '' }}</td>
-    <td><code>{{ d.prefix }}</code></td><td class="muted">{{ d.last_seen.strftime('%Y-%m-%d %H:%M') }}</td>
-  </tr>
-  {% else %}<tr><td colspan="11" class="muted">No deployments yet. Run a reconcile.</td></tr>{% endfor %}
-</table>
+<div class="page-head">
+  <div>
+    <h1>Deployments</h1>
+    <p>{{ deployment_total }} deployment{{ '' if deployment_total == 1 else 's' }} · {{ definition_total }} definition{{ '' if definition_total == 1 else 's' }}, by deployment group</p>
+  </div>
+</div>
+{% for section in sections %}
+{% set troubled = section.definitions - section.counts.get('ok', 0) %}
+<details class="group"{% if troubled or sections | length == 1 %} open{% endif %}>
+  <summary>
+    <span><strong>{{ section.group }}</strong><br><span class="muted" style="font-size: 12px">{{ section.cards | length }} deployment{{ '' if section.cards | length == 1 else 's' }} · {{ section.definitions }} definitions</span></span>
+    {{ health_bar(section.counts) }}
+    <span class="counts">{% for name, n in section.counts.items() if n and name != 'ok' %}<span class="hc h-{{ name }}">{{ n }} {{ name }}</span>{% else %}<span class="hc h-ok">all ok</span>{% endfor %}</span>
+  </summary>
+  <div class="group-body">
+    <div class="cards cards-wide">
+      {% for card in section.cards %}{% set d = card.summary %}
+      <article class="card">
+        <div class="card-head">
+          <span><a class="card-title" style="font-family: inherit; font-weight: 600; font-size: 16px" href="/?store={{ d.store | urlencode }}&amp;deployment={{ d.deployment | urlencode }}">{{ d.deployment }}</a>{% if d.record_name %} <span class="muted">({{ d.record_name }})</span>{% endif %}</span>
+          <span class="muted" style="font-size: 12px">{{ d.definitions }} definition{{ '' if d.definitions == 1 else 's' }}</span>
+        </div>
+        <div class="tags"><span class="tag">store {{ d.store }}</span><span class="tag mono" title="State prefix">{{ d.prefix }}</span><span class="tag">seen {{ d.last_seen.strftime('%Y-%m-%d %H:%M') }}</span></div>
+        <div style="margin-top: 14px">{{ health_bar(d.counts) }}</div>
+        <div class="counts" style="margin-top: 8px">{% for name, n in d.counts.items() if n %}<span class="hc h-{{ name }}">{{ n }} {{ name }}</span>{% endfor %}</div>
+        {% if card.problems %}
+        <ul class="rows">
+          {% for h in card.problems[:card_rows] %}
+          <li><span class="pill h-{{ h.health }}">{{ h.health }}</span>
+              <a class="mono" style="color: var(--fg); overflow-wrap: anywhere" href="/definitions/{{ h.definition | urlencode }}{% if scope_query %}?{{ scope_query }}{% endif %}">{{ h.definition }}</a>
+              <span>{% if h.pending_plan %}{{ changes(h.pending_plan.add, h.pending_plan.change, h.pending_plan.destroy) }}{% endif %}</span></li>
+          {% endfor %}
+          {% if card.problems | length > card_rows %}<li style="display: block; padding: 0"><a class="more" href="/?store={{ d.store | urlencode }}&amp;deployment={{ d.deployment | urlencode }}">{{ card.problems | length - card_rows }} more on Fleet</a></li>{% endif %}
+        </ul>
+        {% endif %}
+      </article>
+      {% endfor %}
+    </div>
+  </div>
+</details>
+{% else %}<p class="empty">No deployments yet. Run a reconcile.</p>{% endfor %}
 {% endblock %}

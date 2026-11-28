@@ -17,7 +17,7 @@ from tfworker.report import (
 from tfworker.report.models import LOCAL_MODULE_TAG
 from tfworker.report.status import merge_status
 
-from tfworker_console import db, queries
+from tfworker_console import db, queries, web
 from tfworker_console.app import create_app
 from tfworker_console.migrate import upgrade
 from tfworker_console.queries import Scope
@@ -768,6 +768,63 @@ class TestScreens:
         assert "<option selected>gone</option>" in page
         assert "<option selected>gone-too</option>" in page
 
+    def test_fleet_health_tiles_filter_the_list(self, client):
+        page = client.get("/?health=locked").text
+        assert 'href="/" aria-current="true"' in page
+        assert "/definitions/vpc" in page and "/definitions/dns" not in page
+        assert "Clear filter" in page
+        everything = client.get("/?health=nope").text
+        assert "/definitions/dns" in everything and "Clear filter" not in everything
+
+    def test_fleet_lists_ok_definitions_only_when_asked(self, client):
+        default = client.get("/").text
+        assert 'href="/?health=ok"' in default
+        assert "1 ok definition</strong>" in default
+        assert "Show ok definitions" not in client.get("/?health=ok").text
+
+    def test_fleet_search_keeps_the_scope_and_filter(self, client):
+        page = client.get("/?store=prod&health=failing&q=NE").text
+        assert '<input type="hidden" name="store" value="prod">' in page
+        assert '<input type="hidden" name="health" value="failing">' in page
+        assert "matching “NE”" in page and "/definitions/net" in page
+        assert "Nothing matches this filter." in client.get("/?q=zzz").text
+
+    def test_a_scope_change_keeps_the_screen_filters(self, client):
+        page = client.get("/?health=failing&q=net&page=2").text
+        assert '<input type="hidden" name="health" value="failing">' in page
+        assert '<input type="hidden" name="q" value="net">' in page
+        assert '<input type="hidden" name="page"' not in page
+
+    def test_search_is_escaped(self, client):
+        page = client.get('/?q="><script>x</script>').text
+        assert "<script>x</script>" not in page
+        assert "&#34;&gt;&lt;script&gt;" in page
+
+    def test_definition_page_shows_the_pending_plan_and_runs(self, client):
+        page = client.get("/definitions/net").text
+        assert "Pending plan <code>P1</code>" in page
+        assert "<code>P2</code>" in page  # a preview
+        assert "Manage on Plans" in page
+        assert 'aria-label="Run ' in page
+
+    def test_fleet_pages_long_lists(self, client, monkeypatch):
+        monkeypatch.setattr(web, "FLEET_PAGE_SIZE", 2)
+        first = client.get("/").text
+        assert "Showing 1–2 of 5" in first
+        assert 'href="/?page=2"' in first
+        assert "page=0" not in first
+        assert '<span class="btn" aria-disabled="true">Previous</span>' in first
+        last = client.get("/?page=99").text
+        assert "Showing 5–5 of 5" in last and 'href="/?page=2"' in last
+        assert '<span class="btn" aria-disabled="true">Next</span>' in last
+
+    def test_deployment_cards_list_their_problems(self, client, monkeypatch):
+        page = client.get("/deployments").text
+        assert 'href="/?store=prod&amp;deployment=alpha"' in page
+        assert "more on Fleet" not in page
+        monkeypatch.setattr(web, "DEPLOYMENT_CARD_ROWS", 1)
+        assert "2 more on Fleet" in client.get("/deployments").text
+
     def test_empty_projection(self, engine):
         settings = ConsoleSettings(reconcile_interval=0)
         app = create_app(settings)
@@ -932,6 +989,12 @@ class TestUnreported:
         page = client.get("/").text
         assert "1 definition has a state file but no status from the worker" in page
         assert "<td>legacy_queue</td>" not in page
+        assert "/definitions/legacy_queue" not in page
+        assert 'href="/?unreported=true"' in page
+        assert "/definitions/legacy_queue" in client.get("/?health=unreported").text
+        listed = client.get("/?unreported=true").text
+        assert "/definitions/legacy_queue" in listed
+        assert "/definitions/legacy_queue" not in client.get("/deployments").text
         deployments = client.get("/api/v1/deployments").json()
         alpha = next(d for d in deployments if d["deployment"] == "alpha")
         assert alpha["counts"]["unreported"] == 1
@@ -956,7 +1019,7 @@ class TestUnreported:
         assert 'href="/?unreported=true">List them</a>' in client.get("/").text
         page = client.get("/?store=prod&unreported=true").text
         assert "legacy_queue" in page
-        assert '<a href="/?store=prod">Hide them</a>' in page
+        assert '<a class="btn" href="/?store=prod">Hide them</a>' in page
         # dropping the store filter keeps the listing
         assert 'href="/?unreported=true" aria-label="Remove the store filter' in page
 
@@ -990,7 +1053,7 @@ class TestFilters:
             'href="/plans?store=prod" aria-label="Remove the deployment filter alpha"'
             in page
         )
-        assert '<a href="/plans">Clear filters</a>' in page
+        assert '<a class="btn btn-scope" href="/plans">Clear filters</a>' in page
 
     def test_the_links_keep_the_screens_other_parameters(self, client):
         page = client.get("/plans?status=pending&store=prod&store=dev").text
@@ -998,7 +1061,10 @@ class TestFilters:
             'href="/plans?store=dev&amp;status=pending" '
             'aria-label="Remove the store filter prod"' in page
         )
-        assert '<a href="/plans?status=pending">Clear filters</a>' in page
+        assert (
+            '<a class="btn btn-scope" href="/plans?status=pending">Clear filters</a>'
+            in page
+        )
 
     def test_no_bar_without_filters(self, client):
         assert 'aria-label="Active filters"' not in client.get("/").text
