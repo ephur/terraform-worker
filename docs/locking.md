@@ -1,6 +1,6 @@
 # State locks
 
-With a top-level `locking` block in the config file, the worker waits for a held state lock instead of failing at once. Locking is off when the block is absent. Right before each plan, apply and destroy the worker reads the definition's lock (the `.tflock` object with `use_lockfile`, or the DynamoDB item before Terraform 1.12):
+With a `locking` block under `terraform:` in the config file (beside `worker_options` and `definitions`; see [Configuration](configuration.md)), the worker waits for a held state lock instead of failing at once. Locking is off when the block is absent. Right before each plan, apply and destroy the worker reads the definition's lock (the `.tflock` object with `use_lockfile`, or the DynamoDB item before Terraform 1.12):
 
 - No lock: terraform runs, with whatever is left of `wait` passed as `-lock-timeout`.
 - A live lock: the worker polls, backing off from `poll_interval` up to four times it, and logs the holder, operation and age on each poll until the lock is released. If it is still held when `wait` runs out, that definition fails, and the phase's failure options (such as `--apply-failures`) decide whether the run continues. `on_timeout: fail_run` stops the run instead.
@@ -23,14 +23,15 @@ If terraform itself gives up on the lock (someone took it between the check and 
 On a backend that cannot read locks, the worker logs a warning once and only passes `wait` as `-lock-timeout`.
 
 ``` yaml
-locking:
-  wait: 10m
-  poll_interval: 15s
-  stale_after: 2h
-  on_stale: fail                # fail | wait | force_unlock
-  on_timeout: fail_definition   # or fail_run
-  heartbeat: 30s                # 0 turns the lease off
-  actions: [plan, apply, destroy]
+terraform:
+  locking:
+    wait: 10m
+    poll_interval: 15s
+    stale_after: 2h
+    on_stale: fail                # fail | wait | force_unlock
+    on_timeout: fail_definition   # or fail_run
+    heartbeat: 30s                # 0 turns the lease off
+    actions: [plan, apply, destroy]
 ```
 
 All fields are optional and the values above are the defaults, so `locking: {}` turns locking on with them. Reading locks needs the S3 backend. Besides what terraform already needs, the backend credentials need:
