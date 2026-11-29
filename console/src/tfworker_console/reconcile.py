@@ -73,6 +73,14 @@ class StoreSummary:
     locks: int = 0
     errors: List[str] = field(default_factory=list)
 
+    def add(self, other: "StoreSummary") -> None:
+        self.deployments += other.deployments
+        self.fetched += other.fetched
+        self.skipped += other.skipped
+        self.removed += other.removed
+        self.locks += other.locks
+        self.errors.extend(other.errors)
+
 
 @dataclass
 class _Listing:
@@ -254,11 +262,14 @@ class Reconciler:
         )
         kept = set()
         for segment in segments:
+            counts = StoreSummary(store=store.name)
             try:
                 with session.begin_nested():
-                    if self._deployment(session, client, store, segment, summary):
+                    if self._deployment(session, client, store, segment, counts):
                         kept.add(segment)
+                summary.add(counts)
             except Exception as e:  # keep what the last reconcile projected
+                summary.errors.extend(counts.errors)
                 kept.add(segment)
                 summary.errors.append(
                     f"{store.render(segment)}: {e.__class__.__name__}"
@@ -327,13 +338,14 @@ class Reconciler:
     @staticmethod
     def _record_name(session: Session, store: str, segment: str) -> Optional[str]:
         """The name the newest run record gives, when it is not the segment."""
-        body = session.scalar(
-            select(db.Run.body)
+        record_id = session.scalar(
+            select(db.Run.record_id)
             .where(db.Run.store == store, db.Run.deployment == segment)
             .order_by(db.Run.started_at.desc(), db.Run.record_id.desc())
             .limit(1)
         )
-        name = body.get("deployment") if body else None
+        run = session.get(db.Run, (store, record_id)) if record_id is not None else None
+        name = run.body.get("deployment") if run else None
         return name if name and name != segment else None
 
     def _reports(self, session, client, store, deployment, listing, summary):

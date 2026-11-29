@@ -12,13 +12,17 @@ from tfworker.report import (
     BackendLocation,
     DefinitionResult,
     DefinitionStatus,
+    ModuleSource,
+    PhaseResult,
     PlanManifest,
     RunRecord,
+    StatusChange,
 )
 
-from tfworker_console import db
+from tfworker_console import db, queries
 from tfworker_console.cli import main
 from tfworker_console.migrate import upgrade
+from tfworker_console.queries import Scope
 from tfworker_console.reconcile import Reconciler, classify
 from tfworker_console.scheduler import ReconcileScheduler
 from tfworker_console.stores import Credentials, StoreConfig, load_stores
@@ -676,6 +680,23 @@ class TestFailures:
             assert session.get(db.Deployment, ("prod", "beta")) is not None
             assert session.get(db.Run, ("prod", "bad")) is None
 
+    def test_a_failed_deployment_counts_nothing_it_rolled_back(
+        self, two_stores, sessions, mocker
+    ):
+        real_locks = Reconciler._locks
+
+        def locks(self, session, client, store, deployment, listing, summary):
+            if deployment == "alpha":
+                _poison(session, store.name)
+            return real_locks(
+                self, session, client, store, deployment, listing, summary
+            )
+
+        mocker.patch.object(Reconciler, "_locks", locks)
+        summary = Reconciler(two_stores, sessions).reconcile("prod")
+        assert summary.errors == ["terraform/state/alpha: IntegrityError"]
+        assert (summary.deployments, summary.fetched, summary.skipped) == (1, 3, 0)
+
     def test_a_database_error_rolls_back_and_is_recorded(
         self, two_stores, sessions, mocker
     ):
@@ -922,3 +943,83 @@ class TestScheduler:
             assert ready.status_code == 200
             assert ready.json()["checks"]["schema"] == "ok"
         assert count(db.session_factory(engine), db.Run) == 2
+
+
+class TestLargeRows:
+    """
+    MySQL's filesort holds whole rows, JSON included, and fails on any row
+    larger than its sort buffer (256 KiB by default).
+    """
+
+    @staticmethod
+    def big_record(deployment, prefix):
+        run = record(
+            deployment,
+            prefix,
+            definitions=["net"] + [f"definition-{n:04d}" for n in range(400)],
+        )
+        modules = [
+            ModuleSource(
+                key=f"module.m{n}",
+                source=f"git::https://example.com/modules/{'x' * 60}-{n}.git",
+                kind="git",
+                ref="0" * 40,
+            )
+            for n in range(20)
+        ]
+        for result in run.definitions:
+            result.module_sources = modules
+            result.phases = {
+                "plan": PhaseResult(
+                    action="plan", status="succeeded", finished_at=run.started_at
+                )
+            }
+        return run
+
+    def test_records_larger_than_the_sort_buffer(self, aws, sessions):
+        s3 = bucket("large-state")
+        for n in range(30):
+            prefix = f"tf/d{n:02d}"
+            put(s3, "large-state", f"{prefix}/net/terraform.tfstate", "{}")
+            for i in range(3):
+                run = record(f"named-d{n:02d}", prefix, record_id=f"R{n}-{i}")
+                run.started_at = NOW + timedelta(minutes=i)
+                put(s3, "large-state", f"{prefix}/_tfworker/runs/R{n}-{i}.json", run)
+        prefix = "tf/d07"
+        run = self.big_record("named-big", prefix)
+        run.started_at = NOW + timedelta(hours=1)
+        assert len(run.model_dump_json()) > 2 * 256 * 1024
+        put(s3, "large-state", f"{prefix}/_tfworker/runs/R1.json", run)
+        plan = manifest("named-big", prefix)
+        plan.module_sources = run.definitions[0].module_sources * 200
+        plan.history = [StatusChange(status="pending", at=NOW)]
+        put(s3, "large-state", f"{prefix}/_tfworker/plans/net/P1.json", plan)
+        stores = [
+            StoreConfig(
+                name="large",
+                region="us-east-1",
+                bucket="large-state",
+                prefix="tf/{deployment}",
+            )
+        ]
+
+        summary = Reconciler(stores, sessions, now=lambda: NOW).reconcile("large")
+
+        assert summary.errors == []
+        assert summary.deployments == 30
+        with sessions() as session:
+            assert session.get(db.Deployment, ("large", "d07")).record_name == (
+                "named-big"
+            )
+            if session.bind.dialect.name == "mysql":  # pragma: no cover
+                session.execute(text("ANALYZE TABLE runs, run_definitions, plans"))
+            scope = Scope()
+            assert queries.runs(session, scope)[0].record_id == "R1"
+            assert queries.plan(session, scope, "large", "P1", NOW).run.record_id == (
+                "R1"
+            )
+            view = queries.definition(session, scope, "definition-0001", NOW, 600)
+            assert [r.record_id for r in view.deployments[0].recent_runs] == ["R1"]
+            timeline = queries.timeline(session, scope, "net")
+            assert {e.run_id for e in timeline if e.kind == "phase"} >= {"run-R1"}
+            assert [e for e in timeline if e.kind == "plan"]

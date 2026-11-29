@@ -18,10 +18,13 @@ from sqlalchemy import (
     String,
     create_engine,
     event,
+    inspect,
+    select,
+    tuple_,
 )
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import ArgumentError
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from .settings import ConfigError
 from .sqltypes import KeyString, Timestamp
@@ -304,6 +307,27 @@ PROJECTION = (
     "locks",
     "seen_objects",
 )
+
+
+def by_key(session: Session, model, keys) -> list:
+    """
+    The rows of `model` with these primary keys, in the order given.
+
+    Queries that sort select only keys and load rows with this: MySQL's
+    filesort holds every selected column, JSON included, and fails with "Out
+    of sort memory" on any row larger than its sort buffer.
+    """
+    keys = [tuple(key) for key in keys]
+    if not keys:
+        return []
+    mapper = inspect(model)
+    found = {
+        tuple(mapper.primary_key_from_instance(row)): row
+        for row in session.scalars(
+            select(model).where(tuple_(*mapper.primary_key).in_(keys))
+        )
+    }
+    return [found[key] for key in keys if key in found]
 
 
 def engine_for(url: str) -> Engine:
