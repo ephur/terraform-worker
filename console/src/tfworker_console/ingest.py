@@ -40,6 +40,7 @@ from tfworker.report.models import BackendLocation
 
 from . import db
 from .groups import Groups
+from .logs import describe, failure
 from .reconcile import REPORT_DIR, Reconciler
 from .stores import Credentials, StoreConfig
 
@@ -473,9 +474,9 @@ class EventConsumer:
             ],
         )
         failed = result.get("Failed", [])
-        for failure in failed:
+        for entry in failed:
             # it comes back and applies again, which changes nothing
-            log.warning(f"unable to delete an event message: {failure}")
+            log.warning(f"unable to delete an event message: {entry}")
         return len(done) - len(failed)
 
     def _later(self, message: Dict[str, Any]) -> None:
@@ -505,7 +506,12 @@ class EventConsumer:
             self._observe(kind, BUSY)
             return BUSY
         except Exception as e:  # left for redelivery
-            log.warning(f"unable to apply event message {mid}, will retry: {e}")
+            failure(
+                log,
+                f"unable to apply event message {mid}, will retry",
+                e,
+                level=logging.WARNING,
+            )
             self._observe(kind, FAILED)
             return False
         log.debug(f"{outcome} {kind} event {event.get('id')}")
@@ -517,14 +523,14 @@ class EventConsumer:
             try:
                 observer(kind, outcome)
             except Exception as e:
-                log.warning(f"an event observer failed: {e}")
+                log.warning(f"an event observer failed: {describe(e)}", exc_info=True)
 
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:
                 self.poll()
             except Exception as e:  # the consumer must keep running
-                log.exception(f"unable to read events from {self.queue_url}: {e}")
+                failure(log, f"unable to read events from {self.queue_url}", e)
                 if not self._fixed_client:
                     self._client = None  # expired credentials, for one
                 if self._stop.wait(self.WAIT_SECONDS):

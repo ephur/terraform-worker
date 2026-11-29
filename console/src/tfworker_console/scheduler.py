@@ -4,6 +4,7 @@ import logging
 import threading
 from typing import Optional
 
+from .logs import failure
 from .reconcile import Reconciler
 
 log = logging.getLogger(__name__)
@@ -36,7 +37,7 @@ class ReconcileScheduler:
                     f"{summary.removed} removed, {summary.locks} locks held"
                 )
         except Exception as e:  # the schedule must keep running
-            log.exception(f"scheduled reconcile failed: {e}")
+            failure(log, "scheduled reconcile failed", e)
 
     def _loop(self) -> None:
         while True:

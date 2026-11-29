@@ -39,6 +39,7 @@ from tfworker.util.plan_manifest import S3ManifestStore, move
 from . import db
 from .auth import Principal
 from .groups import Groups
+from .logs import describe, failure
 from .plans import project as project_plan
 from .reconcile import LEASE_SUFFIX, LOCK_SUFFIX, STATE_FILE
 from .stores import StoreConfig
@@ -281,7 +282,7 @@ class Actions:
                     project_plan(session, store, row.deployment, manifest)
                     session.commit()
         except SQLAlchemyError as e:
-            log.warning(f"unable to project plan {manifest.plan_id} now: {e}")
+            log.warning(f"unable to project plan {manifest.plan_id} now: {describe(e)}")
 
     # locks
 
@@ -419,7 +420,9 @@ class Actions:
                     session.delete(row)
                     session.commit()
         except SQLAlchemyError as e:
-            log.warning(f"unable to drop the lock on {target.definition} now: {e}")
+            log.warning(
+                f"unable to drop the lock on {target.definition} now: {describe(e)}"
+            )
 
     # shared
 
@@ -452,7 +455,7 @@ class Actions:
             self._audit_end(entry, "failed", message)
             raise Failed(message) from e
         except Exception as e:
-            log.exception(f"{action} on {target.target} failed: {e}")
+            failure(log, f"{action} on {target.target} failed", e)
             message = f"the action failed: {e.__class__.__name__}"
             self._audit_end(entry, "failed", message)
             raise Failed(message) from e
