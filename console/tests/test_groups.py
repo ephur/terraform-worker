@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -185,6 +187,24 @@ class TestViews:
         ]
         assert locked == [("Production", "alpha"), ("Sandbox", "sandbox")]
 
+    def test_fleet_lists_deployments_by_group(self, client):
+        page = client.get("/").text
+        assert page.count('<details class="group"') == 2
+        assert page.index("<strong>Production</strong>") < page.index(
+            "<strong>Sandbox</strong>"
+        )
+        opened = dict(
+            (name, bool(state))
+            for state, name in re.findall(
+                r'<details class="group"( open)?>\s*<summary>\s*<span><strong>([^<]+)',
+                page,
+            )
+        )
+        # both hold a definition that needs attention
+        assert opened == {"Production": True, "Sandbox": True}
+        # a filter that leaves one group drops its header
+        assert "<details" not in client.get("/?health=failing").text
+
     def test_scope_by_group(self, client):
         body = client.get("/api/v1/fleet?group=Sandbox").json()
         assert {e["deployment"] for e in body["exceptions"]} == {"sandbox"}
@@ -312,12 +332,13 @@ class TestViews:
         assert [(g["name"], g["deployments"]) for g in rows] == [
             ("Sandbox", ["dev/sandbox"])
         ]
-        page = client.get("/groups?store=prod").text
-        assert 'href="/?group=Production&amp;store=prod"' in page
 
     def test_screens(self, client):
-        page = client.get("/groups").text
-        assert "1h00m" in page and "prod/beta-us" in page
+        assert client.get("/groups").status_code == 404
+        page = client.get("/").text
+        assert 'href="/groups' not in page
+        assert "plan TTL 1h00m · force-unlock: admins" in page
+        assert "plan TTL none · force-unlock: operators" in page
         fleet = client.get("/?group=Sandbox").text
         assert "<option selected>Sandbox</option>" in fleet
         assert "over TTL" in client.get("/plans").text

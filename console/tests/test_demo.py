@@ -15,12 +15,9 @@ from tfworker_console.settings import ConsoleSettings
 
 SCREENS = [
     "/",
-    "/deployments",
     "/plans",
     "/locks",
     "/runs",
-    "/groups",
-    "/tracking/local-modules",
     "/definitions/network",
     "/definitions/database",
 ]
@@ -71,8 +68,6 @@ class TestDemo:
             p["plan_id"] for p in client.get("/api/v1/plans").json() if p["over_ttl"]
         ]
         assert over == ["edge-cdn-10"]
-        weeks = client.get("/api/v1/tracking/local-modules").json()
-        assert any(week["local"] for week in weeks)
 
     def test_it_uses_the_demo_groups_without_a_groups_file(self, client):
         groups = [group["name"] for group in client.get("/api/v1/groups").json()]

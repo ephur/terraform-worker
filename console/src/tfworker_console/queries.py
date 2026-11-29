@@ -7,7 +7,7 @@ models, which the JSON API serves as they are and the screens render.
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Dict, Iterable, List, Literal, Optional, Set, Tuple
 
 from pydantic import BaseModel
@@ -308,13 +308,6 @@ class TimelineEntry(BaseModel):
     action: str
     status: str
     detail: Optional[str] = None
-
-
-class WeekShare(BaseModel):
-    week: str
-    applies: int
-    local: int
-    share: float
 
 
 def _event(data: Optional[dict]) -> Optional[Event]:
@@ -1315,45 +1308,6 @@ def timeline(
             )
     entries.sort(key=lambda e: e.at, reverse=True)
     return entries[:limit]
-
-
-def _week(at: datetime) -> str:
-    year, week, _ = at.astimezone(timezone.utc).isocalendar()
-    return f"{year}-W{week:02d}"
-
-
-def local_module_applies(
-    session: Session, scope: Scope, now: datetime, weeks: int = 12
-) -> List[WeekShare]:
-    """Per ISO week, how many definition applies used a module from a local path."""
-    since = now - timedelta(weeks=weeks)
-    totals: Dict[str, List[int]] = {}
-    cursor = since
-    while cursor <= now:
-        totals.setdefault(_week(cursor), [0, 0])
-        cursor += timedelta(days=1)
-    query = select(
-        db.RunDefinition.started_at,
-        db.RunDefinition.phases,
-        db.RunDefinition.local_modules,
-    ).where(db.RunDefinition.started_at >= since, *scope.where(db.RunDefinition))
-    for started_at, phases, local in session.execute(query):
-        phase = phases.get("apply")
-        if not phase or phase.get("status") == "skipped":
-            continue
-        week = totals.setdefault(_week(started_at), [0, 0])
-        week[0] += 1
-        if local:
-            week[1] += 1
-    return [
-        WeekShare(
-            week=week,
-            applies=applies,
-            local=local,
-            share=round(local / applies, 4) if applies else 0.0,
-        )
-        for week, (applies, local) in sorted(totals.items())
-    ]
 
 
 class AuditView(BaseModel):

@@ -1,5 +1,19 @@
 {% extends "base.html" %}{% from "_event.html" import event %}
 {% block title %}Fleet · tfworker console{% endblock %}
+{% macro health_bar(counts) %}<span class="bar" role="img" aria-label="{% for name, n in counts.items() if n %}{{ n }} {{ name }}{{ ', ' if not loop.last }}{% else %}no definitions{% endfor %}">{% for name, n in counts.items() if n %}<span class="h-{{ name }}" style="flex: {{ n }} 1 0"></span>{% endfor %}</span>{% endmacro %}
+{% macro deploy_rows(deployments) %}
+    <ul class="deploys">
+      {% for d in deployments %}
+      <li>
+        <span class="deploy-name"><a href="/?store={{ d.store | urlencode }}&amp;deployment={{ d.deployment | urlencode }}"{% if d.deployment in scope.deployments and (not scope.stores or d.store in scope.stores) %} aria-current="true"{% endif %}>{{ d.deployment }}</a>{% if d.record_name %} <span class="muted">({{ d.record_name }})</span>{% endif %}</span>
+        <span class="tags"><span class="tag">store {{ d.store }}</span><span class="tag mono prefix" title="State prefix {{ d.prefix }}">{{ d.prefix }}</span></span>
+        <span class="muted deploy-n">{{ d.definitions }} def{{ '' if d.definitions == 1 else 's' }}</span>
+        {{ health_bar(d.counts) }}
+        <span class="counts">{% for name, n in d.counts.items() if n and name != 'ok' %}<span class="hc h-{{ name }}">{{ n }} {{ name }}</span>{% else %}{% if d.definitions %}<span class="hc h-ok">all ok</span>{% else %}<span class="muted">no definitions</span>{% endif %}{% endfor %}</span>
+      </li>
+      {% endfor %}
+    </ul>
+{% endmacro %}
 {% block content %}
 <div class="page-head">
   <div>
@@ -73,5 +87,31 @@
   <span><strong>{{ counts.ok }} ok definition{{ '' if counts.ok == 1 else 's' }}</strong> <span class="muted">{{ 'is' if counts.ok == 1 else 'are' }} counted above and not listed</span></span>
   <a class="btn" href="{{ link('/', health='ok', q=q) }}">Show ok definitions</a>
 </div>
+{% endif %}
+
+{% if deployment_total %}
+<section id="deployments" aria-labelledby="deployments-title" style="display: flex; flex-direction: column; gap: 14px">
+  <div class="section-head">
+    <h2 id="deployments-title">Deployments</h2>
+    {% set shown = deployment_groups | sum(attribute='deployments', start=[]) | length %}
+    <span class="muted">{{ shown }} deployment{{ '' if shown == 1 else 's' }}{% if health %} with {{ health }} definitions{% endif %}{% if q %} matching “{{ q }}”{% endif %}{% if deployment_groups | length > 1 %}, by group{% endif %} · select one to scope Fleet to it</span>
+  </div>
+  {% if not deployment_groups %}<p class="empty">No deployments match this filter.</p>
+  {% elif deployment_groups | length == 1 %}
+  <div class="group">{{ deploy_rows(deployment_groups[0].deployments) }}</div>
+  {% else %}
+  {% for section in deployment_groups %}
+  {% set troubled = section.definitions - section.counts.get('ok', 0) - section.counts.get('unreported', 0) %}
+  <details class="group"{% if troubled or health or q %} open{% endif %}>
+    <summary>
+      <span><strong>{{ section.group }}</strong><br><span class="muted" style="font-size: 12px">{{ section.deployments | length }} deployment{{ '' if section.deployments | length == 1 else 's' }} · {{ section.definitions }} definition{{ '' if section.definitions == 1 else 's' }} · plan TTL {{ format_duration(section.policy.plan_ttl) if section.policy.plan_ttl is not none else 'none' }} · force-unlock: {{ section.policy.force_unlock }}</span></span>
+      {{ health_bar(section.counts) }}
+      <span class="counts">{% for name, n in section.counts.items() if n and name != 'ok' %}<span class="hc h-{{ name }}">{{ n }} {{ name }}</span>{% else %}<span class="hc h-ok">all ok</span>{% endfor %}</span>
+    </summary>
+    {{ deploy_rows(section.deployments) }}
+  </details>
+  {% endfor %}
+  {% endif %}
+</section>
 {% endif %}
 {% endblock %}

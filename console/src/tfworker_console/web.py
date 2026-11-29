@@ -24,8 +24,6 @@ templates.env.globals["format_duration"] = format_duration
 router = APIRouter(include_in_schema=False)
 
 FLEET_PAGE_SIZE = 48
-# definitions a deployment card lists before linking to the rest on Fleet
-DEPLOYMENT_CARD_ROWS = 6
 PLANS_PAGE_SIZE = 50
 # resources a plan page lists per action before offering the rest
 PLAN_GROUP_ROWS = 200
@@ -153,10 +151,9 @@ def fleet_page(
 ):
     if health not in queries.HEALTH_ORDER:
         health = None
-    everything = queries.definition_healths(session, scope, now)
+    scoped = queries.definition_healths(session, scope, now)
     needle = q.strip().lower()
-    if needle:
-        everything = [h for h in everything if _matches(h, needle)]
+    everything = [h for h in scoped if _matches(h, needle)] if needle else scoped
     if health:
         items = [h for h in everything if h.health == health]
     else:
@@ -180,67 +177,60 @@ def fleet_page(
         page=page,
         pages=pages,
         unreported=unreported,
+        **_deployment_section(session, scope, now, scoped, everything, health, needle),
     )
 
 
-@router.get("/groups", response_class=HTMLResponse)
-def groups_page(
-    request: Request,
-    session: Session = Depends(get_session),
-    scope: Scope = Depends(get_scope),
-    now: datetime = Depends(get_now),
-):
-    return _render(
-        request,
-        "groups.html",
-        session,
-        scope,
-        group_views=queries.groups(session, scope, now),
-    )
-
-
-@router.get("/deployments", response_class=HTMLResponse)
-def deployments_page(
-    request: Request,
-    session: Session = Depends(get_session),
-    scope: Scope = Depends(get_scope),
-    now: datetime = Depends(get_now),
-):
-    healths = queries.definition_healths(session, scope, now)
-    problems: dict = {}
-    for item in healths:
-        if item.health not in queries.QUIET:
-            problems.setdefault((item.store, item.deployment), []).append(item)
-    sections: dict = {}
-    for summary in queries.deployments(session, scope, now, healths):
-        sections.setdefault(summary.group, []).append(
-            {
-                "summary": summary,
-                "problems": problems.get((summary.store, summary.deployment), []),
-            }
+def _deployment_section(session, scope, now, scoped, matched, health, needle) -> dict:
+    """
+    Deployments by group, narrowed by the screen's health filter and search.
+    A deployment scope still lists its siblings, so another can be picked.
+    """
+    if scope.deployments:
+        siblings = Scope(
+            scope.stores,
+            groups=scope.groups,
+            resolver=scope.resolver,
+            allowed=scope.allowed,
         )
-    summaries = [card for cards in sections.values() for card in cards]
-    return _render(
-        request,
-        "deployments.html",
-        session,
-        scope,
-        deployment_total=len(summaries),
-        definition_total=sum(card["summary"].definitions for card in summaries),
-        sections=[
-            {
-                "group": name,
-                "cards": cards,
-                "counts": {
-                    health: sum(c["summary"].counts.get(health, 0) for c in cards)
-                    for health in queries.HEALTH_ORDER
-                },
-                "definitions": sum(c["summary"].definitions for c in cards),
-            }
-            for name, cards in sections.items()
-        ],
-        card_rows=DEPLOYMENT_CARD_ROWS,
-    )
+        summaries = queries.deployments(session, siblings, now)
+    else:
+        summaries = queries.deployments(session, scope, now, scoped)
+    owners = {(h.store, h.deployment) for h in matched}
+    sections: dict = {}
+    for d in summaries:
+        if health and not d.counts.get(health):
+            continue
+        if (
+            needle
+            and (d.store, d.deployment) not in owners
+            and not any(
+                needle in (value or "").lower()
+                for value in (d.deployment, d.record_name, d.group, d.store)
+            )
+        ):
+            continue
+        sections.setdefault(d.group, []).append(d)
+    return {
+        "deployment_total": len(summaries),
+        "deployment_groups": _sections(sections, scope),
+    }
+
+
+def _sections(sections: dict, scope: Scope) -> list:
+    return [
+        {
+            "group": name,
+            "policy": scope.resolver.group(name),
+            "deployments": members,
+            "definitions": sum(d.definitions for d in members),
+            "counts": {
+                h: sum(d.counts.get(h, 0) for d in members)
+                for h in queries.HEALTH_ORDER
+            },
+        }
+        for name, members in sections.items()
+    ]
 
 
 @router.get("/definitions/{name:path}", response_class=HTMLResponse)
@@ -494,21 +484,4 @@ def runs_page(
         scope,
         status=status,
         runs=queries.runs(session, scope, status or None),
-    )
-
-
-@router.get("/tracking/local-modules", response_class=HTMLResponse)
-def tracking_page(
-    request: Request,
-    weeks: int = Query(12, ge=1, le=104),
-    session: Session = Depends(get_session),
-    scope: Scope = Depends(get_scope),
-    now: datetime = Depends(get_now),
-):
-    return _render(
-        request,
-        "tracking.html",
-        session,
-        scope,
-        weeks=queries.local_module_applies(session, scope, now, weeks),
     )

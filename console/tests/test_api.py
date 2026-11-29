@@ -562,17 +562,6 @@ class TestLists:
         assert body["schema"] == "tfworker.run/v1"
         assert client.get("/api/v1/runs/prod/nope").status_code == 404
 
-    def test_local_module_share(self, client):
-        weeks = client.get("/api/v1/tracking/local-modules?weeks=2").json()
-        assert [w["week"] for w in weeks] == ["2026-W46", "2026-W47", "2026-W48"]
-        assert weeks[-1] == {
-            "week": "2026-W48",
-            "applies": 4,
-            "local": 1,
-            "share": 0.25,
-        }
-        assert weeks[0]["share"] == 0.0
-
 
 def test_times_are_stored_and_returned_in_utc(sessions):
     pacific = timezone(timedelta(hours=-8))
@@ -698,14 +687,13 @@ class TestScreens:
         "path, expected",
         [
             ("/", "failing"),
-            ("/deployments", "(beta)"),
+            ("/", "(beta)"),
             ("/definitions/net", "skewed"),
             ("/plans", "P1"),
             ("/plans?status=pending", "P2"),
             ("/locks", "person@laptop"),
             ("/locks?state=", "runner@pod-2"),
             ("/runs", "run-R1"),
-            ("/tracking/local-modules", "2026-W48"),
         ],
     )
     def test_every_page_renders(self, client, path, expected):
@@ -798,6 +786,9 @@ class TestScreens:
         assert 'href="/plans/prod/P1"' in page
         assert "<code>P2</code>" in page  # a preview
         assert 'aria-label="Run ' in page
+        # same-named deployments in different stores stay apart
+        assert '<span class="muted">· prod/alpha</span>' in page
+        assert '<span class="muted">· dev/sandbox</span>' in page
 
     def test_fleet_pages_long_lists(self, client, monkeypatch):
         monkeypatch.setattr(web, "FLEET_PAGE_SIZE", 2)
@@ -810,12 +801,34 @@ class TestScreens:
         assert "Showing 5–5 of 5" in last and 'href="/?page=2"' in last
         assert '<span class="btn" aria-disabled="true">Next</span>' in last
 
-    def test_deployment_cards_list_their_problems(self, client, monkeypatch):
-        page = client.get("/deployments").text
+    def test_fleet_lists_deployments_that_scope_it(self, client):
+        page = client.get("/").text
+        assert 'id="deployments"' in page
         assert 'href="/?store=prod&amp;deployment=alpha"' in page
-        assert "more on Fleet" not in page
-        monkeypatch.setattr(web, "DEPLOYMENT_CARD_ROWS", 1)
-        assert "2 more on Fleet" in client.get("/deployments").text
+        # one group, so no group header
+        assert '<details class="group"' not in page
+        assert 'deployment=beta-us"' in page
+        failing = client.get("/?health=failing").text
+        assert 'deployment=alpha"' in failing and 'deployment=beta-us"' not in failing
+        assert 'deployment=alpha"' not in client.get("/?q=beta").text
+        # a definition name finds the deployment that holds it
+        by_definition = client.get("/?q=vpc").text
+        assert 'deployment=alpha"' in by_definition
+        assert 'deployment=beta-us"' not in by_definition
+        assert 'aria-label=""' not in page
+        nothing = client.get("/?q=zzz").text
+        assert "No deployments match this filter." in nothing
+        # a selected deployment keeps its siblings listed
+        scoped = client.get("/?store=prod&deployment=alpha").text
+        assert 'deployment=alpha" aria-current="true"' in scoped
+        assert 'deployment=beta-us"' in scoped
+
+    def test_retired_screens_are_gone(self, client):
+        for path in ("/deployments", "/tracking/local-modules"):
+            assert client.get(path).status_code == 404, path
+        assert client.get("/api/v1/tracking/local-modules").status_code == 404
+        nav = client.get("/").text
+        assert 'href="/deployments' not in nav and "Local modules" not in nav
 
     def test_empty_projection(self, engine):
         settings = ConsoleSettings(reconcile_interval=0)
@@ -833,9 +846,9 @@ class TestScreens:
         # reconcile that has no stores to read
         assert "No stores are configured" in page
         assert "tfworker-console reconcile" not in page
-        for path in ("/deployments", "/plans", "/locks", "/runs"):
+        for path in ("/plans", "/locks", "/runs"):
             assert "No stores are configured" in client.get(path).text, path
-        assert "No deployments yet" in client.get("/deployments").text
+        assert 'id="deployments"' not in page
         assert "No definitions match this filter." in client.get("/?store=nope").text
         # an htmx swap replaces the page, banner included
         partial = client.get("/", headers={"HX-Request": "true"}).text
@@ -986,7 +999,6 @@ class TestUnreported:
         assert "/definitions/legacy_queue" in client.get("/?health=unreported").text
         listed = client.get("/?unreported=true").text
         assert "/definitions/legacy_queue" in listed
-        assert "/definitions/legacy_queue" not in client.get("/deployments").text
         deployments = client.get("/api/v1/deployments").json()
         alpha = next(d for d in deployments if d["deployment"] == "alpha")
         assert alpha["counts"]["unreported"] == 1

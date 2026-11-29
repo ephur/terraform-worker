@@ -247,17 +247,6 @@ def run(
     return row.body
 
 
-@router.get("/tracking/local-modules", response_model=List[queries.WeekShare])
-def local_modules(
-    weeks: int = Query(12, ge=1, le=104),
-    session: Session = Depends(get_session),
-    scope: Scope = Depends(get_scope),
-    now: datetime = Depends(get_now),
-):
-    """The weekly share of definition applies that used a module from a local path."""
-    return queries.local_module_applies(session, scope, now, weeks)
-
-
 def get_actions(request: Request) -> Actions:
     actions = request.app.state.actions
     if actions is None:
