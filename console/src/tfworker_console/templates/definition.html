@@ -38,7 +38,7 @@
     {% for m in view.modules %}
     <div style="margin-top: 12px; padding: 12px; border-radius: 10px; background: var(--bg-deep)">
       <div class="card-head"><span class="mono">{{ m.key }}</span>{% if m.skewed %}<span class="pill h-drifted">skewed</span>{% endif %}</div>
-      {% for v in m.versions %}<div style="display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 12px"><span class="muted" style="min-width: 110px">{{ v.deployment }}</span><code>{{ v.source }}{% if v.ref %}@{{ v.ref }}{% endif %}</code><span class="muted mono">{{ (v.sha or '')[:10] }}</span></div>{% endfor %}
+      {% for v in m.versions %}<div style="display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 12px"><span class="muted" style="min-width: 110px">{{ v.store }}/{{ v.deployment }}</span><code>{{ v.source }}{% if v.ref %}@{{ v.ref }}{% endif %}</code><span class="muted mono">{{ (v.sha or '')[:10] }}</span></div>{% endfor %}
     </div>
     {% else %}<p class="muted">No module sources recorded.</p>{% endfor %}
   </section>
@@ -49,7 +49,7 @@
       {% for e in timeline %}
       <li><span class="dot s-{{ e.status }}"></span>
           <span class="muted mono">{{ e.at.strftime('%Y-%m-%d %H:%M') }}</span>
-          <span><strong>{{ e.action }}</strong> <span class="hc s-{{ e.status }}">{{ e.status }}</span> <span class="muted">· {{ e.deployment }}</span>{% if e.detail or e.run_id %}<br><span class="muted" style="font-size: 12px">{{ e.detail or '' }}{% if e.run_id %} <span class="mono">{{ e.run_id }}</span>{% endif %}</span>{% endif %}</span></li>
+          <span><strong>{{ e.action }}</strong> <span class="hc s-{{ e.status }}">{{ e.status }}</span> <span class="muted">· {{ e.store }}/{{ e.deployment }}</span>{% if e.detail or e.run_id %}<br><span class="muted" style="font-size: 12px">{{ e.detail or '' }}{% if e.run_id %} <span class="mono">{{ e.run_id }}</span>{% endif %}</span>{% endif %}</span></li>
       {% else %}<li style="display: block" class="muted">Nothing recorded yet.</li>{% endfor %}
     </ol>
   </section>

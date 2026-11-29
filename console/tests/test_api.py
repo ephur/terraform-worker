@@ -794,6 +794,9 @@ class TestScreens:
         assert "<code>P2</code>" in page  # a preview
         assert "Manage on Plans" in page
         assert 'aria-label="Run ' in page
+        # same-named deployments in different stores stay apart
+        assert '<span class="muted">· prod/alpha</span>' in page
+        assert '<span class="muted">· dev/sandbox</span>' in page
 
     def test_fleet_pages_long_lists(self, client, monkeypatch):
         monkeypatch.setattr(web, "FLEET_PAGE_SIZE", 2)
