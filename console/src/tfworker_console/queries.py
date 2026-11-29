@@ -657,8 +657,11 @@ def locks(
     stale_after: float,
     state: Optional[str] = None,
 ) -> List[LockView]:
-    query = select(db.Lock).where(*scope.where(db.Lock)).order_by(db.Lock.created)
-    views = [_lock_view(row, now, stale_after, scope) for row in session.scalars(query)]
+    rows = session.scalars(select(db.Lock).where(*scope.where(db.Lock)))
+    views = [
+        _lock_view(row, now, stale_after, scope)
+        for row in sorted(rows, key=lambda row: row.created)
+    ]
     return [view for view in views if not state or view.state == state]
 
 
@@ -1128,7 +1131,7 @@ def _plan_run(session: Session, scope: Scope, row: db.Plan, run_id: Optional[str
     if not run_id:
         return None, None
     found = session.execute(
-        select(db.Run, db.RunDefinition)
+        select(db.Run.store, db.Run.record_id, db.RunDefinition.definition)
         .outerjoin(
             db.RunDefinition,
             and_(
@@ -1148,8 +1151,18 @@ def _plan_run(session: Session, scope: Scope, row: db.Plan, run_id: Optional[str
             db.Run.started_at.desc(),
             db.Run.record_id,
         )
+        .limit(1)
     ).first()
-    return (found[0], found[1]) if found else (None, None)
+    if not found:
+        return None, None
+    store, record_id, definition = found
+    run = session.get(db.Run, (store, record_id))
+    part = (
+        session.get(db.RunDefinition, (store, record_id, definition))
+        if definition is not None
+        else None
+    )
+    return run, part
 
 
 def _apply_outcome(
@@ -1201,7 +1214,7 @@ def runs(
     definition: Optional[str] = None,
     limit: int = 100,
 ) -> List[RunView]:
-    query = select(db.Run).where(*scope.where(db.Run))
+    query = select(db.Run.store, db.Run.record_id).where(*scope.where(db.Run))
     if status:
         query = query.where(db.Run.status == status)
     if definition:
@@ -1213,7 +1226,8 @@ def runs(
             ),
         ).where(db.RunDefinition.definition == definition)
     query = query.order_by(db.Run.started_at.desc(), db.Run.record_id.desc())
-    return [_run_view(row, scope) for row in session.scalars(query.limit(limit))]
+    rows = db.by_key(session, db.Run, session.execute(query.limit(limit)))
+    return [_run_view(row, scope) for row in rows]
 
 
 def definition(
@@ -1258,29 +1272,29 @@ def definition(
         if pending:
             newest = session.get(db.Plan, (pending[0].store, pending[0].plan_id))
             preview = _riskiest(newest.body, 3)
-        runs = [
-            _run_view(row, scope)
-            for row in session.scalars(
-                select(db.Run)
-                .join(
-                    db.RunDefinition,
-                    and_(
-                        db.Run.store == db.RunDefinition.store,
-                        db.Run.record_id == db.RunDefinition.record_id,
-                    ),
-                )
-                .where(
-                    db.RunDefinition.store == health.store,
-                    db.RunDefinition.definition == name,
-                    db.RunDefinition.deployment == health.deployment,
-                    *scope.where(db.RunDefinition),
-                )
-                .order_by(
-                    db.RunDefinition.started_at.desc(),
-                    db.RunDefinition.record_id.desc(),
-                )
-                .limit(recent)
+        recent_keys = session.execute(
+            select(db.Run.store, db.Run.record_id)
+            .join(
+                db.RunDefinition,
+                and_(
+                    db.Run.store == db.RunDefinition.store,
+                    db.Run.record_id == db.RunDefinition.record_id,
+                ),
             )
+            .where(
+                db.RunDefinition.store == health.store,
+                db.RunDefinition.definition == name,
+                db.RunDefinition.deployment == health.deployment,
+                *scope.where(db.RunDefinition),
+            )
+            .order_by(
+                db.RunDefinition.started_at.desc(),
+                db.RunDefinition.record_id.desc(),
+            )
+            .limit(recent)
+        )
+        runs = [
+            _run_view(row, scope) for row in db.by_key(session, db.Run, recent_keys)
         ]
         deployments_.append(
             DefinitionDeployment(
@@ -1300,8 +1314,13 @@ def timeline(
 ) -> List[TimelineEntry]:
     """The newest phases and plan status changes; each source is read up to `limit`."""
     entries: List[TimelineEntry] = []
-    for part, run_id in session.execute(
-        select(db.RunDefinition, db.Run.run_id)
+    found = session.execute(
+        select(
+            db.RunDefinition.store,
+            db.RunDefinition.record_id,
+            db.RunDefinition.definition,
+            db.Run.run_id,
+        )
         .join(
             db.Run,
             and_(
@@ -1312,7 +1331,11 @@ def timeline(
         .where(db.RunDefinition.definition == name, *scope.where(db.RunDefinition))
         .order_by(db.RunDefinition.started_at.desc())
         .limit(limit)
-    ):
+    ).all()
+    parts = db.by_key(session, db.RunDefinition, [row[:3] for row in found])
+    run_ids = {row[:2]: row[3] for row in found}
+    for part in parts:
+        run_id = run_ids[(part.store, part.record_id)]
         for action, phase in part.phases.items():
             at = phase.get("finished_at") or phase.get("started_at")
             if not at:
@@ -1329,12 +1352,13 @@ def timeline(
                     detail=phase.get("reason"),
                 )
             )
-    for row in session.scalars(
-        select(db.Plan)
+    plan_keys = session.execute(
+        select(db.Plan.store, db.Plan.plan_id)
         .where(db.Plan.definition == name, *scope.where(db.Plan))
         .order_by(db.Plan.created_at.desc())
         .limit(limit)
-    ):
+    )
+    for row in db.by_key(session, db.Plan, plan_keys):
         for change in row.body.get("history", []):
             entries.append(
                 TimelineEntry(

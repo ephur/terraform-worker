@@ -59,6 +59,8 @@ PREFIX = "tfworker_console"
 CACHE_SECONDS = 30.0
 # the window the local-module apply counts cover
 APPLY_WINDOW = timedelta(days=7)
+# run records read at a time while searching back for the last successful apply
+SEARCH_BATCH = 20
 METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 HEALTHS = list(queries.HEALTH_ORDER)
 LOCK_STATES = ["live", "stale"]
@@ -140,7 +142,9 @@ class Metrics:
 
     def observe_reconcile(self, summary: StoreSummary, seconds: float) -> None:
         self.reconcile_duration.labels(summary.store).set(seconds)
-        self.reconcile_objects.labels(summary.store).inc(summary.fetched)
+        self.reconcile_objects.labels(summary.store).inc(
+            summary.fetched + summary.discarded
+        )
         self.reconcile_errors.labels(summary.store).inc(len(summary.errors))
 
     def observe_event(self, kind: str, outcome: str) -> None:
@@ -351,7 +355,11 @@ class FleetCollector:
             if apply is None:
                 continue
             query = (
-                select(db.RunDefinition.started_at, db.RunDefinition.phases)
+                select(
+                    db.RunDefinition.store,
+                    db.RunDefinition.record_id,
+                    db.RunDefinition.definition,
+                )
                 .where(
                     db.RunDefinition.store == health.store,
                     db.RunDefinition.deployment == health.deployment,
@@ -359,9 +367,18 @@ class FleetCollector:
                 )
                 .order_by(db.RunDefinition.started_at.desc())
             )
-            for started_at, phases in session.execute(query):
-                if (phases.get("apply") or {}).get("status") == "succeeded":
-                    found[key] = started_at
+            for keys in session.execute(query).partitions(SEARCH_BATCH):
+                batch = db.by_key(session, db.RunDefinition, keys)
+                succeeded = next(
+                    (
+                        part
+                        for part in batch
+                        if (part.phases.get("apply") or {}).get("status") == "succeeded"
+                    ),
+                    None,
+                )
+                if succeeded is not None:
+                    found[key] = succeeded.started_at
                     break
         return found
 
