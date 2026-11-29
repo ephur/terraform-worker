@@ -19,7 +19,7 @@ The reconciler stays the source of truth, and events only ever get ahead of it:
 - An event is placed in a store by its state's bucket and key or, without them, by the deployment's name when exactly one projected deployment has it. An event no configured store holds is dropped.
 - Applying an event is idempotent. A duplicate changes nothing, and neither does an event older than what is projected: an older status snapshot, a plan manifest with no more history than the current one, or a wait on a lock already shown. Run records never change once written.
 - An event written before the store's last reconcile began is skipped, since that reconcile already read the object or found it gone. A late or redelivered event never brings back a released lock or a deleted plan.
-- Every object an event writes is marked unread, so the next reconcile reads it from the bucket and removes the row if the object is gone. A lock from a lock wait leaves on the next reconcile if it is no longer held. Plans kept only on a worker's disk (`--plan-file-path`) are ignored, since the console can't read them.
+- Every object an event writes is marked unread, so the next reconcile reads it from the bucket and removes the row if the object is gone. A lock from a lock wait leaves on the next reconcile if it is no longer held, and until then its holder's lease hasn't been read. Plans kept only on a worker's disk (`--plan-file-path`) are ignored, since the console can't read them.
 - The comparisons use the worker's clock for what it wrote and the console's for when a reconcile began, so keep both on NTP. Skew only delays a change until the next reconcile.
 
 ## Delivery

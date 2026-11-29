@@ -1,6 +1,6 @@
 # Installing the console
 
-The console needs a database (Postgres for anything shared, SQLite for trying it out), a [stores file](stores.md) naming the state buckets to read, and read access to those buckets. Settings come from `TFWORKER_CONSOLE_*` environment variables; see the [reference](../reference/console.md#settings).
+In production the console needs a database (Postgres for anything shared), a [stores file](stores.md) naming the state buckets to read, and read access to those buckets. The demo below needs none of them. Settings come from `TFWORKER_CONSOLE_*` environment variables; see the [reference](../reference/console.md#settings).
 
 ## Local development
 
@@ -25,7 +25,7 @@ With sample data, no AWS needed. The demo seeds two stores, a week of runs, save
       -e TFWORKER_CONSOLE_DEMO=true \
       tfworker-console
 
-Then open http://127.0.0.1:8000. Inside a container the console listens on `0.0.0.0`, which development mode refuses unless `TFWORKER_CONSOLE_AUTH_ALLOW_REMOTE_NONE=true`; publishing the port on `127.0.0.1` keeps it to your machine. The demo only seeds an empty database, has no stores to reconcile and can't be combined with a stores file. Starting without the demo flag removes a demo left in the database, so sample data never passes for real data. Outside Docker, `tfworker-console serve --demo` does the same with any database URL.
+Then open http://127.0.0.1:8000. Inside a container the console listens on `0.0.0.0`, which development mode refuses unless `TFWORKER_CONSOLE_AUTH_ALLOW_REMOTE_NONE=true`; publishing the port on `127.0.0.1` keeps it to your machine. The demo refuses a database that already holds other data. It has no stores to reconcile and can't be combined with a stores file. Starting without the demo flag removes a demo left in the database, so sample data never passes for real data. Outside Docker, `tfworker-console serve --demo` does the same with any database URL; the demo creates the schema itself.
 
 With your own stores, mount a stores file (and optionally a groups file) and pass AWS credentials through the environment. The console runs as its own user, which can't read a mounted `~/.aws` on Linux:
 
@@ -45,16 +45,14 @@ Stores with a `role_arn` assume it from those credentials. Temporary credentials
 
 For anything shared, turn sign-in on and point `TFWORKER_CONSOLE_DATABASE_URL` at Postgres, for example `postgresql+psycopg://console@db/console`. With `TFWORKER_CONSOLE_AUTO_MIGRATE=true` (the image's default) each replica migrates at startup, taking turns on a Postgres advisory lock. To migrate as a separate rollout step, set it to `false` and run `tfworker-console db upgrade` first.
 
-There are no down-migrations. Once an upgrade has migrated, the previous release's pods can't turn ready again (see [Probes](#probes)), so a rollback across a migration leaves the console unready. Back up the database before an upgrade that migrates, and recover by rolling forward or restoring the backup.
+There are no down-migrations. Once an upgrade has migrated, the previous release's pods can't turn ready again (see [Probes](#probes)), so `helm rollback`, or a failed `helm upgrade --atomic` rolling itself back, leaves the console unready across a migration. Back up the database before an upgrade that migrates, and recover by rolling forward or restoring the backup.
 
 ## Helm chart
 
-`console/chart` deploys the console to Kubernetes. Released charts are published with their image (see [Releasing](releasing.md)):
+`console/chart` deploys the console to Kubernetes. Until there is a console release, or to run your own build, install it from the repository: build and push `console/Dockerfile` to your registry and set `image.repository` and `image.tag` (an unreleased chart's version, and its default image tag, is `0.0.0-dev`). Once released, charts are published with their image (see [Releasing](releasing.md)):
 
     helm install console oci://ghcr.io/<owner>/charts/tfworker-console \
       --version 0.3.0 -f values.yaml
-
-To install from the repository instead, build and push `console/Dockerfile` and set `image.repository` and `image.tag`; an unreleased chart's version, and its default image tag, is `0.0.0-dev`.
 
 The chart bundles no database. Give it Postgres through a Secret holding the SQLAlchemy URL, and a Secret for the session key:
 
@@ -111,11 +109,11 @@ Then create the first admin from a pod, as the install notes show:
 
 - **Config files.** `stores`, `groups` and `auth.roles` take the file's YAML inline, rendered into a ConfigMap; changing one rolls the pods. Or name your own ConfigMap with `storesConfigMap`, `groupsConfigMap` or `auth.rolesConfigMap`, holding `stores.yaml`, `groups.yaml` or `roles.yaml`. The chart can't see changes to your own ConfigMap: the next reconcile CronJob picks them up, but restart the web pods (`kubectl rollout restart`).
 - **AWS credentials.** Use IRSA (annotate the service account), or put an AWS `config` and `credentials` file in a Secret named by `awsProfiles.existingSecret`, mounted read-only, and name the profile in the stores file.
-- **Migrations.** A `pre-install,pre-upgrade` hook Job runs `tfworker-console db upgrade` before the new pods start, and the pods never migrate themselves. With `migrations.enabled=false`, migrate another way; the pods stay unready until you do.
+- **Migrations.** A `pre-install,pre-upgrade` hook Job runs `tfworker-console db upgrade` before the new pods start, and the pods never migrate themselves. With `migrations.enabled=false`, migrate another way; the pods stay unready until you do. See [The database](#the-database) before rolling back across a migration, `--atomic` included.
 - **Reconciling.** With `reconcile.mode: cronJob` (the default) the web pods only serve, and a CronJob runs `tfworker-console reconcile` on `reconcile.schedule`, never twice at once. A run is skipped if it can't start within `reconcile.startingDeadlineSeconds` and stopped after `reconcile.activeDeadlineSeconds`. With `inPod`, every replica reconciles every `reconcile.interval` seconds, taking turns per store, so S3 cost grows with replicas.
 - **Events.** `events.enabled` with `events.queueUrl` (and `roleArn` and `region` when needed) turns on [event ingest](events.md) in the web pods.
 - **Metrics.** `metrics.mode: port` serves `/metrics` on port 9090 behind its own ClusterIP Service, `<release>-metrics`, so a LoadBalancer or NodePort console never exposes it; the pods get `prometheus.io/*` annotations unless a ServiceMonitor is enabled. `token` serves it on the console's port to a metrics token. `metrics.serviceMonitor.enabled` adds a Prometheus Operator ServiceMonitor, which in token mode reads the token from `metrics.serviceMonitor.tokenSecret`. The CronJob's own reconcile metrics aren't scraped, but the per-store reconcile metrics come from the projection and report either way. See [Metrics](metrics.md).
-- **Probes.** Liveness is `/livez`, readiness `/readyz`, and a startup probe on `/livez` gives the pod `startupFailureThreshold` × 5 seconds (5 minutes by default), so an unreachable database isn't mistaken for a dead pod and restarted over and over.
+- **Probes.** Liveness is `/livez`, readiness `/readyz`, and a startup probe on `/livez` gives the pod `startupFailureThreshold` × 5 seconds (5 minutes by default). A console that can't reach its database doesn't start serving, so this keeps an unreachable database from being read as a dead pod and restarted over and over.
 - **Extras.** `extraEnv`, `extraVolumes` and `extraVolumeMounts` reach every console container, the migration Job included, for example `PGSSLMODE` and a CA bundle.
 - **Hardening.** Pods run as uid 10001 with a read-only root filesystem, no capabilities, the runtime's default seccomp profile and no Kubernetes API token. `/tmp` is an emptyDir limited to `tmpSizeLimit`.
 

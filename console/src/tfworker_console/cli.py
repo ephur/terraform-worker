@@ -150,7 +150,7 @@ def db_upgrade() -> None:
 
 
 @main.command()
-@click.option("--store", "stores", multiple=True, help="Only this store")
+@click.option("--store", "stores", multiple=True, help="Only this store (repeatable)")
 @click.option(
     "--rebuild", is_flag=True, help="Empty the projection first, then reconcile all"
 )
@@ -222,7 +222,7 @@ def users() -> None:
     "--group",
     "groups",
     multiple=True,
-    help="Only in this deployment group",
+    help="Only in this deployment group (repeatable)",
 )
 @click.option(
     "--break-glass",
@@ -264,7 +264,12 @@ def users_create(username, role, groups, break_glass, totp, password) -> None:
 @users.command("grant")
 @click.argument("username")
 @click.option("--role", type=ROLE, required=True, help="viewer, operator or admin")
-@click.option("--group", "groups", multiple=True, help="Only in this deployment group")
+@click.option(
+    "--group",
+    "groups",
+    multiple=True,
+    help="Only in this deployment group (repeatable)",
+)
 @click.option("--replace", is_flag=True, help="Drop the account's other roles first")
 def users_grant(username, role, groups, replace) -> None:
     """Give a local account a role, on every group or only some."""
@@ -285,7 +290,7 @@ def users_grant(username, role, groups, replace) -> None:
 
 @users.command("set-password")
 @click.argument("username")
-@click.password_option(prompt="New password")
+@click.password_option(prompt="New password", help="Prompted when not given")
 def users_set_password(username, password) -> None:
     """Set a password; this also lifts a lockout and ends open sessions."""
     with _sessions(load_settings())() as session:
@@ -361,7 +366,12 @@ def tokens() -> None:
     required=True,
     help="metrics makes a token that can only scrape /metrics",
 )
-@click.option("--group", "groups", multiple=True, help="Only in this deployment group")
+@click.option(
+    "--group",
+    "groups",
+    multiple=True,
+    help="Only in this deployment group (repeatable)",
+)
 @click.option("--expires-in", default=None, help="A duration such as 90d")
 @click.option("--created-by", default="cli", help="Recorded as the token's creator")
 def tokens_create(name, role, groups, expires_in, created_by) -> None:

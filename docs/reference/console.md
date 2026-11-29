@@ -34,7 +34,7 @@ from `values.yaml`; `extraEnv` sets the rest.
 | `TFWORKER_CONSOLE_SESSION_MAX_AGE` | integer | `28800` | Seconds a sign-in session lasts. |
 | `TFWORKER_CONSOLE_SECURE_COOKIES` | boolean | `true` | Send the session cookie over HTTPS only; plain-HTTP testing needs `false`. |
 | `TFWORKER_CONSOLE_SSO_ENFORCED` | boolean | `false` | With `oidc`, only break-glass accounts may sign in with a password. |
-| `TFWORKER_CONSOLE_PUBLIC_URL` | string |  | The URL people reach the console at; OIDC redirects to `&lt;public URL&gt;/auth/callback`. |
+| `TFWORKER_CONSOLE_PUBLIC_URL` | string |  | The URL people reach the console at; required with `oidc`, which redirects to its `/auth/callback`. |
 | `TFWORKER_CONSOLE_OIDC_ISSUER` | string |  | The OIDC provider's issuer URL. |
 | `TFWORKER_CONSOLE_OIDC_CLIENT_ID` | string |  | The OIDC client id. |
 | `TFWORKER_CONSOLE_OIDC_CLIENT_SECRET` | string |  | The OIDC client secret; leave unset for a public client. |
@@ -43,7 +43,7 @@ from `values.yaml`; `extraEnv` sets the rest.
 | `TFWORKER_CONSOLE_OIDC_USERNAME_CLAIM` | string | `preferred_username` | ID token claim holding the username; falls back to `sub`. |
 | `TFWORKER_CONSOLE_ROLES_FILE` | string |  | YAML file mapping SSO groups to roles. |
 | `TFWORKER_CONSOLE_AUTH_ALLOW_REMOTE_NONE` | boolean | `false` | Let `auth=none` listen beyond loopback, as it must inside a container. |
-| `TFWORKER_CONSOLE_LOG_FORMAT` | `json` \| `text` | `json` | `json`: one JSON record per line; `text`: `&lt;time&gt; &lt;level&gt; &lt;logger&gt;: &lt;message&gt;` lines. |
+| `TFWORKER_CONSOLE_LOG_FORMAT` | `json` \| `text` | `json` | `json`: one JSON record per line; `text`: lines of time, level, logger and message. |
 | `TFWORKER_CONSOLE_LOG_LEVEL` | `TRACE` \| `DEBUG` \| `INFO` \| `WARN` \| `WARNING` \| `ERROR` | `INFO` | Any case. Libraries (boto, httpx) log at `WARN` and up unless the level is lower. |
 
 ## Commands
@@ -118,7 +118,7 @@ tfworker-console tokens create [OPTIONS] NAME
 | `--created-by` |  | `cli` | Recorded as the token's creator |
 | `--expires-in` |  |  | A duration such as 90d |
 | `--group` (repeatable) |  |  | Only in this deployment group |
-| `--role` |  |  | metrics makes a token that can only scrape /metrics |
+| `--role` |  | required | metrics makes a token that can only scrape /metrics |
 
 #### tfworker-console tokens list
 
@@ -161,7 +161,7 @@ tfworker-console users create [OPTIONS] USERNAME
 | `--break-glass` |  |  | May sign in with a password while SSO is enforced |
 | `--group` (repeatable) |  |  | Only in this deployment group |
 | `--password` |  |  | Prompted when not given |
-| `--role` |  |  | viewer, operator or admin |
+| `--role` |  | required | viewer, operator or admin |
 | `--totp` |  |  | Require a one-time code; prints its secret |
 
 #### tfworker-console users disable
@@ -188,7 +188,7 @@ tfworker-console users grant [OPTIONS] USERNAME
 | --- | --- | --- | --- |
 | `--group` (repeatable) |  |  | Only in this deployment group |
 | `--replace` |  |  | Drop the account's other roles first |
-| `--role` |  |  | viewer, operator or admin |
+| `--role` |  | required | viewer, operator or admin |
 
 #### tfworker-console users list
 
@@ -210,7 +210,7 @@ tfworker-console users set-password [OPTIONS] USERNAME
 
 | Option | Environment variable | Default | Description |
 | --- | --- | --- | --- |
-| `--password` |  |  |  |
+| `--password` |  |  | Prompted when not given |
 
 #### tfworker-console users sign-out
 
@@ -227,6 +227,10 @@ tfworker-console users sign-out [OPTIONS] USERNAME
 
 Named by `TFWORKER_CONSOLE_STORES_FILE`. See
 [Stores and the projection](../console/stores.md).
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `stores` | list of object |  | The stores; names must be unique. |
 
 ### stores[]
 
@@ -264,7 +268,7 @@ Named by `TFWORKER_CONSOLE_GROUPS_FILE`. See
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `name` | string | required | Compared without regard to case; `Unassigned` is built in. |
+| `name` | string | required | The group's name, compared without regard to case. `Unassigned` is built in. |
 | `plan_ttl` | number |  | Pending saved plans older than this are flagged `over_ttl`; seconds or a duration such as `1d`. |
 | `force_unlock` | `operators` \| `admins` | `admins` | Who may force-unlock a dead state lock in the group. |
 

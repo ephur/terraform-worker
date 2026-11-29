@@ -66,7 +66,8 @@ class Group(Policy):
     name: str = Field(
         min_length=1,
         max_length=64,
-        description="Compared without regard to case; `Unassigned` is built in.",
+        description="The group's name, compared without regard to case. `Unassigned` "
+        "is built in.",
     )
 
     @field_validator("name")

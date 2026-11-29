@@ -107,8 +107,8 @@ class ConsoleSettings(BaseSettings):
     )
     public_url: Optional[str] = Field(
         None,
-        description="The URL people reach the console at; OIDC redirects to "
-        "`<public URL>/auth/callback`.",
+        description="The URL people reach the console at; required with `oidc`, "
+        "which redirects to its `/auth/callback`.",
     )
     oidc_issuer: Optional[str] = Field(
         None, description="The OIDC provider's issuer URL."

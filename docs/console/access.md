@@ -35,7 +35,7 @@ Passwords are hashed with argon2id. `--totp` prints a secret and an `otpauth://`
 
 ## Single sign-on
 
-Register the console with the provider as a web application using the authorization code flow, with the redirect URI `<public URL>/auth/callback`, and have the provider put the user's groups in the ID token. Then:
+Register the console with the provider as a web application using the authorization code flow, with the redirect URI `<public URL>/auth/callback` (`TFWORKER_CONSOLE_PUBLIC_URL` is required), and have the provider put the user's groups in the ID token. Then:
 
     TFWORKER_CONSOLE_AUTH=oidc
     TFWORKER_CONSOLE_PUBLIC_URL=https://console.example.com

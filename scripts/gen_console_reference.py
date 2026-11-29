@@ -22,7 +22,7 @@ from tfworker_console.cli import main as console_cli
 from tfworker_console.groups import Group, GroupsFile, Rule
 from tfworker_console.logs import LogSettings
 from tfworker_console.settings import ENV_PREFIX, ConsoleSettings
-from tfworker_console.stores import Credentials, StoreConfig
+from tfworker_console.stores import Credentials, StoreConfig, StoresFile
 
 PAGE = REPO_ROOT / "docs" / "reference" / "console.md"
 HEADER = (
@@ -30,7 +30,7 @@ HEADER = (
     "run `make docs` instead. -->\n\n"
 )
 
-GROUP_ORDER = ["name", "plan_ttl", "force_unlock"]
+GROUP_ORDER = ("name",)
 
 
 def _settings_table() -> list[str]:
@@ -45,14 +45,6 @@ def _settings_table() -> list[str]:
             f"| {_field_default(field)} | {_escape(field.description or '')} |"
         )
     return lines + [""]
-
-
-def _ordered_table(model, order: list[str]) -> list[str]:
-    fields = model.model_fields
-    ordered = {name: fields[name] for name in order}
-    ordered.update(fields)
-    view = type(model.__name__, (), {"model_fields": ordered})
-    return _model_table(view)
 
 
 def render() -> str:
@@ -85,9 +77,9 @@ def render() -> str:
         f"Named by `{ENV_PREFIX}STORES_FILE`. See",
         "[Stores and the projection](../console/stores.md).",
         "",
-        "### stores[]",
-        "",
     ]
+    lines += _model_table(StoresFile)
+    lines += ["### stores[]", ""]
     lines += _model_table(StoreConfig)
     lines += ["### stores[].credentials", ""]
     lines += [_escape(Credentials.__doc__ or ""), ""]
@@ -101,7 +93,7 @@ def render() -> str:
     ]
     lines += _model_table(GroupsFile)
     lines += ["### groups[]", ""]
-    lines += _ordered_table(Group, GROUP_ORDER)
+    lines += _model_table(Group, order=GROUP_ORDER)
     lines += ["### rules[]", ""]
     lines += _model_table(Rule)
     lines += [

@@ -67,8 +67,8 @@ class LogSettings(BaseSettings):
 
     log_format: LogFormat = Field(
         "json",
-        description="`json`: one JSON record per line; `text`: "
-        "`<time> <level> <logger>: <message>` lines.",
+        description="`json`: one JSON record per line; `text`: lines of time, "
+        "level, logger and message.",
     )
     log_level: LogLevel = Field(
         "INFO",

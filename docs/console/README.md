@@ -1,6 +1,6 @@
 # Console
 
-The console is a web UI and JSON API for the runs, saved plans and state locks the worker records beside each deployment's state. It reads that data and curates it (discarding plans, force-unlocking dead locks); it never runs terraform. It is the `tfworker-console` package in `console/`, released on its own `console-v*` tags.
+The console is a web UI and JSON API for the runs, saved plans and state locks the worker records beside each deployment's state. It reads that data and curates it (discarding plans, force-unlocking dead locks); it never runs terraform. It is the `tfworker-console` package in `console/`, released on its own `console-v*` tags, and it depends on the worker from the same commit.
 
 ## How it works
 
