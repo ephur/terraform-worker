@@ -1,10 +1,10 @@
 # Plan and lock actions
 
-The console can retire saved plans and remove dead state locks. Each action reads the object again from the store rather than trusting the last reconcile, and changes it with a conditional write, so a worker acting at the same moment either wins or makes the action fail cleanly. Actions are refused while the console shows the [demo](install.md#docker). On the screens, each action sends the browser back to `/plans` or `/locks` with the outcome, so reloading doesn't repeat it.
+The console can retire saved plans and remove dead state locks. Each action reads the object again from the store rather than trusting the last reconcile, and changes it with a conditional write, so a worker acting at the same moment either wins or makes the action fail cleanly. Actions are refused while the console shows the [demo](install.md#docker). On the screens, each action sends the browser back to the screen it came from with the outcome, so reloading doesn't repeat it.
 
 ## Saved plans
 
-Operators curate pending saved plans from `/plans`, or with the API:
+Operators curate pending saved plans from `/plans` and each plan's page, or with the API:
 
 | Action | API | What it does |
 | --- | --- | --- |

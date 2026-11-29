@@ -107,7 +107,7 @@ def seed(sessions):  # noqa: F811
             ("P1", NOW - timedelta(minutes=30), {}),
             ("P2", NOW - timedelta(minutes=10), {}),
             ("P3", NOW - timedelta(hours=9), {"storage": "preview"}),
-            ("P4", NOW - timedelta(hours=9), {"expires_at": NOW.isoformat()}),
+            ("P4", NOW - timedelta(hours=9), {"expires_at": NOW}),
         ):
             session.add(
                 db.Plan(
@@ -117,7 +117,9 @@ def seed(sessions):  # noqa: F811
                     definition="net",
                     status="pending",
                     created_at=created,
-                    body={"run_id": "r", **extra},
+                    body={"run_id": "r"},
+                    run_id="r",
+                    **extra,
                 )
             )
         for definition, created in (

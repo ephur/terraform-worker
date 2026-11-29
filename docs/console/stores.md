@@ -28,6 +28,8 @@ What the console knows lives in its database. It is a projection of the stores: 
     tfworker-console reconcile --store prod  # one store
     tfworker-console reconcile --rebuild     # empty the projection, then reconcile
 
+Migrations fill new columns from the rows already projected. When a schema was migrated with offline SQL, or console pods of an older version kept writing during a rolling upgrade, run `reconcile --rebuild` afterwards so every row is projected by the new version.
+
 While serving, the console reconciles every `TFWORKER_CONSOLE_RECONCILE_INTERVAL` seconds (300 by default, 0 turns it off). In Kubernetes a CronJob usually does it instead; see the [Helm chart](install.md#helm-chart). Admins can also reconcile now from the API (see [Screens and API](screens.md#reconciling-now)). To follow runs without waiting for the schedule, add [events](events.md).
 
 Deployments are found by listing the path segment where `{deployment}` sits, and that segment is the deployment's identity; the name its newest run record gives is shown beside it. Objects whose ETag hasn't changed are skipped. A deployment whose prefix is gone or holds nothing the worker wrote, a deleted state, and a store removed from the stores file all leave the projection on the next reconcile.

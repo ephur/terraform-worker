@@ -8,16 +8,17 @@ models, which the JSON API serves as they are and the screens render.
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Dict, List, Literal, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Literal, Optional, Set, Tuple
 
 import re2
 from pydantic import BaseModel
-from sqlalchemy import and_, exists, false, or_, select, tuple_, union
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy import and_, exists, false, func, or_, select, tuple_, union
+from sqlalchemy.orm import Session, aliased, defer
 from tfworker.backends.lock import LockInfo, WorkerLease
 
 from . import db
 from .groups import Groups
+from .plans import ACTIONS, action_of
 
 Health = Literal["failing", "drifted", "pending", "locked", "unreported", "ok"]
 # exceptions first, in this order
@@ -165,6 +166,8 @@ class DefinitionHealth(BaseModel):
     last_apply: Optional[Event] = None
     last_failure: Optional[Event] = None
     pending_plan: Optional[Event] = None
+    # every plan that could be applied now; more than one are siblings
+    pending_count: int = 0
     drift: Optional[Event] = None
     locked: bool = False
 
@@ -235,6 +238,75 @@ class PlanView(BaseModel):
     add: int = 0
     change: int = 0
     destroy_count: int = 0
+    import_count: int = 0
+    resource_count: int = 0
+    base_serial: Optional[int] = None
+    # other plans pending for the same definition and deployment; applying
+    # any one of them makes the rest stale
+    siblings: int = 0
+    # addresses that matched a search, when the list was searched
+    matched: List[str] = []
+
+
+class PlanPage(BaseModel):
+    """One page of plans, with counts over everything the status matched."""
+
+    total: int
+    plans: List[PlanView]
+    pending: int
+    with_siblings: int
+    over_ttl: int
+    with_deletes: int
+    # plans on the whole list by store and deployment, for group headings
+    by_deployment: Dict[str, int]
+
+
+class ResourceChangeView(BaseModel):
+    address: str
+    actions: List[str]
+    importing: bool = False
+
+
+class ResourceGroup(BaseModel):
+    action: str
+    total: int
+    resources: List[ResourceChangeView]
+
+
+class PlanCheck(BaseModel):
+    at: datetime
+    actor: str
+    outcome: str
+    detail: Optional[str] = None
+
+
+class ApplyOutcome(BaseModel):
+    status: str
+    at: datetime
+    run_id: Optional[str] = None
+    reason: Optional[str] = None
+    # the first error the applying run recorded for this definition
+    error: Optional[str] = None
+
+
+class PlanDetail(BaseModel):
+    plan: PlanView
+    base_lineage: Optional[str] = None
+    base_state_version_id: Optional[str] = None
+    plan_key: str
+    sha256: str
+    size: int
+    provenance: dict
+    history: List[dict]
+    changes: List[ResourceGroup]
+    # whether any group was cut short at the cap
+    truncated: bool = False
+    siblings: List[PlanView]
+    last_check: Optional[PlanCheck] = None
+    run: Optional["RunView"] = None
+    module_sources: List[dict] = []
+    local_modules: bool = False
+    apply: Optional[ApplyOutcome] = None
 
 
 class RunView(BaseModel):
@@ -249,6 +321,9 @@ class RunView(BaseModel):
     actions: List[str]
     intent: Optional[str] = None
     definitions: List[str]
+
+
+PlanDetail.model_rebuild()
 
 
 class ModuleVersion(BaseModel):
@@ -268,7 +343,11 @@ class ModuleSkew(BaseModel):
 
 class DefinitionDeployment(BaseModel):
     health: DefinitionHealth
+    # the newest of pending_plans
     pending_plan: Optional[PlanView] = None
+    pending_plans: List[PlanView] = []
+    # the riskiest changes of the newest pending plan
+    preview: List[ResourceChangeView] = []
     previews: List[PlanView]
     lock: Optional[LockView] = None
     recent_runs: List[RunView]
@@ -341,20 +420,29 @@ def _health(body: dict, locked: bool, pending: bool, has_state: bool = True) -> 
     return "ok"
 
 
-def _pending_plans(session: Session, scope: Scope, now: datetime) -> dict:
-    """
-    The newest saved plan that is still pending and unexpired, by definition.
-    """
-    query = (
+def _pending_query(scope: Scope):
+    """Saved plans that are pending, previews left out, oldest first."""
+    return (
         select(db.Plan)
-        .where(db.Plan.status == "pending", *scope.where(db.Plan))
+        .options(defer(db.Plan.body))
+        .where(
+            db.Plan.status == "pending",
+            or_(db.Plan.storage.is_(None), db.Plan.storage != "preview"),
+            *scope.where(db.Plan),
+        )
         .order_by(db.Plan.created_at, db.Plan.plan_id)
     )
-    return {
-        (row.store, row.deployment, row.definition): row
-        for row in session.scalars(query)
-        if row.body.get("storage") != "preview" and not _plan_expired(row, now)
-    }
+
+
+def _pending_plans(session: Session, scope: Scope, now: datetime) -> dict:
+    """
+    The unexpired pending plans by definition, newest last.
+    """
+    found: Dict[Tuple[str, str, str], List[db.Plan]] = defaultdict(list)
+    for row in session.scalars(_pending_query(scope)):
+        if not _plan_expired(row, now):
+            found[(row.store, row.deployment, row.definition)].append(row)
+    return found
 
 
 def _plan_event(body: dict, plan: "db.Plan") -> Event:
@@ -365,14 +453,13 @@ def _plan_event(body: dict, plan: "db.Plan") -> Event:
     recorded = _event(body.get("pending_plan"))
     if recorded is not None:
         return recorded
-    changes = plan.body.get("changes") or {}
     return Event(
-        run_id=plan.body.get("run_id") or plan.plan_id,
+        run_id=plan.run_id or plan.plan_id,
         at=plan.created_at,
         status="pending",
-        add=changes.get("add", 0),
-        change=changes.get("change", 0),
-        destroy=changes.get("destroy", 0),
+        add=plan.add_count,
+        change=plan.change_count,
+        destroy=plan.destroy_count,
     )
 
 
@@ -411,8 +498,9 @@ def _healths(session: Session, scope: Scope, now: datetime) -> List[DefinitionHe
                 last_apply=_event(body.get("last_apply")),
                 last_failure=_event(body.get("last_failure")),
                 pending_plan=(
-                    _plan_event(body, pending[key]) if key in pending else None
+                    _plan_event(body, pending[key][-1]) if key in pending else None
                 ),
+                pending_count=len(pending.get(key, [])),
                 drift=_event(body.get("drift")),
                 locked=key in locks,
             )
@@ -579,25 +667,22 @@ def locks(
 
 def _plan_expired(row: db.Plan, now: datetime) -> bool:
     """Pending past the manifest's own expiry, so the worker will refuse it."""
-    expires_at = row.body.get("expires_at")
     return (
-        row.status == "pending"
-        and expires_at is not None
-        and now >= datetime.fromisoformat(expires_at)
+        row.status == "pending" and row.expires_at is not None and now >= row.expires_at
     )
 
 
 def _ttl_expires(row: db.Plan, scope: Scope) -> Optional[datetime]:
     """When a saved plan passes its group's plan TTL; previews have none."""
     policy = scope.resolver.policy(row.store, row.deployment)
-    if policy.plan_ttl is None or row.body.get("storage") == "preview":
+    if policy.plan_ttl is None or row.storage == "preview":
         return None
     return row.created_at + timedelta(seconds=policy.plan_ttl)
 
 
-def _plan_view(row: db.Plan, now: datetime, scope: Scope) -> PlanView:
-    body = row.body
-    changes = body.get("changes") or {}
+def _plan_view(
+    row: db.Plan, now: datetime, scope: Scope, siblings: int = 0
+) -> PlanView:
     ttl_expires_at = _ttl_expires(row, scope)
     return PlanView(
         store=row.store,
@@ -605,21 +690,212 @@ def _plan_view(row: db.Plan, now: datetime, scope: Scope) -> PlanView:
         group=scope.group(row.store, row.deployment),
         definition=row.definition,
         plan_id=row.plan_id,
-        run_id=body["run_id"],
+        run_id=row.run_id or "",
         status=row.status,
-        storage=body.get("storage", "backend"),
-        destroy=body.get("destroy", False),
+        storage=row.storage or "backend",
+        destroy=row.destroy,
         created_at=row.created_at,
-        expires_at=body.get("expires_at"),
+        expires_at=row.expires_at,
         expired=_plan_expired(row, now),
         ttl_expires_at=ttl_expires_at,
         over_ttl=row.status == "pending"
         and ttl_expires_at is not None
         and now >= ttl_expires_at,
-        add=changes.get("add", 0),
-        change=changes.get("change", 0),
-        destroy_count=changes.get("destroy", 0),
+        add=row.add_count,
+        change=row.change_count,
+        destroy_count=row.destroy_count,
+        import_count=row.import_count,
+        resource_count=row.resource_count,
+        base_serial=row.base_serial,
+        siblings=siblings,
     )
+
+
+def _applicable(now: datetime) -> list:
+    """Clauses for plans a run could apply now: pending, saved, unexpired."""
+    return [
+        db.Plan.status == "pending",
+        or_(db.Plan.storage.is_(None), db.Plan.storage != "preview"),
+        or_(db.Plan.expires_at.is_(None), db.Plan.expires_at > now),
+    ]
+
+
+def _sibling_counts(
+    session: Session,
+    scope: Scope,
+    now: datetime,
+    keys: Optional[Iterable[Tuple[str, str, str]]] = None,
+) -> Dict:
+    """How many applicable plans each definition in each deployment has."""
+    key = tuple_(db.Plan.store, db.Plan.deployment, db.Plan.definition)
+    query = (
+        select(db.Plan.store, db.Plan.deployment, db.Plan.definition, func.count())
+        .where(*_applicable(now), *scope.where(db.Plan))
+        .group_by(db.Plan.store, db.Plan.deployment, db.Plan.definition)
+    )
+    if keys is not None:
+        keys = list(set(keys))
+        if not keys:
+            return {}
+        query = query.where(key.in_(keys))
+    return {(s, d, n): count for s, d, n, count in session.execute(query)}
+
+
+def _siblings(row: db.Plan, counts: Dict, now: datetime) -> int:
+    if row.status != "pending" or row.storage == "preview" or _plan_expired(row, now):
+        return 0
+    return max(counts.get((row.store, row.deployment, row.definition), 1) - 1, 0)
+
+
+def _with_siblings(now: datetime, scope: Scope):
+    """Applicable plans whose definition has more than one applicable plan."""
+    crowded = (
+        select(db.Plan.store, db.Plan.deployment, db.Plan.definition)
+        .where(*_applicable(now), *scope.where(db.Plan))
+        .group_by(db.Plan.store, db.Plan.deployment, db.Plan.definition)
+        .having(func.count() > 1)
+    )
+    return and_(
+        *_applicable(now),
+        tuple_(db.Plan.store, db.Plan.deployment, db.Plan.definition).in_(crowded),
+    )
+
+
+def _with_deletes():
+    return or_(db.Plan.destroy_count > 0, db.Plan.destroy.is_(True))
+
+
+def _past_expiry(now: datetime, scope: Scope):
+    """Pending saved plans past their own expiry or their group's plan TTL."""
+    clauses = [and_(db.Plan.expires_at.is_not(None), db.Plan.expires_at <= now)]
+    for name in scope.resolver.names:
+        ttl = scope.resolver.group(name).plan_ttl
+        if ttl is None:
+            continue
+        members = select(db.Deployment.store, db.Deployment.name).where(
+            db.Deployment.group_name == name
+        )
+        clauses.append(
+            and_(
+                db.Plan.created_at <= now - timedelta(seconds=ttl),
+                tuple_(db.Plan.store, db.Plan.deployment).in_(members),
+            )
+        )
+    return and_(
+        db.Plan.status == "pending",
+        or_(db.Plan.storage.is_(None), db.Plan.storage != "preview"),
+        or_(*clauses),
+    )
+
+
+def _with_local_modules(scope: Scope):
+    """Plans made by a run that used a module from a local path."""
+    return (
+        select(db.Run.record_id)
+        .join(
+            db.RunDefinition,
+            and_(
+                db.RunDefinition.store == db.Run.store,
+                db.RunDefinition.record_id == db.Run.record_id,
+            ),
+        )
+        .where(
+            db.Run.store == db.Plan.store,
+            db.Run.deployment == db.Plan.deployment,
+            db.Run.run_id == db.Plan.run_id,
+            db.RunDefinition.definition == db.Plan.definition,
+            db.RunDefinition.local_modules.is_(True),
+            *scope.where(db.Run),
+        )
+        .exists()
+    )
+
+
+def _searched(needle: str):
+    """Plans whose definition, or a pending resource's address, contains it."""
+    touched = (
+        select(db.PlanResource.plan_id)
+        .where(
+            db.PlanResource.store == db.Plan.store,
+            db.PlanResource.plan_id == db.Plan.plan_id,
+            db.PlanResource.address.icontains(needle, autoescape=True),
+        )
+        .exists()
+    )
+    return or_(db.Plan.definition.icontains(needle, autoescape=True), touched)
+
+
+def _address_hits(session: Session, needle: str, keys: List[Tuple[str, str]]) -> Dict:
+    """The addresses containing `needle` of the plans in `keys`."""
+    found: Dict[Tuple[str, str], List[str]] = defaultdict(list)
+    if not keys:
+        return found
+    query = (
+        select(db.PlanResource.store, db.PlanResource.plan_id, db.PlanResource.address)
+        .where(
+            tuple_(db.PlanResource.store, db.PlanResource.plan_id).in_(keys),
+            db.PlanResource.address.icontains(needle, autoescape=True),
+        )
+        .order_by(
+            db.PlanResource.store, db.PlanResource.plan_id, db.PlanResource.position
+        )
+    )
+    for store, plan_id, address in session.execute(query):
+        found[(store, plan_id)].append(address)
+    return found
+
+
+def _filters(
+    scope: Scope,
+    now: datetime,
+    status: Optional[str] = None,
+    definition: Optional[str] = None,
+    q: str = "",
+    siblings: bool = False,
+    deletes: bool = False,
+    over_ttl: bool = False,
+    local_modules: bool = False,
+) -> list:
+    clauses = list(scope.where(db.Plan))
+    if status:
+        clauses.append(db.Plan.status == status)
+    if definition:
+        clauses.append(db.Plan.definition == definition)
+    if q.strip():
+        clauses.append(_searched(q.strip()))
+    if siblings:
+        clauses.append(_with_siblings(now, scope))
+    if deletes:
+        clauses.append(_with_deletes())
+    if over_ttl:
+        clauses.append(_past_expiry(now, scope))
+    if local_modules:
+        clauses.append(_with_local_modules(scope))
+    return clauses
+
+
+def _views(
+    session: Session, scope: Scope, now: datetime, rows: List[db.Plan], q: str = ""
+) -> List[PlanView]:
+    """Views of a page of plans, with sibling counts and matched addresses."""
+    counts = _sibling_counts(
+        session, scope, now, [(r.store, r.deployment, r.definition) for r in rows]
+    )
+    hits = (
+        _address_hits(session, q.strip(), [(r.store, r.plan_id) for r in rows])
+        if q.strip()
+        else {}
+    )
+    views = []
+    for row in rows:
+        view = _plan_view(row, now, scope, _siblings(row, counts, now))
+        view.matched = hits.get((row.store, row.plan_id), [])[:5]
+        views.append(view)
+    return views
+
+
+def _plan_count(session: Session, *clauses) -> int:
+    return session.scalar(select(func.count()).select_from(db.Plan).where(*clauses))
 
 
 def plans(
@@ -629,14 +905,271 @@ def plans(
     status: Optional[str] = None,
     definition: Optional[str] = None,
     limit: int = 200,
+    q: str = "",
+    siblings: bool = False,
+    deletes: bool = False,
+    over_ttl: bool = False,
+    local_modules: bool = False,
 ) -> List[PlanView]:
-    query = select(db.Plan).where(*scope.where(db.Plan))
-    if status:
-        query = query.where(db.Plan.status == status)
-    if definition:
-        query = query.where(db.Plan.definition == definition)
-    query = query.order_by(db.Plan.created_at.desc()).limit(limit)
-    return [_plan_view(row, now, scope) for row in session.scalars(query)]
+    """Plans newest first; `q` matches a definition or a pending plan's addresses."""
+    clauses = _filters(
+        scope, now, status, definition, q, siblings, deletes, over_ttl, local_modules
+    )
+    rows = list(
+        session.scalars(
+            select(db.Plan)
+            .options(defer(db.Plan.body))
+            .where(*clauses)
+            .order_by(db.Plan.created_at.desc(), db.Plan.plan_id)
+            .limit(limit)
+        )
+    )
+    return _views(session, scope, now, rows, q)
+
+
+def plan_page(
+    session: Session,
+    scope: Scope,
+    now: datetime,
+    status: Optional[str] = "pending",
+    q: str = "",
+    siblings: bool = False,
+    deletes: bool = False,
+    over_ttl: bool = False,
+    local_modules: bool = False,
+    offset: int = 0,
+    limit: int = 50,
+) -> PlanPage:
+    """
+    One page of plans grouped by deployment, then definition, newest first,
+    with counts over every pending plan in scope.
+    """
+    clauses = _filters(
+        scope, now, status, None, q, siblings, deletes, over_ttl, local_modules
+    )
+    by_deployment = {
+        f"{store}/{deployment}": count
+        for store, deployment, count in session.execute(
+            select(db.Plan.store, db.Plan.deployment, func.count())
+            .where(*clauses)
+            .group_by(db.Plan.store, db.Plan.deployment)
+        )
+    }
+    rows = list(
+        session.scalars(
+            select(db.Plan)
+            .options(defer(db.Plan.body))
+            .where(*clauses)
+            .order_by(
+                db.Plan.store,
+                db.Plan.deployment,
+                db.Plan.definition,
+                db.Plan.created_at.desc(),
+                db.Plan.plan_id,
+            )
+            .offset(offset)
+            .limit(limit)
+        )
+    )
+    saved = [
+        *scope.where(db.Plan),
+        db.Plan.status == "pending",
+        or_(db.Plan.storage.is_(None), db.Plan.storage != "preview"),
+    ]
+    return PlanPage(
+        total=sum(by_deployment.values()),
+        plans=_views(session, scope, now, rows, q),
+        pending=_plan_count(session, *saved),
+        with_siblings=_plan_count(session, *saved, _with_siblings(now, scope)),
+        over_ttl=_plan_count(session, *saved, _past_expiry(now, scope)),
+        with_deletes=_plan_count(session, *saved, _with_deletes()),
+        by_deployment=by_deployment,
+    )
+
+
+def _change_views(body: dict) -> List[Tuple[str, ResourceChangeView]]:
+    changes = (body.get("changes") or {}).get("resources") or []
+    return [
+        (
+            action_of(rc.get("actions") or [], bool(rc.get("importing"))),
+            ResourceChangeView(
+                address=rc.get("address", ""),
+                actions=rc.get("actions") or [],
+                importing=bool(rc.get("importing")),
+            ),
+        )
+        for rc in changes
+    ]
+
+
+def _riskiest(body: dict, count: int) -> List[ResourceChangeView]:
+    order = {action: i for i, action in enumerate(ACTIONS)}
+    ranked = sorted(
+        enumerate(_change_views(body)),
+        key=lambda item: (order.get(item[1][0], len(order)), item[0]),
+    )
+    return [view for _, (_, view) in ranked[:count]]
+
+
+def plan_changes(
+    session: Session, scope: Scope, store: str, plan_id: str, count: int = 8
+) -> Optional[List[ResourceChangeView]]:
+    """The riskiest changes of one plan, for a list row opened in place."""
+    row = session.scalars(
+        select(db.Plan).where(
+            db.Plan.store == store, db.Plan.plan_id == plan_id, *scope.where(db.Plan)
+        )
+    ).first()
+    return None if row is None else _riskiest(row.body, count)
+
+
+def plan(
+    session: Session,
+    scope: Scope,
+    store: str,
+    plan_id: str,
+    now: datetime,
+    cap: Optional[int] = 200,
+) -> Optional[PlanDetail]:
+    """One plan: what it changes, whether it can still apply, and its siblings."""
+    row = session.scalars(
+        select(db.Plan).where(
+            db.Plan.store == store, db.Plan.plan_id == plan_id, *scope.where(db.Plan)
+        )
+    ).first()
+    if row is None:
+        return None
+    body = row.body
+    counts = _sibling_counts(
+        session, scope, now, [(row.store, row.deployment, row.definition)]
+    )
+    view = _plan_view(row, now, scope, _siblings(row, counts, now))
+
+    grouped: Dict[str, List[ResourceChangeView]] = defaultdict(list)
+    for action, change in _change_views(body):
+        grouped[action].append(change)
+    order = list(ACTIONS) + sorted(set(grouped) - set(ACTIONS))
+    groups = [
+        ResourceGroup(
+            action=action,
+            total=len(grouped[action]),
+            resources=grouped[action][:cap] if cap else grouped[action],
+        )
+        for action in order
+        if grouped.get(action)
+    ]
+
+    siblings = [
+        _plan_view(other, now, scope, _siblings(other, counts, now))
+        for other in session.scalars(
+            _pending_query(scope).where(
+                db.Plan.store == row.store,
+                db.Plan.deployment == row.deployment,
+                db.Plan.definition == row.definition,
+                db.Plan.plan_id != row.plan_id,
+            )
+        )
+        if not _plan_expired(other, now)
+    ]
+    siblings.reverse()
+
+    check = session.scalars(
+        select(db.AuditEntry)
+        .where(
+            db.AuditEntry.action == "plan.recheck",
+            db.AuditEntry.store == row.store,
+            db.AuditEntry.target == row.plan_id,
+            db.AuditEntry.outcome != "started",
+        )
+        .order_by(db.AuditEntry.at.desc(), db.AuditEntry.id.desc())
+    ).first()
+
+    run, part = _plan_run(session, scope, row, row.run_id)
+    return PlanDetail(
+        plan=view,
+        base_lineage=body.get("base_lineage"),
+        base_state_version_id=body.get("base_state_version_id"),
+        plan_key=body.get("plan_key", ""),
+        sha256=body.get("sha256", ""),
+        size=body.get("size", 0),
+        provenance=body.get("provenance") or {},
+        history=body.get("history") or [],
+        changes=groups,
+        truncated=any(len(g.resources) < g.total for g in groups),
+        siblings=siblings,
+        last_check=(
+            PlanCheck(
+                at=check.at,
+                actor=check.actor,
+                outcome=check.outcome,
+                detail=check.detail,
+            )
+            if check
+            else None
+        ),
+        run=_run_view(run, scope) if run is not None else None,
+        module_sources=(part.module_sources or []) if part is not None else [],
+        local_modules=bool(part is not None and part.local_modules),
+        apply=_apply_outcome(session, scope, row, body),
+    )
+
+
+def _plan_run(session: Session, scope: Scope, row: db.Plan, run_id: Optional[str]):
+    """
+    The run record with this run id in the plan's deployment, and its part
+    for the plan's definition; a record with such a part comes first.
+    """
+    if not run_id:
+        return None, None
+    found = session.execute(
+        select(db.Run, db.RunDefinition)
+        .outerjoin(
+            db.RunDefinition,
+            and_(
+                db.RunDefinition.store == db.Run.store,
+                db.RunDefinition.record_id == db.Run.record_id,
+                db.RunDefinition.definition == row.definition,
+            ),
+        )
+        .where(
+            db.Run.store == row.store,
+            db.Run.deployment == row.deployment,
+            db.Run.run_id == run_id,
+            *scope.where(db.Run),
+        )
+        .order_by(
+            db.RunDefinition.definition.is_(None),
+            db.Run.started_at.desc(),
+            db.Run.record_id,
+        )
+    ).first()
+    return (found[0], found[1]) if found else (None, None)
+
+
+def _apply_outcome(
+    session: Session, scope: Scope, row: db.Plan, body: dict
+) -> Optional[ApplyOutcome]:
+    """How applying the plan ended, with the applying run's first error."""
+    ended = [
+        change
+        for change in body.get("history") or []
+        if change.get("status") in ("applied", "failed")
+    ]
+    if not ended:
+        return None
+    last = ended[-1]
+    error = None
+    if last.get("status") == "failed":
+        _, part = _plan_run(session, scope, row, last.get("run_id"))
+        if part is not None:
+            error = ((part.phases or {}).get("apply") or {}).get("reason")
+    return ApplyOutcome(
+        status=last["status"],
+        at=last["at"],
+        run_id=last.get("run_id"),
+        reason=last.get("reason"),
+        error=error,
+    )
 
 
 def _run_view(row: db.Run, scope: Scope) -> RunView:
@@ -694,8 +1227,9 @@ def definition(
         _plan_view(row, now, scope)
         for row in session.scalars(
             select(db.Plan)
+            .options(defer(db.Plan.body))
             .where(db.Plan.definition == name, *scope.where(db.Plan))
-            .order_by(db.Plan.created_at.desc())
+            .order_by(db.Plan.created_at.desc(), db.Plan.plan_id)
             .limit(history)
         )
     ]
@@ -731,19 +1265,22 @@ def definition(
     for health in sorted(healths, key=lambda h: (h.store, h.deployment)):
         key = (health.store, health.deployment)
         here = [p for p in plan_rows if (p.store, p.deployment) == key]
+        pending = [
+            p
+            for p in here
+            if p.status == "pending" and p.storage != "preview" and not p.expired
+        ]
+        pending = [p.model_copy(update={"siblings": len(pending) - 1}) for p in pending]
+        preview = []
+        if pending:
+            newest = session.get(db.Plan, (pending[0].store, pending[0].plan_id))
+            preview = _riskiest(newest.body, 3)
         deployments_.append(
             DefinitionDeployment(
                 health=health,
-                pending_plan=next(
-                    (
-                        p
-                        for p in here
-                        if p.status == "pending"
-                        and p.storage != "preview"
-                        and not p.expired
-                    ),
-                    None,
-                ),
+                pending_plan=pending[0] if pending else None,
+                pending_plans=pending,
+                preview=preview,
                 previews=[p for p in here if p.storage == "preview"][:recent],
                 lock=lock_rows.get(key),
                 recent_runs=recent_runs[key],
