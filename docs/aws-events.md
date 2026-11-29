@@ -41,8 +41,8 @@ terraform:
 
 When the handler starts, it checks its targets, and a run whose targets fail the check stops before any definition runs:
 
-- Each queue is checked with `GetQueueAttributes`. A queue that does not exist, or that the worker may not read, is named in the error with the reason.
-- The bus is checked with `DescribeEventBus`. A bus in another account may deny that call while still accepting events, so when `event_bus` is an ARN and the call is denied, the worker logs a warning and publishes anyway; any real problem shows on the first publish. A denied bus name still stops the run.
+- Each queue is checked with `GetQueueAttributes`. A queue that does not exist stops the run, named in the error. When the worker may not call `GetQueueAttributes` on a queue, it logs a warning and sends anyway, so a queue whose owner grants only `sqs:SendMessage` still works; allowing `GetQueueAttributes` too lets a missing queue be caught at startup.
+- The bus is checked with `DescribeEventBus`. When `event_bus` is an ARN and that call is denied, as it may be for a bus in another account, the worker logs a warning and publishes anyway; any real problem shows on the first publish. A denied bus name still stops the run.
 
 Queues and buses can be in any account and region. Each queue is reached in the region its URL names, such as `eu-west-1` in `https://sqs.eu-west-1.amazonaws.com/...`, and a bus ARN in the region it names; a bus name, or a URL without a region, uses `--aws-region`. Another account needs no assumed role: the target's resource policy lets the worker's role in (see [Cross-account queues](#cross-account-queues) and [EventBridge](#eventbridge)).
 
@@ -161,14 +161,14 @@ The rule's target queue needs a policy statement that lets EventBridge send for 
 }
 ```
 
-The bus can be in another account, such as a central events account: set `event_bus` to its ARN, and give the bus a resource policy that allows `events:PutEvents` from the worker's role (and `events:DescribeEventBus`, if the startup check should confirm it). The worker's IAM policy needs both actions on the bus ARN too.
+The bus can be in another account, such as a central events account: set `event_bus` to its ARN, and give the bus a resource policy that allows `events:PutEvents` from the worker's role, with `events:PutEvents` on the bus ARN in the worker's IAM policy too. The startup check then usually just warns that it could not describe the bus.
 
 ``` json
 {
   "Sid": "WorkerAccountPuts",
   "Effect": "Allow",
   "Principal": {"AWS": "arn:aws:iam::210987654321:role/tfworker"},
-  "Action": ["events:PutEvents", "events:DescribeEventBus"],
+  "Action": "events:PutEvents",
   "Resource": "arn:aws:events:us-east-1:123456789012:event-bus/tfworker"
 }
 ```

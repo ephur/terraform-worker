@@ -45,6 +45,7 @@ not apply.
 """
 
 import json
+import re
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Union
@@ -72,6 +73,12 @@ MISSING_QUEUE_CODES = {
     "AWS.SimpleQueueService.NonExistentQueue",
     "QueueDoesNotExist",
 }
+DENIED_CODES = {
+    "AccessDenied",
+    "AccessDeniedException",
+    "AWS.SimpleQueueService.AccessDenied",
+}
+REGION = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d+$")
 
 
 class QueueRule(BaseModel):
@@ -408,7 +415,7 @@ class SQSHandler(BaseHandler):
         except ClientError as e:
             # a bus in another account can allow PutEvents but not
             # DescribeEventBus, so its policy is left to the first publish
-            if bus.startswith("arn:") and _error_code(e) == "AccessDeniedException":
+            if bus.startswith("arn:") and _error_code(e) in DENIED_CODES:
                 log.warn(
                     f"unable to check EventBridge bus {bus}, publishing anyway: {e}"
                 )
@@ -418,7 +425,12 @@ class SQSHandler(BaseHandler):
             raise HandlerError(f"EventBridge bus {bus} not available: {e}")
 
     def _validate_queues(self) -> None:
-        """Each queue is checked on its own, so it may be in any account or region."""
+        """
+        Each queue is checked on its own, so it may be in any account or
+        region. A queue that does not exist stops the run. A queue the worker
+        may not describe is only warned about, since its owner may grant
+        SendMessage alone.
+        """
         problems = []
         for queue in self._queue_urls():
             try:
@@ -426,8 +438,11 @@ class SQSHandler(BaseHandler):
                     QueueUrl=queue, AttributeNames=["QueueArn"]
                 )
             except ClientError as e:
-                if _error_code(e) in MISSING_QUEUE_CODES:
+                code = _error_code(e)
+                if code in MISSING_QUEUE_CODES:
                     problems.append(f"{queue} (not found)")
+                elif code in DENIED_CODES:
+                    log.warn(f"unable to check SQS queue {queue}, sending anyway: {e}")
                 else:
                     problems.append(f"{queue} ({e})")
             except Exception as e:
@@ -443,12 +458,12 @@ def queue_region(queue_url: str) -> Optional[str]:
     """
     host = queue_url.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
     labels = host.split(".")
-    if "sqs" in labels:
-        at = labels.index("sqs")
-        if at + 1 < len(labels) and labels[at + 1] != "amazonaws":
+    if host == "queue.amazonaws.com":
+        return "us-east-1"
+    for at, label in enumerate(labels[:-1]):
+        if label in ("sqs", "sqs-fips") and REGION.match(labels[at + 1]):
             return labels[at + 1]
-        return None
-    if len(labels) >= 4 and labels[1] == "queue":
+    if len(labels) >= 4 and labels[1] == "queue" and REGION.match(labels[0]):
         return labels[0]  # the legacy <region>.queue.amazonaws.com form
     return None
 

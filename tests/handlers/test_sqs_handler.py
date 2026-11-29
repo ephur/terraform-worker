@@ -413,7 +413,13 @@ class TestSQSHandlerTargets:
                 "eu-west-1",
             ),
             ("https://ap-south-1.queue.amazonaws.com/123456789012/q", "ap-south-1"),
-            ("https://queue.amazonaws.com/123456789012/q", None),
+            ("https://queue.amazonaws.com/123456789012/q", "us-east-1"),
+            (
+                "https://sqs-fips.us-gov-west-1.amazonaws.com/123456789012/q",
+                "us-gov-west-1",
+            ),
+            ("https://sqs.us-east-2.api.aws/123456789012/q", "us-east-2"),
+            ("https://sqs.internal.example.com/123456789012/q", None),
             ("http://localhost:4566/000000000000/q", None),
         ],
     )
@@ -450,7 +456,7 @@ class TestSQSHandlerTargets:
         assert f"{missing} (not found)" in str(raised.value)
         assert url not in str(raised.value)
 
-    def test_denied_queue_is_reported(self):
+    def test_denied_queue_is_sent_to_anyway(self):
         denied = ClientError(
             {"Error": {"Code": "AccessDenied", "Message": "no"}}, "GetQueueAttributes"
         )
@@ -459,7 +465,21 @@ class TestSQSHandlerTargets:
         handler._sqs_client = MagicMock(meta=MagicMock(region_name="us-east-1"))
         handler._sqs_clients = {}
         handler._sqs_client.get_queue_attributes.side_effect = denied
-        with pytest.raises(HandlerError, match="AccessDenied"):
+        with patch("tfworker.handlers.sqs.log.warn") as warn:
+            handler._validate_queues()
+        assert "sending anyway" in warn.call_args[0][0]
+
+    def test_other_queue_errors_are_reported(self):
+        throttled = ClientError(
+            {"Error": {"Code": "RequestThrottled", "Message": "slow"}},
+            "GetQueueAttributes",
+        )
+        handler = SQSHandler.__new__(SQSHandler)
+        handler.config = SQSConfig(queues=["https://sqs.us-east-1.amazonaws.com/1/q"])
+        handler._sqs_client = MagicMock(meta=MagicMock(region_name="us-east-1"))
+        handler._sqs_clients = {}
+        handler._sqs_client.get_queue_attributes.side_effect = throttled
+        with pytest.raises(HandlerError, match="RequestThrottled"):
             handler._validate_queues()
 
     def test_unexpected_queue_error_is_reported(self):

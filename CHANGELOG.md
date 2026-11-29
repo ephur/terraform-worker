@@ -1,7 +1,6 @@
 # Unreleased
 
 ## Breaking changes
-- The `sqs` handler no longer rejects queues outside the worker's own account and region (#299). Each queue is checked with `GetQueueAttributes` instead of looking for its URL in an unpaginated `ListQueues`, and is sent to in the region its URL names. A bus given by ARN is used in its own region, and a `DescribeEventBus` denied on a bus ARN logs a warning instead of stopping the run. The worker's credentials now need `sqs:GetQueueAttributes` on each queue (in place of `sqs:ListQueues`), for both the legacy and `cloudevents` formats; a role with only `ListQueues` fails the startup check.
 - Removed GCP support (#191). The worker is only used against AWS, and the GCP code had no users while still needing maintenance, tests and the `google-cloud-storage` dependency.
   - The `gcs` backend is gone; `--backend` now only accepts `s3`.
   - The Google authenticator and the special-cased `google` / `google-beta` providers are gone. Those providers can still be configured in `providers`; they are now handled like any other provider by the generic provider, without the worker injecting credentials, region or project.
@@ -32,6 +31,7 @@
   - A failed apply or destroy hook now exits with code 1, like every other phase failure, instead of 2.
 
 ## Bug fixes
+- The `sqs` handler no longer rejects queues outside the worker's own account and region (#299). Each queue is checked with `GetQueueAttributes` instead of looking for its URL in an unpaginated `ListQueues`, and is sent to in the region its URL names. A bus given by ARN is used in its own region, and a `DescribeEventBus` denied on a bus ARN logs a warning instead of stopping the run. `sqs:ListQueues` is no longer used. Grant `sqs:GetQueueAttributes` on each queue so a missing queue stops the run at startup; without it the worker warns and sends anyway.
 - Without `--working-dir`, terraform init/plan/apply, plan JSON output and provider mirroring now run in the resolved temporary working directory instead of `<cwd>/None/...`. The temporary directory is created with `mkdtemp`, so it exists for the whole run, and it is removed at exit (#181).
 - A `.tf` and `.tf.j2` file with the same name now raises the intended "already exists" error instead of `UnboundLocalError` (#182).
 - A failing handler setup or teardown no longer stops the other handlers. Every handler is torn down, a teardown error no longer replaces the run's original failure, and a terminating `HandlerError` in setup or teardown exits with code 1 instead of a traceback. An unexpected (non-`HandlerError`) exception in setup is now logged and the run continues (#188).
