@@ -126,12 +126,12 @@ The chart's tests render it with `helm template` and check the manifests. Run th
 
 ### Datadog
 
-`datadog.enabled` tags everything the Datadog Agent collects from the console's pods: the web pods, the reconcile CronJob's and the migration Job's. The workloads and pods get the [unified service tagging](https://docs.datadoghq.com/getting_started/tagging/unified_service_tagging/) labels: `tags.datadoghq.com/env` from `datadog.env` (left off when empty), `service` from `datadog.service` (`tfworker-console` by default) and `version` from `datadog.version` (the image tag, or the chart's `appVersion`, by default). `datadog.tags` adds your own `key:value` tags through the pods' `ad.datadoghq.com/tags` annotation.
+`datadog.enabled` tags everything the Datadog Agent collects from the console's pods: the web pods, the reconcile CronJob's and the migration Job's. The workloads and pods get the [unified service tagging](https://docs.datadoghq.com/getting_started/tagging/unified_service_tagging/) labels: `tags.datadoghq.com/env` from `datadog.env` (left off when empty), `service` from `datadog.service` (`tfworker-console` by default) and `version` from `datadog.version` (the image tag, or the chart's `appVersion`, by default). `datadog.tags` adds your own `key:value` tags through the pods' `ad.datadoghq.com/tags` annotation; a key given more than once keeps every value. The chart refuses a label value Kubernetes would refuse, such as an image tag with a digest, so set `datadog.version` in that case, quoted. A key you set yourself in `podAnnotations` wins over the chart's.
 
 `datadog.metrics.enabled`, off by default, has the Agent scrape the [metrics](metrics.md) with its `openmetrics` check, through an [Autodiscovery](https://docs.datadoghq.com/containers/kubernetes/integrations/) annotation on the web pods (`ad.datadoghq.com/console.checks`, Agent 7.36 or later). It needs `metrics.mode` `port` or `token`:
 
 - In `port` mode the check reads the separate listener on each pod, with no auth.
-- In `token` mode it reads the console's own port with a metrics-role token, from a Secret named by `datadog.metrics.tokenSecret`. The token never appears in the annotation: it is written as `ENC[k8s_secret@<release namespace>/<name>/<key>]`, so the Agent needs its secret backend set to `/readsecret_multiple_providers.sh` and RBAC to read that Secret.
+- In `token` mode it reads the console's own port with a metrics-role token. Put the whole header value, `Bearer <token>`, in a Secret named by `datadog.metrics.authorizationSecret` (key `authorization` by default): the Agent only resolves a secret when it is a field's entire value. The annotation holds only `ENC[k8s_secret@<release namespace>/<name>/<key>]`, so the Agent needs its secret backend set to `/readsecret_multiple_providers.sh` and RBAC to read that Secret.
 
 ``` yaml
 metrics:

@@ -494,6 +494,33 @@ class TestDatadog:
                 "annotations", {}
             )
 
+    def test_repeated_tag_keys_keep_every_value(self):
+        objects = render(
+            datadog={"enabled": True, "tags": ["team:a", "team:b", "tier:web"]}
+        )
+        _, pod = pods(objects)["web"]
+        tags = json.loads(pod["metadata"]["annotations"]["ad.datadoghq.com/tags"])
+        assert tags == {"team": ["a", "b"], "tier": "web"}
+
+    def test_pod_annotations_win(self):
+        objects = render(
+            metrics={"mode": "port"},
+            podAnnotations={
+                "ad.datadoghq.com/tags": "{}",
+                "ad.datadoghq.com/console.checks": "{}",
+            },
+            datadog={
+                "enabled": True,
+                "tags": ["team:a"],
+                "metrics": {"enabled": True, "extraConfig": None},
+            },
+        )
+        for _, pod in pods(objects).values():
+            annotations = pod["metadata"]["annotations"]
+            assert annotations["ad.datadoghq.com/tags"] == "{}"
+        _, pod = pods(objects)["web"]
+        assert pod["metadata"]["annotations"]["ad.datadoghq.com/console.checks"] == "{}"
+
     def test_scrape_in_token_mode(self):
         result = helm(
             merge(
@@ -504,7 +531,7 @@ class TestDatadog:
                         "enabled": True,
                         "metrics": {
                             "enabled": True,
-                            "tokenSecret": {"name": "console-metrics"},
+                            "authorizationSecret": {"name": "console-metrics"},
                         },
                     },
                 },
@@ -521,7 +548,7 @@ class TestDatadog:
         instance = check(deployment["spec"]["template"])
         assert instance["openmetrics_endpoint"] == "http://%%host%%:8000/metrics"
         assert instance["headers"] == {
-            "Authorization": "Bearer ENC[k8s_secret@tools/console-metrics/token]"
+            "Authorization": "ENC[k8s_secret@tools/console-metrics/authorization]"
         }
 
 
@@ -568,7 +595,7 @@ class TestRefused:
                     "metrics": {"mode": "token"},
                     "datadog": {"enabled": True, "metrics": {"enabled": True}},
                 },
-                "datadog.metrics.tokenSecret.name",
+                "datadog.metrics.authorizationSecret",
             ),
             (
                 {"datadog": {"enabled": True, "tags": ["platform"]}},
@@ -577,6 +604,32 @@ class TestRefused:
             (
                 {"datadog": {"enabled": True, "tags": [":x"]}},
                 "datadog.tags entries are key:value",
+            ),
+            (
+                {"datadog": {"enabled": True, "tags": ["empty:"]}},
+                "datadog.tags entries are key:value",
+            ),
+            (
+                {"datadog": {"enabled": True, "tags": [{"team": "platform"}]}},
+                "strings",
+            ),
+            (
+                {"datadog": {"enabled": True}, "image": {"tag": "1.2@sha256:ab"}},
+                "datadog.version",
+            ),
+            (
+                {"datadog": {"enabled": True, "env": "prod/eu"}},
+                "datadog.env",
+            ),
+            (
+                {
+                    "metrics": {"mode": "port"},
+                    "datadog": {
+                        "enabled": True,
+                        "metrics": {"enabled": True, "metrics": []},
+                    },
+                },
+                "at least one metrics entry",
             ),
         ],
     )

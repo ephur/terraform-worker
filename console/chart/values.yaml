@@ -125,7 +125,7 @@ datadog:
   env: ""
   # defaults to the chart's name, tfworker-console
   service: ""
-  # defaults to the image tag
+  # defaults to the image tag; quote it, so 1.10 isn't read as 1.1
   version: ""
   # "key:value" tags, for example ["team:platform", "cost-center:1234"]
   tags: []
@@ -136,12 +136,12 @@ datadog:
     enabled: false
     namespace: tfworker
     metrics: ["tfworker_console_.*"]
-    # for token mode: a Secret holding a metrics-role API token, which the
-    # Agent reads through its secret backend
-    # (ENC[k8s_secret@<namespace>/<name>/<key>])
-    tokenSecret:
+    # for token mode: a Secret whose key holds the whole Authorization
+    # header, "Bearer <metrics-role API token>", which the Agent reads through
+    # its secret backend (ENC[k8s_secret@<namespace>/<name>/<key>])
+    authorizationSecret:
       name: ""
-      key: token
+      key: authorization
     # merged into the check's instance, for example
     # {min_collection_interval: 60}
     extraConfig: {}
