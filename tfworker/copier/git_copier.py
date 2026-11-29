@@ -69,14 +69,18 @@ class GitCopier(Copier):
     ) -> Tuple[Optional[str], Optional[str]]:
         """_make_clone clones source into the cache, returning its path or the clone error"""
         path = tempfile.mkdtemp(dir=cls._cache_root())
-        exitcode, _, stderr = pipe_exec(
-            re.sub(
-                r"\s+",
-                " ",
-                f"{git_cmd} {git_args} clone {source} --branch {branch} --single-branch {'--depth 1 ' if shallow else ''}./",
-            ),
-            cwd=path,
-        )
+        try:
+            exitcode, _, stderr = pipe_exec(
+                re.sub(
+                    r"\s+",
+                    " ",
+                    f"{git_cmd} {git_args} clone {source} --branch {branch} --single-branch {'--depth 1 ' if shallow else ''}./",
+                ),
+                cwd=path,
+            )
+        except Exception:
+            shutil.rmtree(path, ignore_errors=True)
+            raise
         if exitcode != 0:
             shutil.rmtree(path, ignore_errors=True)
             return None, f"unable to clone {source}, {stderr.decode('utf-8')}"
@@ -84,8 +88,10 @@ class GitCopier(Copier):
 
     @classmethod
     def configure_cache(cls, parent: Union[str, Path, None]) -> None:
-        """configure_cache starts a new clone cache, kept in a directory under parent"""
+        """configure_cache starts a new clone cache under parent, removing the previous one"""
         with cls._cache_guard:
+            if cls._cache_dir is not None:
+                shutil.rmtree(cls._cache_dir, ignore_errors=True)
             cls._clones.clear()
             cls._cache_parent = parent
             cls._cache_dir = None
