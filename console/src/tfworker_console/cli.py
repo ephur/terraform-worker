@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import sys
 from dataclasses import asdict
@@ -13,7 +14,7 @@ from sqlalchemy.exc import DBAPIError
 from tfworker.util.duration import parse_duration
 from uvicorn.config import STARTUP_FAILURE
 
-from . import db, version
+from . import db, logs, version
 from .app import create_app
 from .auth import (
     METRICS_ROLE,
@@ -32,29 +33,37 @@ from .security import sign_out_everywhere
 from .settings import ConfigError, ConsoleSettings, load_settings
 from .stores import load_stores
 
-
-def _database_problem(error: DBAPIError) -> str:
-    """The driver's first line; SQLAlchemy's own message adds the SQL and a link."""
-    lines = str(error.orig or error).strip().splitlines() or [type(error).__name__]
-    message = lines[0]
-    missing_table = "no such table" in message or (
-        type(error.orig).__name__ == "UndefinedTable"
-    )
-    if missing_table:
-        message += "; run `tfworker-console db upgrade` first"
-    return message
+log = logging.getLogger("tfworker_console.cli")
 
 
 class ConsoleGroup(click.Group):
-    """Reports configuration and database errors as one line, exit 1."""
+    """
+    Sets up logging for every command, and logs a configuration or database
+    error, or any other a command raised, as one record before exiting 1.
+    Usage errors stay click's own.
+    """
 
     def invoke(self, ctx):
         try:
-            return super().invoke(ctx)
+            ctx.obj = logs.configure(logs.load_log_settings())
         except ConfigError as e:
-            raise click.ClickException(f"configuration: {e}") from None
+            logs.configure()
+            log.error(f"configuration: {e}")
+            ctx.exit(1)
+        try:
+            return super().invoke(ctx)
+        except (click.ClickException, click.exceptions.Exit, click.Abort):
+            raise
+        except ConfigError as e:
+            log.error(f"configuration: {e}")
         except DBAPIError as e:
-            raise click.ClickException(f"database: {_database_problem(e)}") from None
+            log.error(
+                f"database: {logs.describe(e)}",
+                extra={"error_type": type(e).__name__},
+            )
+        except Exception as e:
+            logs.failure(log, f"{ctx.invoked_subcommand} failed", e)
+        ctx.exit(1)
 
 
 @click.group(cls=ConsoleGroup)
@@ -93,10 +102,21 @@ def serve(host, port, reload, demo) -> None:
         # twice, and a setting broken while reloading is still a traceback.
         create_app(settings)
         uvicorn.run(
-            APP, factory=True, host=settings.host, port=settings.port, reload=True
+            APP,
+            factory=True,
+            host=settings.host,
+            port=settings.port,
+            reload=True,
+            log_config=click.get_current_context().obj,
         )
         return
-    config = uvicorn.Config(APP, factory=True, host=settings.host, port=settings.port)
+    config = uvicorn.Config(
+        APP,
+        factory=True,
+        host=settings.host,
+        port=settings.port,
+        log_config=click.get_current_context().obj,
+    )
     # build the app before serving, so a bad setting is reported, not raised
     # from inside the server's startup
     config.load()
@@ -141,10 +161,7 @@ def reconcile(stores, rebuild) -> None:
         # nothing to read, and nothing is forgotten: reconciling an empty list
         # would drop every store's projection. Exit 0, so a scheduled
         # reconcile on a console still being set up doesn't fail every run.
-        click.echo(
-            "warning: TFWORKER_CONSOLE_STORES_FILE is not set; nothing to reconcile",
-            err=True,
-        )
+        log.warning("TFWORKER_CONSOLE_STORES_FILE is not set; nothing to reconcile")
         click.echo("[]")
         return
     configured = load_stores(settings.stores_file)
@@ -200,7 +217,7 @@ def users() -> None:
 
 @users.command("create")
 @click.argument("username")
-@click.option("--role", type=ROLE, required=True)
+@click.option("--role", type=ROLE, required=True, help="viewer, operator or admin")
 @click.option(
     "--group",
     "groups",
@@ -246,8 +263,13 @@ def users_create(username, role, groups, break_glass, totp, password) -> None:
 
 @users.command("grant")
 @click.argument("username")
-@click.option("--role", type=ROLE, required=True)
-@click.option("--group", "groups", multiple=True)
+@click.option("--role", type=ROLE, required=True, help="viewer, operator or admin")
+@click.option(
+    "--group",
+    "groups",
+    multiple=True,
+    help="Only in this deployment group (repeatable)",
+)
 @click.option("--replace", is_flag=True, help="Drop the account's other roles first")
 def users_grant(username, role, groups, replace) -> None:
     """Give a local account a role, on every group or only some."""
@@ -268,7 +290,7 @@ def users_grant(username, role, groups, replace) -> None:
 
 @users.command("set-password")
 @click.argument("username")
-@click.password_option(prompt="New password")
+@click.password_option(prompt="New password", help="Prompted when not given")
 def users_set_password(username, password) -> None:
     """Set a password; this also lifts a lockout and ends open sessions."""
     with _sessions(load_settings())() as session:
@@ -313,6 +335,7 @@ def users_sign_out(username) -> None:
 
 @users.command("list")
 def users_list() -> None:
+    """List local and SSO accounts with their grants."""
     with _sessions(load_settings())() as session:
         for user in session.scalars(select(db.User).order_by(db.User.username)):
             grants = ", ".join(
@@ -343,9 +366,14 @@ def tokens() -> None:
     required=True,
     help="metrics makes a token that can only scrape /metrics",
 )
-@click.option("--group", "groups", multiple=True)
+@click.option(
+    "--group",
+    "groups",
+    multiple=True,
+    help="Only in this deployment group (repeatable)",
+)
 @click.option("--expires-in", default=None, help="A duration such as 90d")
-@click.option("--created-by", default="cli")
+@click.option("--created-by", default="cli", help="Recorded as the token's creator")
 def tokens_create(name, role, groups, expires_in, created_by) -> None:
     """Create a token; it is shown once."""
     settings = load_settings()
@@ -384,6 +412,7 @@ def tokens_create(name, role, groups, expires_in, created_by) -> None:
 @tokens.command("revoke")
 @click.argument("name")
 def tokens_revoke(name) -> None:
+    """Revoke a token; integrations using it are refused at once."""
     with _sessions(load_settings())() as session:
         row = session.get(db.ApiToken, name)
         if row is None:
@@ -395,6 +424,7 @@ def tokens_revoke(name) -> None:
 
 @tokens.command("list")
 def tokens_list() -> None:
+    """List tokens with their roles and expiry; never the tokens themselves."""
     with _sessions(load_settings())() as session:
         for row in session.scalars(select(db.ApiToken).order_by(db.ApiToken.name)):
             expires = row.expires_at.isoformat() if row.expires_at else "never"
