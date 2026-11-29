@@ -346,6 +346,11 @@ class CLIOptionsTerraform(FreezableBaseModel):
         json_schema_extra={"env": "WORKER_STREAM_OUTPUT"},
         description="Stream the output from terraform command",
     )
+    module_mirror: bool = Field(
+        False,
+        json_schema_extra={"env": "WORKER_MODULE_MIRROR"},
+        description="Fetch git:: module sources for terraform get through one local git mirror per repository per run (needs git 2.31 or newer)",
+    )
     color: bool = Field(
         False,
         json_schema_extra={"env": "WORKER_COLOR"},
