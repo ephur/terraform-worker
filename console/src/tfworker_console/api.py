@@ -33,7 +33,8 @@ def get_scope(
     definitions: str = Query(
         "",
         max_length=200,
-        description="Only definitions whose name matches this regular expression",
+        description="Only definitions whose name matches this regular expression "
+        "(RE2 syntax, matched anywhere in the name)",
     ),
 ) -> Scope:
     # the screens' pickers send an empty value for "all"
@@ -46,6 +47,10 @@ def get_scope(
         definition_pattern=definitions or None,
     )
     scope.match_definitions(session)
+    if scope.definition_error and request.url.path.startswith("/api/"):
+        raise HTTPException(
+            422, f"definitions is not a valid pattern: {scope.definition_error}"
+        )
     return scope
 
 

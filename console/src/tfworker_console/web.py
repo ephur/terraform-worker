@@ -1,5 +1,6 @@
 """Server-rendered screens, one per API view, refreshed in place with htmx."""
 
+from dataclasses import replace
 from datetime import datetime
 from importlib import resources
 from typing import Optional
@@ -195,15 +196,7 @@ def _deployment_section(session, scope, now, scoped, matched, health, needle) ->
     A deployment scope still lists its siblings, so another can be picked.
     """
     if scope.deployments:
-        siblings = Scope(
-            scope.stores,
-            groups=scope.groups,
-            resolver=scope.resolver,
-            allowed=scope.allowed,
-            definition_pattern=scope.definition_pattern,
-            definition_names=scope.definition_names,
-        )
-        summaries = queries.deployments(session, siblings, now)
+        summaries = queries.deployments(session, replace(scope, deployments=[]), now)
     else:
         summaries = queries.deployments(session, scope, now, scoped)
     owners = {(h.store, h.deployment) for h in matched}

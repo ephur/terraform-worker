@@ -421,12 +421,14 @@ query parameters, repeatable, to narrow it; the picker at the top of each
 screen sets them, and htmx swaps the content in place.
 
 `definitions` narrows every view to definitions whose name matches a
-regular expression (Python syntax, matched anywhere in the name,
-case-sensitive, up to 200 characters), such as `^net` or `dns|vpc`. Type it
-in the Definitions field beside the pickers. It follows navigation like the
-pickers and shows in the filter bar; a pattern that doesn't compile matches
-nothing, and the filter bar shows why. Deployments and runs are kept when
-they hold a matching definition.
+regular expression ([RE2 syntax](https://github.com/google/re2/wiki/Syntax),
+matched anywhere in the name, case-sensitive, up to 200 characters), such as
+`^net` or `dns|vpc`. RE2 runs in linear time, so no pattern can stall the
+console; it has no backreferences or lookarounds. Type it in the Definitions
+field beside the pickers. It follows navigation like the pickers and shows in
+the filter bar. On the screens, a pattern that doesn't compile matches nothing
+and the filter bar shows why; the API answers 422. Deployments and runs are
+kept when they hold a matching definition.
 
 | Screen | API | Shows |
 |---|---|---|

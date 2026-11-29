@@ -5,15 +5,15 @@ Each function takes a session and a `Scope` and returns the API's response
 models, which the JSON API serves as they are and the screens render.
 """
 
-import re
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Dict, List, Literal, Optional, Set, Tuple
 
+import re2
 from pydantic import BaseModel
-from sqlalchemy import and_, exists, false, select, tuple_, union
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, exists, false, or_, select, tuple_, union
+from sqlalchemy.orm import Session, aliased
 from tfworker.backends.lock import LockInfo, WorkerLease
 
 from . import db
@@ -98,16 +98,24 @@ class Scope:
         if model is db.Definition:
             return db.Definition.name.in_(names)
         if model is db.Deployment:
-            return exists().where(
-                db.Definition.store == model.store,
-                db.Definition.deployment == deployment,
-                db.Definition.name.in_(names),
+            return or_(
+                exists().where(
+                    db.Definition.store == model.store,
+                    db.Definition.deployment == deployment,
+                    db.Definition.name.in_(names),
+                ),
+                exists().where(
+                    db.Status.store == model.store,
+                    db.Status.deployment == deployment,
+                    db.Status.definition.in_(names),
+                ),
             )
         if model is db.Run:
+            part = aliased(db.RunDefinition)
             return exists().where(
-                db.RunDefinition.store == model.store,
-                db.RunDefinition.record_id == model.record_id,
-                db.RunDefinition.definition.in_(names),
+                part.store == model.store,
+                part.record_id == model.record_id,
+                part.definition.in_(names),
             )
         return model.definition.in_(names)
 
@@ -115,18 +123,22 @@ class Scope:
         """Resolves ``definition_pattern`` to the definition names it matches."""
         if not self.definition_pattern:
             return
+        # RE2 matches in linear time, so no pattern can stall the console
+        options = re2.Options()
+        options.log_errors = False
         try:
-            pattern = re.compile(self.definition_pattern)
-        except re.error as error:
-            self.definition_error = str(error)
+            pattern = re2.compile(self.definition_pattern, options=options)
+        except re2.error as error:
+            reason = error.args[0] if error.args else error
+            if isinstance(reason, bytes):
+                reason = reason.decode(errors="replace")
+            self.definition_error = str(reason)
             self.definition_names = set()
             return
         known = union(
             select(db.Definition.name),
             select(db.Status.definition),
-            select(db.Plan.definition),
-            select(db.Lock.definition),
-            select(db.RunDefinition.definition),
+            select(db.AuditEntry.definition),
         )
         self.definition_names = {
             name for name in session.scalars(known) if pattern.search(name)
@@ -488,12 +500,7 @@ def deployments(
 def groups(session: Session, scope: Scope, now: datetime) -> List[GroupView]:
     """Every group in sort order with its policy, members and health counts."""
     # a group scope picks which groups are listed; each lists all its members
-    unscoped = Scope(
-        scope.stores,
-        scope.deployments,
-        resolver=scope.resolver,
-        allowed=scope.allowed,
-    )
+    unscoped = replace(scope, groups=[])
     members: Dict[str, List[DeploymentSummary]] = defaultdict(list)
     for summary in deployments(session, unscoped, now):
         members[summary.group].append(summary)

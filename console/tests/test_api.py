@@ -1,4 +1,5 @@
 import os
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -1113,10 +1114,29 @@ class TestDefinitionPattern:
         assert client.get("/api/v1/plans?definitions=nomatch").json() == []
 
     def test_a_bad_pattern_matches_nothing_and_says_why(self, client):
-        body = client.get("/api/v1/fleet?definitions=(").json()
-        assert sum(body["counts"].values()) == 0
+        response = client.get("/api/v1/fleet?definitions=(")
+        assert response.status_code == 422
+        assert "missing )" in response.json()["detail"]
         page = client.get("/?definitions=(").text
-        assert 'class="chip chip-bad"' in page and "invalid: missing )" in page
+        assert 'class="chip chip-bad"' in page
+        assert '<span id="definitions-error" role="alert">invalid: missing ): (' in page
+        assert 'aria-invalid="true"' in page
+        assert "Every reported definition is ok." not in page
+
+    def test_backtracking_patterns_stay_fast(self, client):
+        started = time.monotonic()
+        body = client.get("/api/v1/fleet?definitions=(\\w+)+!").json()
+        assert time.monotonic() - started < 2
+        assert sum(body["counts"].values()) == 0
+
+    def test_runs_take_both_definition_filters(self, client):
+        runs = client.get("/api/v1/runs?definitions=^dns$&definition=dns&store=prod")
+        assert [r["record_id"] for r in runs.json()] == ["R5", "R2", "R6"]
+        assert client.get("/api/v1/runs?definitions=vpc&definition=dns").json() == []
+
+    def test_groups_narrow(self, client):
+        (unassigned,) = client.get("/api/v1/groups?definitions=^vpc$").json()
+        assert sum(unassigned["counts"].values()) == 1
         long = "a" * 201
         assert client.get(f"/api/v1/fleet?definitions={long}").status_code == 422
 
