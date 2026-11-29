@@ -1,7 +1,9 @@
 """The schema stays generic: it renders for every engine the console may run on."""
 
 import io
+import os
 import re
+import time
 
 import pytest
 from alembic import command
@@ -139,3 +141,42 @@ class TestKeyString:
         assert ks.process_bind_param(None, DIALECTS["mysql"]) is None
         assert ks.process_result_value(b"\xc3\xa9", DIALECTS["mysql"]) == "é"
         assert ks.process_result_value("é", DIALECTS["sqlite"]) == "é"
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TFWORKER_CONSOLE_TEST_DATABASE_URL"),
+    reason="needs a database server shared by several connections",
+)
+def test_replicas_take_turns_migrating():  # pragma: no cover
+    from concurrent.futures import ThreadPoolExecutor
+
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import event, text
+
+    from tfworker_console.db import engine_for
+    from tfworker_console.migrate import upgrade
+
+    url = os.environ["TFWORKER_CONSOLE_TEST_DATABASE_URL"]
+    first = engine_for(url)
+    with first.begin() as connection:
+        Base.metadata.drop_all(connection)
+        connection.execute(text("DROP TABLE IF EXISTS alembic_version"))
+
+    def replica(_):
+        engine = engine_for(url)
+
+        # a slow commit gives a waiting replica the chance to read a version
+        # that is not committed yet
+        @event.listens_for(engine, "commit")
+        def slow_commit(connection):
+            time.sleep(0.3)
+
+        upgrade(engine)
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(replica, range(4)))
+
+    head = ScriptDirectory.from_config(alembic_config(first)).get_current_head()
+    with first.connect() as connection:
+        version = connection.execute(text("SELECT version_num FROM alembic_version"))
+        assert version.scalar_one() == head

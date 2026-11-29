@@ -19,7 +19,7 @@ from sqlalchemy import (
     create_engine,
     event,
 )
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -308,7 +308,11 @@ PROJECTION = (
 
 def engine_for(url: str) -> Engine:
     try:
-        engine = create_engine(url, future=True)
+        options = {}
+        if make_url(url).get_backend_name() in ("mysql", "mariadb"):
+            # MySQL closes connections idle past its wait_timeout
+            options["pool_pre_ping"] = True
+        engine = create_engine(url, future=True, **options)
     except ArgumentError as e:
         # SQLAlchemy's messages here don't repeat the URL, which can hold a
         # password

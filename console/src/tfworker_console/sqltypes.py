@@ -1,8 +1,8 @@
 """
 Column types shared by the models and the migrations.
 
-The console runs on any database SQLAlchemy supports; Postgres and SQLite are
-tested. Types that need a per-engine form are declared here once, so a model
+The console runs on any database SQLAlchemy supports; MySQL, Postgres and
+SQLite are tested. Types that need a per-engine form are declared here once, so a model
 and its migration never disagree.
 """
 
