@@ -2,6 +2,7 @@ import os
 import platform
 import re
 import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -75,7 +76,7 @@ class TestGitCopier:
             )
             assert (
                 mocked.call_args.args[0]
-                == f"git clone {spath} --branch foo --single-branch ./"
+                == f"git clone {spath} --branch foo --single-branch --depth 1 ./"
             )
             assert os.path.isfile(f"{dpath}/test.tf")
 
@@ -185,10 +186,12 @@ class TestGitCopier:
         assert (tmp_path / "kept" / ".github" / "workflow.yml").is_file()
         assert not (tmp_path / "sub" / ".github").exists()
         assert (tmp_path / "sub" / "a.tf").is_file()
-        (clone,) = Path(GitCopier._cache_root()).iterdir()
-        assert (clone / ".git" / "HEAD").is_file()
-        assert (clone / ".github" / "workflow.yml").is_file()
-        assert (clone / "a" / ".github" / "keep").is_file()
+        clones = list(Path(GitCopier._cache_root()).iterdir())
+        assert len(clones) == 2
+        for clone in clones:
+            assert (clone / ".git" / "HEAD").is_file()
+            assert (clone / ".github" / "workflow.yml").is_file()
+            assert (clone / "a" / ".github" / "keep").is_file()
 
     def test_clone_key_includes_git_cmd_and_args(self, tmp_path):
         source = _make_repo(tmp_path / "repo")
@@ -267,6 +270,79 @@ class TestGitCopier:
         assert mocked.call_count == 1
         for n in range(8):
             assert (tmp_path / f"d{n}" / "a.tf").is_file()
+
+    def test_shallow_unless_git_reaches_the_definition(self, tmp_path):
+        source = _make_repo(tmp_path / "repo")
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec", side_effect=mock_pipe_exec_clone
+        ) as mocked:
+            GitCopier(str(source), destination=str(tmp_path / "a")).copy(sub_path="a")
+            GitCopier(str(source), destination=str(tmp_path / "r")).copy(
+                reset_repo=True
+            )
+            GitCopier(str(source), destination=str(tmp_path / "root")).copy()
+            for n, sub_path in enumerate([".", "./", "a/.."]):
+                GitCopier(str(source), destination=str(tmp_path / f"dot{n}")).copy(
+                    sub_path=sub_path
+                )
+
+        commands = [c.args[0] for c in mocked.call_args_list]
+        assert commands == [
+            f"git clone {source} --branch master --single-branch --depth 1 ./",
+            f"git clone {source} --branch master --single-branch ./",
+        ]
+
+    def test_shallow_clone_failure_retries_full(self, tmp_path):
+        source = _make_repo(tmp_path / "repo")
+
+        def no_shallow(cmd, cwd):
+            if "--depth" in cmd:
+                return (128, b"", b"dumb http transport does not support shallow")
+            return mock_pipe_exec_clone(cmd, cwd)
+
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec", side_effect=no_shallow
+        ) as mocked:
+            GitCopier(str(source), destination=str(tmp_path / "a")).copy(sub_path="a")
+            GitCopier(str(source), destination=str(tmp_path / "b")).copy(sub_path="b")
+
+        assert mocked.call_count == 2
+        assert (tmp_path / "b" / "b.tf").is_file()
+
+    def test_real_git_clones(self, tmp_path, monkeypatch):
+        """a shallow clone for a sub_path, the full history when .git is copied"""
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        repo = tmp_path / "upstream"
+        (repo / "mod").mkdir(parents=True)
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(git[:3] + ["init", "-q"], check=True)
+        subprocess.run(git + ["checkout", "-q", "-b", "master"], check=True)
+        for n in range(2):
+            (repo / "mod" / "main.tf").write_text(f"# {n}")
+            subprocess.run(git + ["add", "-A"], check=True)
+            subprocess.run(git + ["commit", "-q", "-m", str(n)], check=True)
+            subprocess.run(git + ["tag", "-a", f"v{n}", "-m", str(n)], check=True)
+        url = repo.as_uri()
+
+        GitCopier(url, destination=str(tmp_path / "tag")).copy(
+            branch="v0", sub_path="mod"
+        )
+        assert (tmp_path / "tag" / "main.tf").read_text() == "# 0"
+
+        GitCopier(url, destination=str(tmp_path / "sub")).copy(sub_path="mod")
+        GitCopier(url, destination=str(tmp_path / "root")).copy()
+
+        assert (tmp_path / "sub" / "main.tf").read_text() == "# 1"
+        assert not (tmp_path / "sub" / ".git").exists()
+        log = subprocess.run(
+            ["git", "-C", str(tmp_path / "root"), "rev-list", "--count", "HEAD"],
+            capture_output=True,
+            check=True,
+        )
+        assert log.stdout.strip() == b"2"
+        shallow = list(Path(GitCopier._cache_root()).glob("*/.git/shallow"))
+        assert len(shallow) == 2
 
     def test_configure_cache(self, tmp_path):
         parent = tmp_path / "not" / "yet"

@@ -169,6 +169,7 @@ worker terraform [OPTIONS] DEPLOYMENT
 | `--init-failures` / `--no-init-failures` | `WORKER_INIT_FAILURES` | `--init-failures` | Stop initializing remaining definitions when a definition fails to prepare or init |
 | `--limit` (repeatable) | `WORKER_LIMIT` |  | Limit operations to a single definition |
 | `--lock-timeout` | `WORKER_LOCK_TIMEOUT` |  | How long terraform retries a held state lock, such as 90s or 10m (passed as -lock-timeout to plan, apply and destroy) |
+| `--module-mirror` / `--no-module-mirror` | `WORKER_MODULE_MIRROR` | `--no-module-mirror` | Fetch git:: module sources for terraform get through one local git mirror per repository per run (needs git 2.31 or newer) |
 | `--plan` / `--no-plan` | `WORKER_PLAN` | `--no-plan` | Create a terraform plan |
 | `--plan-destroy` / `--no-plan-destroy` | `WORKER_PLAN_DESTROY` | `--no-plan-destroy` | Create a destroy plan (mutually exclusive with --plan) |
 | `--plan-failures` / `--no-plan-failures` | `WORKER_PLAN_FAILURES` | `--plan-failures` | Stop planning remaining definitions when a plan error occurs (exit code 1) |
