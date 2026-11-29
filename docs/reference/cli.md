@@ -104,7 +104,7 @@ worker plans discard [OPTIONS] DEPLOYMENT PLAN_IDS
 | Option | Environment variable | Default | Description |
 | --- | --- | --- | --- |
 | `--definition` / `-d` |  |  | Only look for the plans in this definition |
-| `--reason` |  |  | Why the plans are discarded |
+| `--reason` |  | required | Why the plans are discarded |
 
 ### worker plans gc
 

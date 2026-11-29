@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Literal, Optional
 
 import botocore.exceptions
-from pydantic import ValidationError, field_validator
+from pydantic import Field, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import exc as sa
 from tfworker.util import log as worker_log
@@ -65,8 +65,16 @@ class LogSettings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix=ENV_PREFIX, extra="ignore")
 
-    log_format: LogFormat = "json"
-    log_level: LogLevel = "INFO"
+    log_format: LogFormat = Field(
+        "json",
+        description="`json`: one JSON record per line; `text`: lines of time, "
+        "level, logger and message.",
+    )
+    log_level: LogLevel = Field(
+        "INFO",
+        description="Any case. Libraries (boto, httpx) log at `WARN` and up "
+        "unless the level is lower.",
+    )
 
     @field_validator("log_format", "log_level", mode="before")
     @classmethod

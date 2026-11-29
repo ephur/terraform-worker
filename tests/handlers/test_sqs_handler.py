@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
 import tfworker.report.events as events
@@ -11,6 +12,7 @@ from tfworker.custom_types import TerraformAction, TerraformStage
 from tfworker.definitions import Definition
 from tfworker.exceptions import HandlerError
 from tfworker.handlers import QueueRule, SQSConfig, SQSHandler
+from tfworker.handlers.sqs import bus_region, queue_region
 
 
 class TestSQSHandlerTargetQueues:
@@ -397,4 +399,132 @@ class TestCloudEventsDelivery:
         ):
             handler.send(_event())
         assert len(_messages(sqs, kept)) == 1
+        put.assert_called_once()
+
+
+class TestSQSHandlerTargets:
+    @pytest.mark.parametrize(
+        "url, region",
+        [
+            ("https://sqs.us-west-2.amazonaws.com/123456789012/q", "us-west-2"),
+            ("https://sqs.cn-north-1.amazonaws.com.cn/123456789012/q", "cn-north-1"),
+            (
+                "https://vpce-1a2b.sqs.eu-west-1.vpce.amazonaws.com/123456789012/q",
+                "eu-west-1",
+            ),
+            ("https://ap-south-1.queue.amazonaws.com/123456789012/q", "ap-south-1"),
+            ("https://queue.amazonaws.com/123456789012/q", "us-east-1"),
+            (
+                "https://sqs-fips.us-gov-west-1.amazonaws.com/123456789012/q",
+                "us-gov-west-1",
+            ),
+            ("https://sqs.us-east-2.api.aws/123456789012/q", "us-east-2"),
+            ("https://sqs.internal.example.com/123456789012/q", None),
+            ("http://localhost:4566/000000000000/q", None),
+        ],
+    )
+    def test_queue_region(self, url, region):
+        assert queue_region(url) == region
+
+    @pytest.mark.parametrize(
+        "bus, region",
+        [
+            (None, None),
+            ("tfworker", None),
+            ("arn:aws:events:eu-west-1:123456789012:event-bus/tfworker", "eu-west-1"),
+            ("arn:aws:events", None),
+        ],
+    )
+    def test_bus_region(self, bus, region):
+        assert bus_region(bus) == region
+
+    def test_queue_in_another_region(self, aws_events):
+        far = boto3.client("sqs", region_name="eu-west-1")
+        url = far.create_queue(QueueName="far")["QueueUrl"]
+        handler = SQSHandler(SQSConfig(format="cloudevents", queues=[url]))
+        handler.send(_event())
+        assert handler._queue_client(url).meta.region_name == "eu-west-1"
+        assert len(_messages(far, url)) == 1
+        assert handler._queue_client(url) is handler._queue_client(url)
+
+    def test_missing_queue_names_the_reason(self, aws_events):
+        sqs, _ = aws_events
+        url = sqs.create_queue(QueueName="here")["QueueUrl"]
+        missing = "https://sqs.us-east-1.amazonaws.com/123456789012/missing"
+        with pytest.raises(HandlerError) as raised:
+            SQSHandler(SQSConfig(queues=[url, missing]))
+        assert f"{missing} (not found)" in str(raised.value)
+        assert url not in str(raised.value)
+
+    def test_denied_queue_is_sent_to_anyway(self):
+        denied = ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "no"}}, "GetQueueAttributes"
+        )
+        handler = SQSHandler.__new__(SQSHandler)
+        handler.config = SQSConfig(queues=["https://sqs.us-east-1.amazonaws.com/1/q"])
+        handler._sqs_client = MagicMock(meta=MagicMock(region_name="us-east-1"))
+        handler._sqs_clients = {}
+        handler._sqs_client.get_queue_attributes.side_effect = denied
+        with patch("tfworker.handlers.sqs.log.warn") as warn:
+            handler._validate_queues()
+        assert "sending anyway" in warn.call_args[0][0]
+
+    def test_other_queue_errors_are_reported(self):
+        throttled = ClientError(
+            {"Error": {"Code": "RequestThrottled", "Message": "slow"}},
+            "GetQueueAttributes",
+        )
+        handler = SQSHandler.__new__(SQSHandler)
+        handler.config = SQSConfig(queues=["https://sqs.us-east-1.amazonaws.com/1/q"])
+        handler._sqs_client = MagicMock(meta=MagicMock(region_name="us-east-1"))
+        handler._sqs_clients = {}
+        handler._sqs_client.get_queue_attributes.side_effect = throttled
+        with pytest.raises(HandlerError, match="RequestThrottled"):
+            handler._validate_queues()
+
+    def test_unexpected_queue_error_is_reported(self):
+        handler = SQSHandler.__new__(SQSHandler)
+        handler.config = SQSConfig(queues=["https://sqs.us-east-1.amazonaws.com/1/q"])
+        handler._sqs_client = MagicMock(meta=MagicMock(region_name="us-east-1"))
+        handler._sqs_clients = {}
+        handler._sqs_client.get_queue_attributes.side_effect = RuntimeError("boom")
+        with pytest.raises(HandlerError, match="boom"):
+            handler._validate_queues()
+
+    def _bus_handler(self, bus, error):
+        handler = SQSHandler.__new__(SQSHandler)
+        handler.config = SQSConfig(format="cloudevents", event_bus=bus)
+        handler._events_client = MagicMock(meta=MagicMock(region_name="us-east-1"))
+        handler._events_clients = {}
+        handler._events_client.describe_event_bus.side_effect = error
+        return handler
+
+    def test_denied_bus_arn_is_published_to_anyway(self):
+        arn = "arn:aws:events:us-east-1:210987654321:event-bus/central"
+        denied = ClientError(
+            {"Error": {"Code": "AccessDeniedException", "Message": "no"}},
+            "DescribeEventBus",
+        )
+        handler = self._bus_handler(arn, denied)
+        with patch("tfworker.handlers.sqs.log.warn") as warn:
+            handler._validate_event_bus()
+        assert arn in warn.call_args[0][0]
+
+    def test_denied_bus_name_fails(self):
+        denied = ClientError(
+            {"Error": {"Code": "AccessDeniedException", "Message": "no"}},
+            "DescribeEventBus",
+        )
+        with pytest.raises(HandlerError, match="tfworker not available"):
+            self._bus_handler("tfworker", denied)._validate_event_bus()
+
+    def test_bus_in_another_region(self, aws_events):
+        far = boto3.client("events", region_name="eu-west-1")
+        arn = far.create_event_bus(Name="far")["EventBusArn"]
+        handler = SQSHandler(SQSConfig(format="cloudevents", event_bus=arn))
+        assert handler._bus_client().meta.region_name == "eu-west-1"
+        with patch.object(
+            handler._bus_client(), "put_events", wraps=handler._bus_client().put_events
+        ) as put:
+            handler.send(_event())
         put.assert_called_once()
