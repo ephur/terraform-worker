@@ -394,18 +394,6 @@ class CLIOptionsTerraform(FreezableBaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def refuse_intent(cls, values):
-        # a job still setting it would otherwise save plans a later run applies
-        if os.environ.get("WORKER_INTENT"):
-            raise ValueError(
-                "WORKER_INTENT is no longer supported: a check run that must not "
-                "be applied should not save plans with --backend-plans, and a "
-                "config template can gate reporting: (see docs/reporting.md)"
-            )
-        return values
-
-    @model_validator(mode="before")
-    @classmethod
     def normalize_target(cls, values):
         if "target" in values and isinstance(values["target"], str):
             values["target"] = [

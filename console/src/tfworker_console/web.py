@@ -163,8 +163,6 @@ def fleet_page(
     now: datetime = Depends(get_now),
     unreported: bool = False,
 ):
-    # links from before drifted and pending became changes
-    health = {"drifted": "changes", "pending": "changes"}.get(health, health)
     if health not in queries.HEALTH_ORDER:
         health = None
     scoped = queries.definition_healths(session, scope, now)

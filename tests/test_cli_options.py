@@ -244,11 +244,6 @@ class TestCLIOptionsTerraform:
         with pytest.raises(ValueError):
             c.CLIOptionsTerraform(apply=True, destroy=True)
 
-    def test_a_job_still_setting_intent_is_refused(self, monkeypatch):
-        monkeypatch.setenv("WORKER_INTENT", "drift")
-        with pytest.raises(ValueError, match="WORKER_INTENT is no longer supported"):
-            c.CLIOptionsTerraform()
-
     def test_validate_terraform_bin(self, mocker, mock_click_context):
         mocker.patch("shutil.which", return_value="./terraform")
         mocker.patch("tfworker.cli_options.os.access", return_value=True)

@@ -249,17 +249,6 @@ class TestMergeStatus:
             "x": 1
         }
 
-    def test_an_older_workers_drift_is_dropped(self):
-        run, result = _run(plan="succeeded", changes=CHANGES)
-        data = json.loads(
-            merge_status(None, run, result, T0).model_dump_json(by_alias=True)
-        )
-        data["drift"] = {"run_id": "old", "at": T0.isoformat()}
-        status = DefinitionStatus.model_validate(data)
-        later, later_result = _run("r2", T0 + timedelta(hours=1), plan="succeeded")
-        merged = merge_status(status, later, later_result, T0)
-        assert "drift" not in json.loads(merged.model_dump_json(by_alias=True))
-
     def test_older_run_does_not_move_status_back(self):
         newer, newer_result = _run(
             "new", T0 + timedelta(hours=1), plan="succeeded", changes=CHANGES

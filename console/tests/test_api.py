@@ -849,11 +849,6 @@ class TestScreens:
         assert "<dt>Last plan</dt>" in dns and "Pending plan" not in dns
         net = page[page.index("/definitions/net") :]
         assert "<dt>Pending plan</dt>" in net[: net.index("</article>")]
-        # links from before drifted and pending became changes
-        for old in ("drifted", "pending"):
-            assert client.get(f"/?health={old}").text.count("<article") == (
-                page.count("<article")
-            )
 
     def test_fleet_lists_ok_definitions_only_when_asked(self, client):
         default = client.get("/").text
