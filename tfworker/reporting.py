@@ -22,7 +22,6 @@ when it is absent::
     reporting:
       resources: true        # record changed resource addresses in run records
       state_serials: true    # read state lineage and serial around plan and apply
-      tracked_ref: origin/main   # default: the remote's default branch
 """
 
 import json
@@ -282,7 +281,7 @@ class RunRecorder(PhaseListener):
             return None
 
     def _provenance(self) -> Provenance:
-        return run_provenance(self.app_state, self.options.tracked_ref)
+        return run_provenance(self.app_state)
 
     def _record(self, results) -> RunRecord:
         tf = self.app_state.terraform_options

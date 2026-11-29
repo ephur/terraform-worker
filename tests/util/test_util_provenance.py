@@ -38,54 +38,31 @@ class TestRepositoryState:
     def test_not_a_repo(self, tmp_path):
         assert repository_state(tmp_path) is None
 
-    def test_on_tracked_ref(self, repo):
-        state = repository_state(repo, "main")
+    def test_clean_checkout(self, repo):
+        state = repository_state(repo)
         assert len(state.sha) == 40
         assert state.branch == "main"
         assert state.dirty is False
-        assert state.tracked_ref == "main"
-        assert state.on_tracked_ref is True
+        assert "tracked_ref" not in state.model_dump()
 
     def test_temp_branch_with_changes(self, repo):
         git(repo, "checkout", "-q", "-b", "temp")
-        (repo / "worker.yaml").write_text("changed: true\n")
-        git(repo, "commit", "-q", "-am", "two")
         (repo / "worker.yaml").write_text("dirty: true\n")
-        state = repository_state(repo, "main")
+        state = repository_state(repo)
         assert state.branch == "temp"
         assert state.dirty is True
-        assert state.on_tracked_ref is False
 
     def test_untracked_files_are_dirty(self, repo):
         (repo / "new.tf").write_text("")
-        assert repository_state(repo, "main").dirty is True
-
-    def test_no_remote_default(self, repo):
-        state = repository_state(repo)
-        assert state.tracked_ref is None
-        assert state.on_tracked_ref is None
+        assert repository_state(repo).dirty is True
 
     def test_detached_head(self, repo):
         git(repo, "checkout", "-q", "--detach")
-        assert repository_state(repo, "main").branch is None
-
-    def test_unknown_tracked_ref(self, repo):
-        assert repository_state(repo, "nope").on_tracked_ref is None
+        assert repository_state(repo).branch is None
 
     def test_git_missing(self, tmp_path, mocker):
         mocker.patch("subprocess.run", side_effect=FileNotFoundError("git"))
         assert repository_state(tmp_path) is None
-
-    def test_merge_base_error(self, repo, mocker):
-        real = subprocess.run
-
-        def run(args, **kwargs):
-            if "merge-base" in args:
-                raise subprocess.TimeoutExpired(args, 10)
-            return real(args, **kwargs)
-
-        mocker.patch("subprocess.run", side_effect=run)
-        assert repository_state(repo, "main").on_tracked_ref is None
 
 
 def write_manifest(target, modules):

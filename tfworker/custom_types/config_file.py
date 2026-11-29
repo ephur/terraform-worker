@@ -115,10 +115,6 @@ class ReportingOptions(FreezableBaseModel):
     state_serials: bool = Field(
         True, description="Read state lineage and serial around plan and apply"
     )
-    tracked_ref: Optional[str] = Field(
-        None,
-        description="The ref provenance compares HEAD with; the remote's default branch when unset",
-    )
     status_retries: int = Field(
         5, ge=1, description="Attempts at a status update another run raced"
     )

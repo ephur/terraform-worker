@@ -474,18 +474,6 @@
           "default": null,
           "title": "Dirty"
         },
-        "on_tracked_ref": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "On Tracked Ref"
-        },
         "sha": {
           "anyOf": [
             {
@@ -497,18 +485,6 @@
           ],
           "default": null,
           "title": "Sha"
-        },
-        "tracked_ref": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Tracked Ref"
         }
       },
       "title": "RepositoryState",

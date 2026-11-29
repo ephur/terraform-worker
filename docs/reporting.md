@@ -7,7 +7,6 @@ terraform:
   reporting:
     resources: true           # record changed resource addresses in run records
     state_serials: true       # read state lineage and serial around plan and apply
-    tracked_ref: origin/main  # default: the remote's default branch
     status_retries: 5
 ```
 
@@ -55,7 +54,7 @@ The worker can't reliably know why a plan was made: people validate locally with
 
 - labels from `--run-label key=value` (repeatable or comma separated; `WORKER_RUN_LABELS`), such as `origin=ci` or `origin=laptop`
 - where plans are kept: `backend`, a `local` plan file path, or only for the `run`
-- the git commit and branch of the checkout holding the config, whether it has local changes (untracked files included), and whether the commit is on the tracked ref (local git data only; nothing is fetched)
+- the git commit and branch of the checkout holding the config, and whether it has local changes (untracked files included), from local git data only
 - each module's source: `git` (with the ref asked for and the commit fetched; nothing is fetched to compare it with a branch), `registry` (with version), `bundled` (a path inside the definition or inside a fetched module), or `local` (a path outside the definition, such as a mounted module checkout)
 - the worker and terraform versions, host and user
 

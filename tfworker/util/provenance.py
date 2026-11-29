@@ -35,13 +35,10 @@ def _git(cwd: Path, *args: str) -> Optional[str]:
     return proc.stdout.strip()
 
 
-def repository_state(
-    path: Path, tracked_ref: Optional[str] = None
-) -> Optional[RepositoryState]:
+def repository_state(path: Path) -> Optional[RepositoryState]:
     """
-    Describe the git checkout at `path`: its commit, branch, whether it has
-    local changes, and whether its commit is on the tracked ref (by default
-    the remote's default branch, such as origin/main).
+    Describe the git checkout at `path`: its commit, branch, and whether it
+    has local changes.
 
     Only local git data is used; nothing is fetched.
     """
@@ -50,35 +47,10 @@ def repository_state(
         return None
     branch = _git(path, "rev-parse", "--abbrev-ref", "HEAD")
     status = _git(path, "status", "--porcelain")
-    if tracked_ref is None:
-        tracked_ref = _git(path, "rev-parse", "--abbrev-ref", "origin/HEAD")
-    on_tracked = None
-    if tracked_ref:
-        try:
-            proc = subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(path),
-                    "merge-base",
-                    "--is-ancestor",
-                    "HEAD",
-                    tracked_ref,
-                ],
-                capture_output=True,
-                timeout=GIT_TIMEOUT,
-                check=False,
-            )
-            if proc.returncode in (0, 1):
-                on_tracked = proc.returncode == 0
-        except (OSError, subprocess.SubprocessError) as e:
-            log.debug(f"unable to compare HEAD with {tracked_ref}: {e}")
     return RepositoryState(
         sha=sha,
         branch=None if branch == "HEAD" else branch,
         dirty=None if status is None else bool(status),
-        tracked_ref=tracked_ref or None,
-        on_tracked_ref=on_tracked,
     )
 
 
@@ -195,7 +167,7 @@ def plan_storage(app_state) -> str:
     return "run"
 
 
-def run_provenance(app_state, tracked_ref: Optional[str] = None) -> Provenance:
+def run_provenance(app_state) -> Provenance:
     """Observable facts about the current run, for run records and plan manifests."""
     from tfworker.cli_options import parse_labels
 
@@ -206,7 +178,7 @@ def run_provenance(app_state, tracked_ref: Optional[str] = None) -> Provenance:
         config_files = [config_files]
     repo = None
     if config_files:
-        repo = repository_state(Path(config_files[0]).resolve().parent, tracked_ref)
+        repo = repository_state(Path(config_files[0]).resolve().parent)
     version = getattr(app_state, "terraform_version", None)
     if isinstance(version, tuple):
         version = ".".join(str(part) for part in version)
