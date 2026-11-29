@@ -42,7 +42,10 @@ class GitCopier(Copier):
         if "reset_repo" in kwargs and kwargs["reset_repo"]:
             reset_repo = kwargs["reset_repo"]
 
-        clone = self._clone(git_cmd, git_args, branch)
+        # .git reaches the definition only when the repository root is copied
+        # without reset_repo, and hooks there may read its history
+        shallow = bool(sub_path) or bool(reset_repo)
+        clone = self._clone(git_cmd, git_args, branch, shallow)
         source_path = f"{clone}/{sub_path}"
         self.check_conflicts(source_path)
         shutil.copytree(
@@ -52,9 +55,9 @@ class GitCopier(Copier):
             ignore=_skip_repo_files(source_path) if reset_repo else None,
         )
 
-    def _clone(self, git_cmd: str, git_args: str, branch: str) -> str:
+    def _clone(self, git_cmd: str, git_args: str, branch: str, shallow: bool) -> str:
         """_clone returns this run's clone of the source branch, cloning it on first use"""
-        key = (self._source, branch, git_cmd, git_args)
+        key = (self._source, branch, git_cmd, git_args, shallow)
         path, error = GitCopier._clones.get(key, lambda: GitCopier._make_clone(*key))
         if error is not None:
             raise RuntimeError(error)
@@ -62,7 +65,7 @@ class GitCopier(Copier):
 
     @classmethod
     def _make_clone(
-        cls, source: str, branch: str, git_cmd: str, git_args: str
+        cls, source: str, branch: str, git_cmd: str, git_args: str, shallow: bool
     ) -> Tuple[Optional[str], Optional[str]]:
         """_make_clone clones source into the cache, returning its path or the clone error"""
         path = tempfile.mkdtemp(dir=cls._cache_root())
@@ -70,7 +73,7 @@ class GitCopier(Copier):
             re.sub(
                 r"\s+",
                 " ",
-                f"{git_cmd} {git_args} clone {source} --branch {branch} --single-branch ./",
+                f"{git_cmd} {git_args} clone {source} --branch {branch} --single-branch {'--depth 1 ' if shallow else ''}./",
             ),
             cwd=path,
         )
