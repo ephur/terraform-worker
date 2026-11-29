@@ -65,7 +65,11 @@ def git_module_urls(definition_dir: str) -> Set[str]:
     """Return the repository URLs ending in .git of the git:: module sources in a directory's .tf files"""
     urls = set()
     for path in sorted(Path(definition_dir).glob("*.tf")):
-        parsed = _load_tf_file(str(path)) or {}
+        try:
+            parsed = _load_tf_file(str(path)) or {}
+        except Exception as e:
+            log.debug(f"not reading module sources from {path}: {e}")
+            continue
         for block in parsed.get("module", []):
             for body in block.values():
                 url = _repository_url(body.get("source"))

@@ -57,6 +57,8 @@ class TestGitModuleUrls:
             "hashicorp/consul/aws",
         )
         (d / "broken.tf").write_text("module {{{")
+        (d / "chars.tf").write_text("@@@ \x00")
+        (d / "binary.tf").write_bytes(b"\xff\xfe")
         (d / "nested").mkdir()
         (d / "nested" / "x.tf").write_text(
             'module "n" {\n  source = "git::https://example.com/nested.git"\n}\n'
