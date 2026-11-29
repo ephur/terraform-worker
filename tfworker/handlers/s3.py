@@ -25,7 +25,7 @@ from tfworker.util.plan_manifest import (
     new_manifest,
     refusal,
 )
-from tfworker.util.provenance import current_run_id, run_provenance
+from tfworker.util.provenance import current_run_id, plan_module_sources, run_provenance
 
 from .base import BaseConfig, BaseHandler
 from .registry import HandlerRegistry
@@ -429,7 +429,13 @@ class S3Handler(BaseHandler):
         )
         return True
 
-    def _post_plan(self, definition: str, result: "TerraformResult", **kwargs):
+    def _post_plan(
+        self,
+        definition: "Definition",
+        result: "TerraformResult",
+        working_dir: Optional[str] = None,
+        **kwargs,
+    ):
         """
         Upload the plan to the backend. Its manifest is written first, so a
         plan object is never found without one.
@@ -446,7 +452,7 @@ class S3Handler(BaseHandler):
                 and planfile.stat().st_size > 0
                 and result.exit_code == 2
             ):
-                self._write_manifest(definition, planfile, remotefile)
+                self._write_manifest(definition, planfile, remotefile, working_dir)
                 if self._s3_put_plan(planfile, remotefile):
                     log.info(
                         f"remote planfile uploaded: {planfile} -> s3://{self.bucket}/{remotefile}"
@@ -464,10 +470,15 @@ class S3Handler(BaseHandler):
             logfile.unlink()
 
     def _write_manifest(
-        self, definition: "Definition", planfile: Path, remotefile: str
+        self,
+        definition: "Definition",
+        planfile: Path,
+        remotefile: str,
+        working_dir: Optional[str] = None,
     ) -> None:
         """Record the plan about to be uploaded, superseding a pending one it replaces."""
         name = definition.name
+        modules = plan_module_sources(definition, working_dir)
         slot = self._slot(remotefile)
         if not slot.legacy and not slot.unreadable:
             self._retire(
@@ -494,6 +505,7 @@ class S3Handler(BaseHandler):
             state=self._location(name),
             provenance=self._provenance,
             base_state_version_id=version_id,
+            module_sources=modules,
         )
         key = self.store.record_key(name, manifest.plan_id)
         try:

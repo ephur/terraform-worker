@@ -140,6 +140,19 @@ def module_sources(target_dir: Path) -> List[ModuleSource]:
     return out
 
 
+def plan_module_sources(
+    definition, working_dir: Optional[str]
+) -> Optional[List[ModuleSource]]:
+    """The module sources for a plan manifest, or None when they can't be read."""
+    if working_dir is None:
+        return None
+    try:
+        return module_sources(definition.get_target_path(working_dir))
+    except Exception as e:
+        log.warn(f"unable to read the module sources of {definition.name}: {e}")
+        return None
+
+
 _generated_run_id: Optional[str] = None
 _run_id_lock = threading.Lock()
 

@@ -35,7 +35,7 @@ from tfworker.util.plan_manifest import (
     new_manifest,
     refusal,
 )
-from tfworker.util.provenance import current_run_id, run_provenance
+from tfworker.util.provenance import current_run_id, plan_module_sources, run_provenance
 
 from .base import BaseConfig, BaseHandler
 from .registry import HandlerRegistry
@@ -112,7 +112,7 @@ class LocalPlanHandler(BaseHandler):
     ) -> None:
         handler = self.execution_functions.get(action, {}).get(stage)
         if handler is not None:
-            handler(definition, result)
+            handler(definition, result, working_dir=working_dir)
 
     @staticmethod
     def _now() -> datetime:
@@ -133,7 +133,9 @@ class LocalPlanHandler(BaseHandler):
             log.warn(f"unable to mark plan manifest {key} {status}: {e}")
             return None
 
-    def _post_plan(self, definition: "Definition", result) -> None:
+    def _post_plan(
+        self, definition: "Definition", result, working_dir: Optional[str] = None
+    ) -> None:
         if not self._local():
             return
         planfile = Path(definition.plan_file)
@@ -162,6 +164,7 @@ class LocalPlanHandler(BaseHandler):
             or bool(getattr(options, "plan_destroy", False)),
             state=self._location(definition.name),
             provenance=self._provenance,
+            module_sources=plan_module_sources(definition, working_dir),
         )
         try:
             self._store.write(key, manifest)
@@ -177,10 +180,12 @@ class LocalPlanHandler(BaseHandler):
             return None
         return location if isinstance(location, BackendLocation) else None
 
-    def _pre_destroy(self, definition: "Definition", result) -> None:
+    def _pre_destroy(self, definition: "Definition", result, **kwargs) -> None:
         self._pre_apply(definition, result, destroy=True)
 
-    def _pre_apply(self, definition: "Definition", result, destroy=False) -> None:
+    def _pre_apply(
+        self, definition: "Definition", result, destroy=False, **kwargs
+    ) -> None:
         if not self._local():
             return
         planfile = Path(definition.plan_file)
@@ -236,7 +241,7 @@ class LocalPlanHandler(BaseHandler):
         with self._lock:
             self._taken[definition.name] = (key, taken)
 
-    def _post_apply(self, definition: "Definition", result) -> None:
+    def _post_apply(self, definition: "Definition", result, **kwargs) -> None:
         self._finish(definition.name, "applied")
         store = self._backend_store()
         if store is not None:
@@ -248,7 +253,7 @@ class LocalPlanHandler(BaseHandler):
                 f"the state was changed by run {self.run_id}",
             )
 
-    def _apply_failed(self, definition: "Definition", result) -> None:
+    def _apply_failed(self, definition: "Definition", result, **kwargs) -> None:
         if result is not None and getattr(result, "outside_terraform", False) is True:
             self._finish(
                 definition.name, "pending", reason="released: terraform did not start"

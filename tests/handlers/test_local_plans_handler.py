@@ -27,6 +27,27 @@ def make_plan(path: Path, content="v1") -> Path:
     return path
 
 
+def install_modules(target: Path) -> Path:
+    modules = target / ".terraform" / "modules"
+    modules.mkdir(parents=True)
+    (modules / "modules.json").write_text(
+        json.dumps(
+            {
+                "Modules": [
+                    {"Key": "", "Source": "", "Dir": "."},
+                    {
+                        "Key": "vpc",
+                        "Source": "registry.terraform.io/acme/vpc/aws",
+                        "Version": "1.2.0",
+                        "Dir": ".terraform/modules/vpc",
+                    },
+                ]
+            }
+        )
+    )
+    return target
+
+
 def result(code=2):
     r = MagicMock()
     r.exit_code = code
@@ -107,6 +128,29 @@ class TestPlan:
         assert m.run_id == "run-a"
         assert m.state.state_key == "prefix/net/terraform.tfstate"
         assert m.base_serial == 2
+
+    def test_records_the_modules_the_plan_was_made_with(self, app_state, tmp_path):
+        d = MagicMock()
+        d.name = "net"
+        d.plan_file = str(make_plan(tmp_path / "net.tfplan"))
+        d.get_target_path.return_value = install_modules(tmp_path / "work/net")
+        handler(app_state).execute(
+            TerraformAction.PLAN,
+            TerraformStage.POST,
+            "dep",
+            d,
+            str(tmp_path / "work"),
+            result(),
+        )
+        [vpc] = manifest_of(d).module_sources
+        assert (vpc.key, vpc.kind, vpc.ref) == ("vpc", "registry", "1.2.0")
+
+    def test_no_working_dir_leaves_modules_unrecorded(self, app_state, tmp_path):
+        d = MagicMock()
+        d.name = "net"
+        d.plan_file = str(make_plan(tmp_path / "net.tfplan"))
+        handler(app_state)._post_plan(d, result())
+        assert manifest_of(d).module_sources is None
 
     def test_no_changes_supersedes_an_old_manifest(self, app_state, planned):
         Path(planned.plan_file).unlink()

@@ -13,7 +13,14 @@ from typing import List, Literal, Optional
 
 from pydantic import Field, field_validator
 
-from .models import BackendLocation, ChangeSummary, Provenance, _Model, _utc
+from .models import (
+    BackendLocation,
+    ChangeSummary,
+    ModuleSource,
+    Provenance,
+    _Model,
+    _utc,
+)
 
 PLAN_SCHEMA = "tfworker.plan/v1"
 
@@ -67,6 +74,8 @@ class PlanManifest(_Model):
     sha256: str
     size: int
     changes: Optional[ChangeSummary] = None
+    # None in manifests from workers that did not record them
+    module_sources: Optional[List[ModuleSource]] = None
     created_at: datetime
     expires_at: Optional[datetime] = None
     status: PlanStatus = "pending"
