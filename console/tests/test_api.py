@@ -819,6 +819,7 @@ class TestScreens:
                     last_seen=NOW,
                 )
             )
+            session.flush()
             session.add(
                 db.Definition(
                     store="dev", deployment="alpha", name="net", last_seen=NOW
