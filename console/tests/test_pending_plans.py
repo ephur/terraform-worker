@@ -462,8 +462,8 @@ class TestScreens:
         assert "From the run" not in modules
 
     def test_older_manifests_take_modules_from_the_run(
-        self, three, client
-    ):  # noqa: F811
+        self, three, client  # noqa: F811
+    ):
         page = client.get("/plans/prod/plan-2").text
         modules = page[page.index('id="modules-title"') : page.index("siblings-title")]
         assert "From the run that made the plan" in modules
