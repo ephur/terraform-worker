@@ -2,7 +2,7 @@ import pytest
 from sqlalchemy import func, select, text
 from test_actions import client  # noqa: F401
 from test_actions import world  # noqa: F401
-from test_actions import ADMIN, HOUR, NOW, manifest
+from test_actions import ADMIN, GROUPS, HOUR, NOW, manifest
 from test_reconcile import aws  # noqa: F401
 from test_reconcile import engine  # noqa: F401
 from test_reconcile import sessions  # noqa: F401
@@ -58,14 +58,14 @@ def resource_rows(sessions, plan_id=None):  # noqa: F811
         return [(r.plan_id, r.address, r.action) for r in session.scalars(query)]
 
 
-def record(run_id, definition="network", local=False, apply=None):
+def record(run_id, definition="network", local=False, apply=None, deployment="east"):
     phases = {"plan": PhaseResult(action="plan", status="succeeded")}
     if apply:
         phases["apply"] = PhaseResult(action="apply", status=apply[0], reason=apply[1])
     return RunRecord(
-        record_id=f"rec-{run_id}",
+        record_id=f"rec-{deployment}-{run_id}",
         run_id=run_id,
-        deployment="east",
+        deployment=deployment,
         status="succeeded",
         started_at=NOW - 2 * HOUR,
         finished_at=NOW - HOUR,
@@ -74,7 +74,8 @@ def record(run_id, definition="network", local=False, apply=None):
             DefinitionResult(
                 definition=definition,
                 state=BackendLocation(
-                    backend="s3", state_key=f"tf/east/{definition}/terraform.tfstate"
+                    backend="s3",
+                    state_key=f"tf/{deployment}/{definition}/terraform.tfstate",
                 ),
                 phases=phases,
                 tags=[LOCAL_MODULE_TAG] if local else [],
@@ -89,7 +90,7 @@ def put_record(world, run):  # noqa: F811
     put(
         world.s3,
         "state",
-        f"tf/east/_tfworker/runs/{run.record_id}.json",
+        f"tf/{run.deployment}/_tfworker/runs/{run.record_id}.json",
         run.model_dump_json(by_alias=True),
     )
 
@@ -310,7 +311,8 @@ class TestQueries:
             view = queries.plan(session, Scope(), "prod", "plan-2", NOW)
             assert queries.plan(session, Scope(), "prod", "nope", NOW) is None
             assert queries.plan_changes(session, Scope(), "prod", "nope") is None
-            assert queries._plan_run(session, "prod", None, "network") == (None, None)
+            row = session.get(db.Plan, ("prod", "plan-2"))
+            assert queries._plan_run(session, Scope(), row, None) == (None, None)
             riskiest = queries.plan_changes(session, Scope(), "prod", "plan-1", 2)
         assert view.local_modules and view.run.run_id == "run-plan-2"
         assert [c.address for c in riskiest] == [
@@ -319,11 +321,66 @@ class TestQueries:
         ]
 
     def test_scope_hides_plans(self, three, sessions):  # noqa: F811
+        sandbox = Scope(resolver=GROUPS, allowed={"Sandbox"})
         with sessions() as session:
             assert (
                 queries.plan(session, Scope(stores=["dev"]), "prod", "plan-1", NOW)
                 is None
             )
+            assert queries.plan(session, sandbox, "prod", "plan-1", NOW) is None
+            assert queries.plan_changes(session, sandbox, "prod", "plan-1") is None
+            assert queries.plans(session, sandbox, NOW, q="aws") == []
+            shown = queries.plan_page(session, sandbox, NOW)
+        assert (shown.total, shown.pending, shown.with_siblings) == (0, 0, 0)
+
+    def test_run_ids_reused_in_other_deployments(self, three, sessions):  # noqa: F811
+        world = three  # noqa: F811
+        # the same run id in another deployment, newer and with local modules
+        other = record("run-plan-1", local=True, deployment="west")
+        other.started_at = NOW - HOUR / 2
+        put_record(world, other)
+        put_record(world, record("run-plan-1", definition="dns"))
+        world.reconcile()
+        with sessions() as session:
+            view = queries.plan(session, Scope(), "prod", "plan-1", NOW)
+            rows = queries.plans(session, Scope(), NOW, local_modules=True)
+        # the record with a part for this definition, in this deployment
+        assert view.run.deployment == "east"
+        assert not view.local_modules
+        assert [p.plan_id for p in rows] == ["plan-2"]
+
+    def test_over_ttl_and_expired(self, three, sessions):  # noqa: F811
+        world = three  # noqa: F811
+        world.add_plan(
+            planned(
+                "plan-old",
+                definition="cdn",
+                created=NOW - 30 * HOUR,
+                plan_key="tf/east/cdn/terraform.tfplan",
+            )
+        )
+        world.add_plan(
+            planned(
+                "plan-lapsed",
+                definition="edge",
+                expires_at=NOW - HOUR,
+                plan_key="tf/east/edge/terraform.tfplan",
+            )
+        )
+        world.reconcile()
+        with sessions() as session:
+            found = queries.plans(session, Scope(resolver=GROUPS), NOW, over_ttl=True)
+            shown = queries.plan_page(
+                session, Scope(resolver=GROUPS), NOW, status="applied"
+            )
+        assert sorted(p.plan_id for p in found) == ["plan-lapsed", "plan-old"]
+        # the counts are over pending plans whatever the status filter
+        assert (shown.total, shown.pending, shown.over_ttl) == (0, 5, 2)
+
+    def test_siblings_of_a_plan_not_pending(self, three, sessions):  # noqa: F811
+        with sessions() as session:
+            view = queries.plan(session, Scope(), "prod", "plan-0", NOW)
+        assert [s.siblings for s in view.siblings] == [1, 1]
 
     def test_definition_lists_every_pending_plan(self, three, sessions):  # noqa: F811
         world = three  # noqa: F811

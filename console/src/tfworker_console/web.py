@@ -280,22 +280,28 @@ def plans_page(
     now: datetime = Depends(get_now),
 ):
     status = None if status in ("", "all") else status
-    shown = queries.plan_page(
-        session,
-        scope,
-        now,
-        status,
-        q,
-        siblings,
-        deletes,
-        over_ttl,
-        local_modules,
-        limit=None,
-    )
+
+    def shown_page(number: int) -> queries.PlanPage:
+        return queries.plan_page(
+            session,
+            scope,
+            now,
+            status,
+            q,
+            siblings,
+            deletes,
+            over_ttl,
+            local_modules,
+            offset=(number - 1) * PLANS_PAGE_SIZE,
+            limit=PLANS_PAGE_SIZE,
+        )
+
+    shown = shown_page(page)
     pages = max(1, -(-shown.total // PLANS_PAGE_SIZE))
-    page = min(page, pages)
+    if page > pages:
+        page = pages
+        shown = shown_page(page)
     start = (page - 1) * PLANS_PAGE_SIZE
-    shown.plans = shown.plans[start : start + PLANS_PAGE_SIZE]
     return _render(
         request,
         "plans.html",

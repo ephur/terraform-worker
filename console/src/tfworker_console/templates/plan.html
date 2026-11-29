@@ -60,7 +60,7 @@
       {% else %}
       <div class="verdict">
         {% if p.expired %}<span class="pill h-failing">expired</span><span>The worker refuses plans past their expiry.</span>
-        {% elif view.last_check and view.last_check.outcome == 'unchanged' %}<span class="pill h-ok">current</span><span>Made against serial <b class="mono">{{ p.base_serial if p.base_serial is not none else '?' }}</b>. A re-check by {{ view.last_check.actor }} at {{ view.last_check.at.strftime('%Y-%m-%d %H:%M') }} found the state unchanged.</span>
+        {% elif view.last_check and view.last_check.outcome == 'unchanged' %}<span class="pill s-skipped">re-checked</span><span>Made against serial <b class="mono">{{ p.base_serial if p.base_serial is not none else '?' }}</b>. A re-check by {{ view.last_check.actor }} at {{ view.last_check.at.strftime('%Y-%m-%d %H:%M') }} found the state unchanged then; the state may have moved since. The worker checks again before applying.</span>
         {% else %}<span class="pill h-pending">not checked</span><span>Made against serial <b class="mono">{{ p.base_serial if p.base_serial is not none else '?' }}</b>{% if view.base_lineage %} of lineage <code>{{ view.base_lineage[:8] }}…</code>{% endif %}. Re-check compares it with the state now; the worker checks again before applying.</span>{% endif %}
       </div>
       {% endif %}

@@ -17,6 +17,7 @@ branch_labels = None
 depends_on = None
 
 COUNTS = ("add", "change", "destroy", "import")
+BATCH = 500
 
 
 def _action(actions, importing):
@@ -47,6 +48,12 @@ def upgrade() -> None:
             ),
         )
     op.create_index(op.f("ix_plans_run_id"), "plans", ["run_id"], unique=False)
+    op.create_index(
+        "ix_audit_log_target",
+        "audit_log",
+        ["action", "store", "target"],
+        unique=False,
+    )
     op.create_table(
         "plan_resources",
         sa.Column("store", sa.String(length=128), nullable=False),
@@ -86,16 +93,7 @@ def _backfill() -> None:
         sa.column("address", sa.String),
         sa.column("action", sa.String),
     )
-    rows = bind.execute(
-        sa.select(
-            plans.c.store,
-            plans.c.plan_id,
-            plans.c.deployment,
-            plans.c.status,
-            plans.c.body,
-        )
-    ).all()
-    for store, plan_id, deployment, status, body in rows:
+    for store, plan_id, deployment, status, body in _batches(bind, plans):
         changes = body.get("changes") or {}
         changed = changes.get("resources") or []
         expires_at = body.get("expires_at")
@@ -130,8 +128,30 @@ def _backfill() -> None:
         )
 
 
+def _batches(bind, plans, size=BATCH):
+    """Every plan's key, status and body, a batch at a time."""
+    columns = (
+        plans.c.store,
+        plans.c.plan_id,
+        plans.c.deployment,
+        plans.c.status,
+        plans.c.body,
+    )
+    after = None
+    while True:
+        query = sa.select(*columns).order_by(plans.c.store, plans.c.plan_id).limit(size)
+        if after is not None:
+            query = query.where(sa.tuple_(plans.c.store, plans.c.plan_id) > after)
+        rows = bind.execute(query).all()
+        yield from rows
+        if len(rows) < size:
+            return
+        after = (rows[-1][0], rows[-1][1])
+
+
 def downgrade() -> None:
     op.drop_table("plan_resources")
+    op.drop_index("ix_audit_log_target", table_name="audit_log")
     op.drop_index(op.f("ix_plans_run_id"), table_name="plans")
     with op.batch_alter_table("plans") as batch:
         for name in ("resource",) + tuple(reversed(COUNTS)):

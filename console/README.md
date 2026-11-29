@@ -270,6 +270,11 @@ every row can be rebuilt from the stores.
     tfworker-console reconcile --store prod  # one store
     tfworker-console reconcile --rebuild     # empty the projection, then reconcile
 
+Migrations fill new columns from the rows already projected. When a schema
+was migrated with offline SQL, or console pods of an older version kept
+writing during a rolling upgrade, run `reconcile --rebuild` afterwards so
+every row is projected by the new version.
+
 While serving, the console reconciles every `TFWORKER_CONSOLE_RECONCILE_INTERVAL`
 seconds (300 by default, 0 turns it off). Deployments are found by listing the
 segment where `{deployment}` sits, and that segment is the deployment's
@@ -427,6 +432,9 @@ screen sets them, and htmx swaps the content in place.
 | `/definitions/{name}` | `GET /api/v1/definitions/{name}` and `.../timeline` | one definition across deployments: health, every pending plan with the newest one's riskiest changes, previews, lock, recent runs, module versions and skew, and a timeline of phases and plan changes |
 | `/plans` | `GET /api/v1/plans` | plan manifests grouped by deployment, pending ones by default, 50 to a page; filtered by `status`, `definition`, `q` (a definition name, or part of a resource address a pending plan changes), `siblings`, `deletes`, `over_ttl` and `local_modules` |
 | `/plans/{store}/{plan_id}` | `GET /api/v1/plans/{store}/{plan_id}` | one plan: the resources it changes grouped by action (replace, delete, update, create, import), its base serial and last re-check, how its apply ended, provenance, history, and its sibling plans |
+| `/locks` | `GET /api/v1/locks` | held locks; `live` when the holder's lease is fresh, `stale` when it stopped or, without a lease, after `TFWORKER_CONSOLE_LOCK_STALE_AFTER` seconds (7200) |
+| `/runs` | `GET /api/v1/runs`, `GET /api/v1/runs/{store}/{record_id}` | run records, and the full record |
+| `/tracking/local-modules` | `GET /api/v1/tracking/local-modules` | the weekly share of applies that used a module from a local path |
 
 Several runs can each leave a pending plan for the same definition against
 the same state. These are siblings: any one of them can be applied, and
@@ -434,9 +442,6 @@ applying it makes the worker mark the rest stale. The screens badge each
 plan with its sibling count, and list a definition's pending plans together.
 Plans show resource addresses and actions only; the worker records no
 attribute values.
-| `/locks` | `GET /api/v1/locks` | held locks; `live` when the holder's lease is fresh, `stale` when it stopped or, without a lease, after `TFWORKER_CONSOLE_LOCK_STALE_AFTER` seconds (7200) |
-| `/runs` | `GET /api/v1/runs`, `GET /api/v1/runs/{store}/{record_id}` | run records, and the full record |
-| `/tracking/local-modules` | `GET /api/v1/tracking/local-modules` | the weekly share of applies that used a module from a local path |
 
 Health is worst first. A definition is *failing* when its newest failure is
 newer than its newest successful plan or apply, *drifted* while a drift check
