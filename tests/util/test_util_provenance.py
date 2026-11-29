@@ -43,7 +43,7 @@ class TestRepositoryState:
         assert len(state.sha) == 40
         assert state.branch == "main"
         assert state.dirty is False
-        assert "tracked_ref" not in state.model_dump()
+        assert set(state.model_dump()) == {"sha", "branch", "dirty"}
 
     def test_temp_branch_with_changes(self, repo):
         git(repo, "checkout", "-q", "-b", "temp")
