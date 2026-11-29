@@ -1071,12 +1071,13 @@ def plan(
     ).first()
 
     run, part = _plan_run(session, scope, row, row.run_id)
-    if body.get("module_sources") is not None:
+    if isinstance(body.get("module_sources"), list):
         modules, modules_from = body["module_sources"], "manifest"
-    elif part is not None and part.module_sources is not None:
+    elif part is not None and part.module_sources:
         modules, modules_from = part.module_sources, "run"
     else:
         modules, modules_from = [], "none"
+    modules = [m for m in modules if isinstance(m, dict)]
     return PlanDetail(
         plan=view,
         base_lineage=body.get("base_lineage"),
@@ -1234,21 +1235,13 @@ def definition(
                 db.Plan.store == health.store,
                 db.Plan.deployment == health.deployment,
                 db.Plan.definition == name,
+                *scope.where(db.Plan),
             )
             .order_by(db.Plan.created_at.desc(), db.Plan.plan_id)
         )
         pending = [
-            p
-            for p in (
-                _plan_view(row, now, scope)
-                for row in session.scalars(
-                    plans.where(
-                        db.Plan.status == "pending",
-                        or_(db.Plan.storage.is_(None), db.Plan.storage != "preview"),
-                    )
-                )
-            )
-            if not p.expired
+            _plan_view(row, now, scope)
+            for row in session.scalars(plans.where(*_applicable(now)))
         ]
         previews = [
             _plan_view(row, now, scope)
@@ -1276,6 +1269,7 @@ def definition(
                     db.RunDefinition.store == health.store,
                     db.RunDefinition.definition == name,
                     db.RunDefinition.deployment == health.deployment,
+                    *scope.where(db.RunDefinition),
                 )
                 .order_by(
                     db.RunDefinition.started_at.desc(),

@@ -492,6 +492,51 @@ class TestDefinition:
         assert "modules" not in body
         assert "modules" not in by[("prod", "alpha")]
 
+    def test_a_busy_deployment_does_not_crowd_out_a_quiet_one(self, client, sessions):
+        with sessions() as session:
+            for n in range(12):
+                at = NOW - MINUTE * (n + 1)
+                session.add(
+                    db.Run(
+                        store="prod",
+                        record_id=f"busy-{n:02}",
+                        run_id=f"busy-{n:02}",
+                        deployment="beta-us",
+                        status="succeeded",
+                        started_at=at,
+                        finished_at=at,
+                        body={"actions": ["plan"], "definitions": []},
+                    )
+                )
+                session.add(
+                    db.RunDefinition(
+                        store="prod",
+                        record_id=f"busy-{n:02}",
+                        definition="net",
+                        deployment="beta-us",
+                        started_at=at,
+                        phases={},
+                        module_sources=[],
+                        tags=[],
+                        local_modules=False,
+                    )
+                )
+            session.commit()
+        with sessions() as session:
+            view = queries.definition(session, Scope(), "net", NOW, 3600, recent=3)
+            prod = queries.definition(
+                session, Scope(stores=["prod"]), "net", NOW, 3600, recent=3
+            )
+        by = {(d.health.store, d.health.deployment): d for d in view.deployments}
+        assert [r.record_id for r in by[("prod", "beta-us")].recent_runs] == [
+            "busy-00",
+            "busy-01",
+            "busy-02",
+        ]
+        assert [r.record_id for r in by[("prod", "alpha")].recent_runs] == ["R1", "R0"]
+        assert by[("dev", "sandbox")].recent_runs
+        assert {d.health.store for d in prod.deployments} == {"prod"}
+
     def test_unknown_is_404(self, client):
         assert client.get("/api/v1/definitions/nope").status_code == 404
         assert client.get("/definitions/nope").status_code == 404
@@ -695,7 +740,7 @@ class TestScreens:
         [
             ("/", "failing"),
             ("/", "(beta)"),
-            ("/definitions/net", "Activity"),
+            ("/definitions/net", "run-R1"),
             ("/plans", "P1"),
             ("/plans?status=pending", "P2"),
             ("/locks", "person@laptop"),

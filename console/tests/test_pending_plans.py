@@ -7,7 +7,12 @@ from test_reconcile import aws  # noqa: F401
 from test_reconcile import engine  # noqa: F401
 from test_reconcile import sessions  # noqa: F401
 from tfworker.report import ChangeSummary, DefinitionResult, PhaseResult, RunRecord
-from tfworker.report.models import LOCAL_MODULE_TAG, BackendLocation, ResourceChange
+from tfworker.report.models import (
+    LOCAL_MODULE_TAG,
+    BackendLocation,
+    ModuleSource,
+    ResourceChange,
+)
 
 from tfworker_console import db, plans, queries
 from tfworker_console.migrate import upgrade
@@ -78,6 +83,11 @@ def record(run_id, definition="network", local=False, apply=None, deployment="ea
                     state_key=f"tf/{deployment}/{definition}/terraform.tfstate",
                 ),
                 phases=phases,
+                module_sources=(
+                    [ModuleSource(key="dev", source="../../dev", kind="local")]
+                    if local
+                    else []
+                ),
                 tags=[LOCAL_MODULE_TAG] if local else [],
             )
         ],
@@ -456,10 +466,19 @@ class TestScreens:
         world.reconcile()
         page = client.get("/plans/prod/plan-1").text
         modules = page[page.index('id="modules-title"') : page.index("siblings-title")]
-        assert "git::https://example.com/vpc.git?ref=main@main" in modules
+        assert "<code>git::https://example.com/vpc.git?ref=main</code>" in modules
         assert "abcdef0123" in modules and "local paths" in modules
         assert "aws_nat_gateway.b" not in modules
         assert "From the run" not in modules
+        body = client.get("/api/v1/plans/prod/plan-1").json()
+        assert body["modules_from"] == "manifest" and body["local_modules"] is True
+        assert [m["key"] for m in body["module_sources"]] == ["vpc", "dev"]
+
+    def test_a_manifest_with_no_modules(self, world, client):  # noqa: F811
+        world.add_plan(planned(module_sources=[]))
+        world.reconcile()
+        page = client.get("/plans/prod/plan-1").text
+        assert "The plan uses no modules." in page
 
     def test_older_manifests_take_modules_from_the_run(
         self, three, client  # noqa: F811
