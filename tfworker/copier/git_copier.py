@@ -6,10 +6,12 @@ import tempfile
 from tfworker.util.system import pipe_exec
 
 from .factory import Copier
+from .once import KeyedOnce
 
 
 class GitCopier(Copier):
     _register_name = "git"
+    _remotes = KeyedOnce()
 
     def copy(self, **kwargs) -> None:
         """copy clones a remote git repo, and puts the requested files into the destination"""
@@ -77,13 +79,23 @@ class GitCopier(Copier):
             git_args = kwargs["git_args"]
 
         try:
-            return_code, _, _ = pipe_exec(f"{git_cmd} {git_args} ls-remote {source}")
-
-        except (PermissionError, FileNotFoundError):
+            return GitCopier._remotes.get(
+                (git_cmd, git_args, source),
+                lambda: GitCopier._ls_remote(git_cmd, git_args, source),
+            )
+        except LookupError:
             return False
-        if return_code == 0:
-            return True
-        return False
+
+    @staticmethod
+    def _ls_remote(git_cmd: str, git_args: str, source: str) -> bool:
+        """_ls_remote returns True when git can reach source, and raises LookupError when it can not"""
+        try:
+            return_code, _, _ = pipe_exec(f"{git_cmd} {git_args} ls-remote {source}")
+        except (PermissionError, FileNotFoundError) as e:
+            raise LookupError(source) from e
+        if return_code != 0:
+            raise LookupError(source)
+        return True
 
     def make_temp(self) -> None:
         if hasattr(self, "_temp_dir"):

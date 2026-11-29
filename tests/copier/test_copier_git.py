@@ -96,6 +96,29 @@ class TestGitCopier:
             assert result is True
             mocked.assert_called_with("/opt/bin/git --bar ls-remote string_inspect")
 
+    def test_type_match_remembers_reachable_remotes(self):
+        """ls-remote runs once per source; unreachable sources are probed again"""
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec",
+            side_effect=mock_pipe_exec_type_match,
+        ) as mocked:
+            assert GitCopier.type_match("validremote") is True
+            assert GitCopier.type_match("validremote") is True
+            assert mocked.call_count == 1
+
+            assert GitCopier.type_match("validremote", git_cmd="/opt/bin/git") is True
+            assert mocked.call_count == 2
+
+            assert GitCopier.type_match("permissionerror") is False
+            assert GitCopier.type_match("permissionerror") is False
+            assert mocked.call_count == 4
+
+    def test_type_match_nonzero_exit(self):
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec", return_value=(128, b"", b"")
+        ):
+            assert GitCopier.type_match("missingremote") is False
+
     def test_make_and_clean_temp(self):
         """tests making the temporary directory for git clones"""
         c = GitCopier("test_source")
