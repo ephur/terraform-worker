@@ -4,6 +4,7 @@ import re
 import shutil
 import threading
 import time
+from pathlib import Path
 from typing import Tuple
 from unittest import mock
 
@@ -184,6 +185,33 @@ class TestGitCopier:
         assert (tmp_path / "kept" / ".github" / "workflow.yml").is_file()
         assert not (tmp_path / "sub" / ".github").exists()
         assert (tmp_path / "sub" / "a.tf").is_file()
+        (clone,) = Path(GitCopier._cache_root()).iterdir()
+        assert (clone / ".git" / "HEAD").is_file()
+        assert (clone / ".github" / "workflow.yml").is_file()
+        assert (clone / "a" / ".github" / "keep").is_file()
+
+    def test_clone_key_includes_git_cmd_and_args(self, tmp_path):
+        source = _make_repo(tmp_path / "repo")
+
+        def clone(cmd, cwd):
+            return mock_pipe_exec_clone(re.sub(r"^\S+ (-c \S+ )?", "git ", cmd), cwd)
+
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec", side_effect=clone
+        ) as mocked:
+            for n, opts in enumerate(
+                [{}, {}, {"git_cmd": "/usr/bin/git"}, {"git_args": "-c a=b"}]
+            ):
+                GitCopier(str(source), destination=str(tmp_path / f"d{n}")).copy(**opts)
+        assert mocked.call_count == 3
+
+    def test_clone_exception_removes_its_directory(self, tmp_path):
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec", side_effect=FileNotFoundError
+        ):
+            with pytest.raises(FileNotFoundError):
+                GitCopier("src", destination=str(tmp_path / "d")).copy()
+        assert list(Path(GitCopier._cache_root()).iterdir()) == []
 
     def test_copy_conflicts_checked_per_copy(self, tmp_path):
         source = _make_repo(tmp_path / "repo")
@@ -249,6 +277,7 @@ class TestGitCopier:
         assert GitCopier._cache_root() == root
 
         GitCopier.configure_cache(parent)
+        assert not os.path.exists(root)
         assert GitCopier._cache_root() != root
 
 
