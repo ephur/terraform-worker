@@ -117,6 +117,35 @@ metrics:
       name: ""
       key: token
 
+# Datadog (docs/console/install.md#datadog). With enabled, every console pod
+# and workload gets unified service tags and the tags below, which the Agent
+# adds to the metrics, logs and checks it collects from them.
+datadog:
+  enabled: false
+  env: ""
+  # defaults to the chart's name, tfworker-console
+  service: ""
+  # defaults to the image tag; quote it, so 1.10 isn't read as 1.1
+  version: ""
+  # "key:value" tags, for example ["team:platform", "cost-center:1234"]
+  tags: []
+  metrics:
+    # Autodiscovery annotations for the Agent's openmetrics check on each
+    # web pod's /metrics; needs metrics.mode port or token. The prometheus.io/*
+    # annotations are left off, so the Agent doesn't scrape twice.
+    enabled: false
+    namespace: tfworker
+    metrics: ["tfworker_console_.*"]
+    # for token mode: a Secret whose key holds the whole Authorization
+    # header, "Bearer <metrics-role API token>", which the Agent reads through
+    # its secret backend (ENC[k8s_secret@<namespace>/<name>/<key>])
+    authorizationSecret:
+      name: ""
+      key: authorization
+    # merged into the check's instance, for example
+    # {min_collection_interval: 60}
+    extraConfig: {}
+
 lockStaleAfter: 7200
 
 service:
