@@ -28,4 +28,6 @@ An event that arrives while its store reconciles is put back and retried 10 seco
 
 ## Permissions
 
-Anyone who can send to the queue can put rows in the projection until the next reconcile removes them, so allow `sqs:SendMessage` only to the workers. Reading needs `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:ChangeMessageVisibility` on the queue, and `kms:Decrypt` on its key when it is encrypted. With `TFWORKER_CONSOLE_EVENTS_ROLE_ARN`, the role is assumed again every 15 minutes and after any error, so its sessions never expire under the consumer.
+Anyone who can send to the queue can put rows in the projection until the next reconcile removes them, so allow `sqs:SendMessage` only to the workers. Reading needs `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:ChangeMessageVisibility` on the queue, and `kms:Decrypt` on its key when it is encrypted. With `TFWORKER_CONSOLE_EVENTS_ROLE_ARN`, the role is assumed again every 15 minutes and after a failed receive or delete, so its sessions never expire under the consumer.
+
+[AWS setup for the event stream](../aws-events.md) walks through the queue, dead-letter queue, EventBridge rule, encryption and the policies for both sides, including the Helm `events.*` values and which credentials the console uses, with a Terraform example.
