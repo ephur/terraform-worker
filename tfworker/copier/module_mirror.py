@@ -1,5 +1,6 @@
 import os
 import re
+import shlex
 import shutil
 import tempfile
 from pathlib import Path
@@ -12,7 +13,7 @@ from tfworker.util.terraform_helpers import _load_tf_file
 from .git_copier import GitCopier
 
 MIN_GIT_VERSION = (2, 31)
-_SCP_URL = re.compile(r"^(?P<user>[^@/:]+@)?(?P<host>[^/:]+):(?P<path>[^/].*)$")
+_SCP_URL = re.compile(r"^(?P<user>[^@/:]+@)?(?P<host>[^/:]+):/?(?P<path>.+)$")
 
 
 def mirror_env(definition_dir: str, env: Dict[str, str]) -> Dict[str, str]:
@@ -22,8 +23,10 @@ def mirror_env(definition_dir: str, env: Dict[str, str]) -> Dict[str, str]:
     Each git module source in the definition's own .tf files gets one
     `git clone --mirror` per run, shared by every definition that uses it.
     git is pointed at the mirror with url.<mirror>.insteadOf entries added
-    through GIT_CONFIG_COUNT after any already set. A source whose mirror
-    can not be made is left out and fetched directly.
+    through GIT_CONFIG_COUNT after any already set. insteadOf matches by
+    prefix, so only URLs ending in .git are mirrored, which keeps other
+    repositories that share the prefix from being sent to the mirror. A
+    source whose mirror can not be made is left out and fetched directly.
 
     Args:
         definition_dir (str): the prepared definition directory
@@ -36,7 +39,7 @@ def mirror_env(definition_dir: str, env: Dict[str, str]) -> Dict[str, str]:
     if not urls or not _git_supports_config_env(env):
         return env
     try:
-        count = int(env.get("GIT_CONFIG_COUNT", "0"))
+        start = count = int(env.get("GIT_CONFIG_COUNT") or "0")
     except ValueError:
         log.warn(
             f"GIT_CONFIG_COUNT={env['GIT_CONFIG_COUNT']} is not a number, fetching modules without a mirror"
@@ -52,19 +55,21 @@ def mirror_env(definition_dir: str, env: Dict[str, str]) -> Dict[str, str]:
             mirrored[f"GIT_CONFIG_KEY_{count}"] = f"url.{mirror}.insteadOf"
             mirrored[f"GIT_CONFIG_VALUE_{count}"] = pattern
             count += 1
+    if count == start:
+        return env
     mirrored["GIT_CONFIG_COUNT"] = str(count)
     return mirrored
 
 
 def git_module_urls(definition_dir: str) -> Set[str]:
-    """Return the repository URLs of the git:: module sources in a directory's .tf files"""
+    """Return the repository URLs ending in .git of the git:: module sources in a directory's .tf files"""
     urls = set()
     for path in sorted(Path(definition_dir).glob("*.tf")):
         parsed = _load_tf_file(str(path)) or {}
         for block in parsed.get("module", []):
             for body in block.values():
                 url = _repository_url(body.get("source"))
-                if url:
+                if url and url.endswith(".git"):
                     urls.add(url)
     return urls
 
@@ -78,7 +83,7 @@ def _repository_url(source: object) -> Optional[str]:
     subdir = url.find("//", scheme + 3 if scheme != -1 else 0)
     if subdir != -1:
         url = url[:subdir]
-    return url or None
+    return url.rstrip("/") or None
 
 
 def _url_patterns(url: str) -> List[str]:
@@ -86,22 +91,30 @@ def _url_patterns(url: str) -> List[str]:
     match = _SCP_URL.match(url) if "://" not in url else None
     if match is None:
         return [url]
-    return [url, f"ssh://{match['user'] or ''}{match['host']}/{match['path']}"]
+    return [
+        url,
+        f"ssh://{match['user'] or ''}{match['host']}/{match['path'].lstrip('/')}",
+    ]
 
 
 def _mirror(url: str, env: Dict[str, str]) -> Optional[str]:
     """_mirror returns this run's mirror of url, making it on first use, or None if it can not"""
 
     def make() -> Optional[str]:
-        path = os.path.join(tempfile.mkdtemp(dir=GitCopier._cache_root()), "mirror.git")
+        path = None
         try:
+            path = os.path.join(
+                tempfile.mkdtemp(dir=GitCopier._cache_root()), "mirror.git"
+            )
             exitcode, _, stderr = pipe_exec(
-                f"git clone --quiet --mirror {url} {path}", env=env
+                f"git clone --quiet --mirror -- {shlex.quote(url)} {shlex.quote(path)}",
+                env=env,
             )
         except OSError as e:
             exitcode, stderr = 1, str(e).encode()
         if exitcode != 0:
-            shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+            if path is not None:
+                shutil.rmtree(os.path.dirname(path), ignore_errors=True)
             log.warn(
                 f"unable to mirror module source {url}, terraform get will fetch it directly: {stderr.decode('utf-8', errors='replace').strip()}"
             )
