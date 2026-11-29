@@ -18,7 +18,7 @@ EventBridge:  worker --PutEvents--> event bus --rule--> SQS queue --> console
 ```
 
 - **Direct** is the simplest: one queue, one queue policy, and the worker sends to it. Use it when the console is the only consumer.
-- **EventBridge** suits more than one consumer. The worker sends each event once, and a rule per consumer routes it to that consumer's queue, Lambda or other target. It is also the way to deliver into another account, since the worker can only send directly to queues in its own account and region (see [Worker](#worker)).
+- **EventBridge** suits more than one consumer. The worker sends each event once, and a rule per consumer routes it to that consumer's queue, Lambda or other target. It also keeps every consumer's queue out of the worker's configuration.
 
 An SQS queue gives each message to one reader. The console's replicas share a queue on purpose, so each event is applied once, but anything else that reads the same queue, such as an Argo Events sensor or an alerting job, takes events away from the console. Give every consumer its own queue: list several queues in the handler, each with its own `types`, or add a rule per consumer on the bus.
 
@@ -41,8 +41,10 @@ terraform:
 
 When the handler starts, it checks its targets, and a run whose targets fail the check stops before any definition runs:
 
-- Each queue URL must appear, exactly as written, in the `ListQueues` result for the worker's session. `ListQueues` only returns queues in the caller's own account and region, and only the first 1,000 of them, so queues must live in the worker's account and `--aws-region`. A queue elsewhere is reported as not found even when the worker could send to it. Publish to a bus instead to reach another account.
-- The bus is checked with `DescribeEventBus`. Use a bus in the worker's own account and region, and forward from it with a rule to reach another account (see [EventBridge](#eventbridge)), rather than pointing `event_bus` at another account's bus.
+- Each queue is checked with `GetQueueAttributes`. A queue that does not exist stops the run, named in the error. When the worker may not call `GetQueueAttributes` on a queue, it logs a warning and sends anyway, so a queue whose owner grants only `sqs:SendMessage` still works; allowing `GetQueueAttributes` too lets a missing queue be caught at startup.
+- The bus is checked with `DescribeEventBus`. When `event_bus` is an ARN and that call is denied, as it may be for a bus in another account, the worker logs a warning and publishes anyway; any real problem shows on the first publish. A denied bus name still stops the run.
+
+Queues and buses can be in any account and region. Each queue is reached in the region its URL names, such as `eu-west-1` in `https://sqs.eu-west-1.amazonaws.com/...`, and a bus ARN in the region it names; a bus name, or a URL without a region, uses `--aws-region`. Another account needs no assumed role: the target's resource policy lets the worker's role in (see [Cross-account queues](#cross-account-queues) and [EventBridge](#eventbridge)).
 
 After that, a failed send is logged and never fails the run.
 
@@ -55,15 +57,9 @@ The worker's policy:
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "ValidateQueues",
-      "Effect": "Allow",
-      "Action": "sqs:ListQueues",
-      "Resource": "*"
-    },
-    {
       "Sid": "SendEvents",
       "Effect": "Allow",
-      "Action": "sqs:SendMessage",
+      "Action": ["sqs:GetQueueAttributes", "sqs:SendMessage"],
       "Resource": "arn:aws:sqs:us-east-1:123456789012:tfworker-events"
     },
     {
@@ -102,7 +98,7 @@ Anyone who can send to the queue can put rows in the console's projection until 
       "Sid": "WorkersSend",
       "Effect": "Allow",
       "Principal": {"AWS": "arn:aws:iam::123456789012:role/tfworker"},
-      "Action": "sqs:SendMessage",
+      "Action": ["sqs:GetQueueAttributes", "sqs:SendMessage"],
       "Resource": "arn:aws:sqs:us-east-1:123456789012:tfworker-events"
     }
   ]
@@ -110,6 +106,22 @@ Anyone who can send to the queue can put rows in the console's projection until 
 ```
 
 A queue policy is optional for principals in the queue's own account, whose IAM policy is enough. It is what keeps other principals out when combined with a narrow IAM setup, and what lets EventBridge in.
+
+### Cross-account queues
+
+For a queue in another account, both sides must allow the send: the worker's IAM policy (as above, naming the queue's ARN), and the queue policy, naming the worker's role. In this example the worker runs in account `210987654321` and the queue lives in account `123456789012`, in `eu-west-1`:
+
+``` json
+{
+  "Sid": "WorkerAccountSends",
+  "Effect": "Allow",
+  "Principal": {"AWS": "arn:aws:iam::210987654321:role/tfworker"},
+  "Action": ["sqs:GetQueueAttributes", "sqs:SendMessage"],
+  "Resource": "arn:aws:sqs:eu-west-1:123456789012:tfworker-events"
+}
+```
+
+With a customer managed key, the key policy in the queue's account must also grant that role `kms:GenerateDataKey` and `kms:Decrypt`, and the worker's IAM policy must allow both on the key's ARN. SSE-SQS needs neither.
 
 ## EventBridge
 
@@ -146,6 +158,18 @@ The rule's target queue needs a policy statement that lets EventBridge send for 
       "aws:SourceArn": "arn:aws:events:us-east-1:123456789012:rule/tfworker/tfworker-console"
     }
   }
+}
+```
+
+The bus can be in another account, such as a central events account: set `event_bus` to its ARN (here a bus in account `123456789012`, published to by a worker in `210987654321`), and give the bus a resource policy that allows `events:PutEvents` from the worker's role, with `events:PutEvents` on the bus ARN in the worker's IAM policy too. The startup check then usually just warns that it could not describe the bus.
+
+``` json
+{
+  "Sid": "WorkerAccountPuts",
+  "Effect": "Allow",
+  "Principal": {"AWS": "arn:aws:iam::210987654321:role/tfworker"},
+  "Action": "events:PutEvents",
+  "Resource": "arn:aws:events:us-east-1:123456789012:event-bus/tfworker"
 }
 ```
 
@@ -265,7 +289,7 @@ resource "aws_cloudwatch_event_target" "console" {
 data "aws_iam_policy_document" "events_queue" {
   statement {
     sid       = "WorkersSend"
-    actions   = ["sqs:SendMessage"]
+    actions   = ["sqs:GetQueueAttributes", "sqs:SendMessage"]
     resources = [aws_sqs_queue.events.arn]
     principals {
       type        = "AWS"
@@ -296,14 +320,8 @@ resource "aws_sqs_queue_policy" "events" {
 
 data "aws_iam_policy_document" "worker_events" {
   statement {
-    sid       = "ValidateQueues"
-    actions   = ["sqs:ListQueues"]
-    resources = ["*"]
-  }
-
-  statement {
     sid       = "SendEvents"
-    actions   = ["sqs:SendMessage"]
+    actions   = ["sqs:GetQueueAttributes", "sqs:SendMessage"]
     resources = [aws_sqs_queue.events.arn]
   }
 
@@ -348,6 +366,6 @@ With this in place, configure the worker with either the queue URL (`queues`) or
 
 ## Checking it works
 
-- The worker logs `Failed to send ... event to <queue>`, `Failed to put ... event on <bus>` or `EventBridge rejected ...` at error level when a send fails, and a run with an unreachable queue or bus stops at startup with `SQS queues not found` or `EventBridge bus ... not available`.
+- The worker logs `Failed to send ... event to <queue>`, `Failed to put ... event on <bus>` or `EventBridge rejected ...` at error level when a send fails, and a run with an unreachable queue or bus stops at startup with `SQS queues not available` (naming each queue and why) or `EventBridge bus ... not available`.
 - On the console, `tfworker_console_events_total` (see [Metrics](console/metrics.md)) counts messages by type and outcome. `applied` and `unchanged` mean events are arriving. A steady `ignored` usually means no configured store holds the events' deployments (it also counts unknown event types and plans kept on a worker's disk), `dropped` counts messages that are not CloudEvents, do not parse or do not fit the database, and `failed` with a growing dead-letter queue points at the database.
 - The queue's `ApproximateAgeOfOldestMessage` stays near zero while the console keeps up.
