@@ -4,6 +4,7 @@ import re
 import shutil
 import threading
 import time
+from pathlib import Path
 from typing import Tuple
 from unittest import mock
 
@@ -146,25 +147,149 @@ class TestGitCopier:
         ):
             assert GitCopier.type_match("missingremote") is False
 
-    def test_make_and_clean_temp(self):
-        """tests making the temporary directory for git clones"""
-        c = GitCopier("test_source")
+    def test_copy_shares_one_clone(self, tmp_path):
+        """definitions on the same source and branch copy out of one clone"""
+        source = _make_repo(tmp_path / "repo")
+        GitCopier.configure_cache(tmp_path / "work")
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec", side_effect=mock_pipe_exec_clone
+        ) as mocked:
+            GitCopier(str(source), destination=str(tmp_path / "a")).copy(sub_path="a")
+            GitCopier(str(source), destination=str(tmp_path / "b")).copy(sub_path="/b/")
+            GitCopier(str(source), destination=str(tmp_path / "c")).copy(branch="dev")
 
-        # ensure that the temp directory is created and attributes are set
-        c.make_temp()
-        assert hasattr(c, "_temp_dir")
-        temp_dir = c._temp_dir
-        assert os.path.isdir(temp_dir)
-        assert hasattr(c, "_temp_dir")
+        assert mocked.call_count == 2
+        assert (tmp_path / "a" / "a.tf").is_file()
+        assert (tmp_path / "b" / "b.tf").is_file()
+        assert (tmp_path / "c" / ".git" / "HEAD").is_file()
+        clones = list((tmp_path / "work").glob("tfworker-git-*/*"))
+        assert len(clones) == 2
 
-        # ensure that the function is idempotent
-        c.make_temp()
-        # ensure that the temp directory is the same
-        assert temp_dir == c._temp_dir
-        assert os.path.isdir(c._temp_dir)
-        assert hasattr(c, "_temp_dir")
+    def test_copy_reset_repo_leaves_clone_intact(self, tmp_path):
+        source = _make_repo(tmp_path / "repo")
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec", side_effect=mock_pipe_exec_clone
+        ):
+            GitCopier(str(source), destination=str(tmp_path / "reset")).copy(
+                reset_repo=True
+            )
+            GitCopier(str(source), destination=str(tmp_path / "kept")).copy()
+            GitCopier(str(source), destination=str(tmp_path / "sub")).copy(
+                sub_path="a", reset_repo=True
+            )
 
-        # ensure that the temp directory is removed
-        c.clean_temp()
-        assert not os.path.isdir(temp_dir)
-        assert not hasattr(c, "_temp_dir")
+        assert not (tmp_path / "reset" / ".git").exists()
+        assert not (tmp_path / "reset" / ".github").exists()
+        assert (tmp_path / "reset" / "a" / ".github" / "keep").is_file()
+        assert (tmp_path / "kept" / ".git" / "HEAD").is_file()
+        assert (tmp_path / "kept" / ".github" / "workflow.yml").is_file()
+        assert not (tmp_path / "sub" / ".github").exists()
+        assert (tmp_path / "sub" / "a.tf").is_file()
+        (clone,) = Path(GitCopier._cache_root()).iterdir()
+        assert (clone / ".git" / "HEAD").is_file()
+        assert (clone / ".github" / "workflow.yml").is_file()
+        assert (clone / "a" / ".github" / "keep").is_file()
+
+    def test_clone_key_includes_git_cmd_and_args(self, tmp_path):
+        source = _make_repo(tmp_path / "repo")
+
+        def clone(cmd, cwd):
+            return mock_pipe_exec_clone(re.sub(r"^\S+ (-c \S+ )?", "git ", cmd), cwd)
+
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec", side_effect=clone
+        ) as mocked:
+            for n, opts in enumerate(
+                [{}, {}, {"git_cmd": "/usr/bin/git"}, {"git_args": "-c a=b"}]
+            ):
+                GitCopier(str(source), destination=str(tmp_path / f"d{n}")).copy(**opts)
+        assert mocked.call_count == 3
+
+    def test_clone_exception_removes_its_directory(self, tmp_path):
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec", side_effect=FileNotFoundError
+        ):
+            with pytest.raises(FileNotFoundError):
+                GitCopier("src", destination=str(tmp_path / "d")).copy()
+        assert list(Path(GitCopier._cache_root()).iterdir()) == []
+
+    def test_copy_conflicts_checked_per_copy(self, tmp_path):
+        source = _make_repo(tmp_path / "repo")
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec", side_effect=mock_pipe_exec_clone
+        ):
+            GitCopier(str(source), destination=str(tmp_path / "ok")).copy(sub_path="a")
+            with pytest.raises(FileExistsError):
+                GitCopier(
+                    str(source), destination=str(tmp_path / "bad"), conflicts=["b.tf"]
+                ).copy(sub_path="b")
+
+    def test_failed_clone_fails_every_copy(self, tmp_path):
+        GitCopier.configure_cache(tmp_path / "work")
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec",
+            return_value=(128, b"", b"fatal: not found"),
+        ) as mocked:
+            for dest in ("a", "b"):
+                with pytest.raises(RuntimeError, match="unable to clone src, fatal"):
+                    GitCopier("src", destination=str(tmp_path / dest)).copy()
+        assert mocked.call_count == 1
+        assert list((tmp_path / "work").glob("tfworker-git-*/*")) == []
+
+    def test_concurrent_copies_share_one_clone(self, tmp_path):
+        source = _make_repo(tmp_path / "repo")
+        started = threading.Barrier(8)
+        errors = []
+
+        def slow_clone(cmd, cwd):
+            time.sleep(0.05)
+            return mock_pipe_exec_clone(cmd, cwd)
+
+        def copy(n):
+            started.wait()
+            try:
+                GitCopier(str(source), destination=str(tmp_path / f"d{n}")).copy(
+                    sub_path="a"
+                )
+            except Exception as e:  # pragma: no cover
+                errors.append(e)
+
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec", side_effect=slow_clone
+        ) as mocked:
+            threads = [threading.Thread(target=copy, args=(n,)) for n in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+        assert errors == []
+        assert mocked.call_count == 1
+        for n in range(8):
+            assert (tmp_path / f"d{n}" / "a.tf").is_file()
+
+    def test_configure_cache(self, tmp_path):
+        parent = tmp_path / "not" / "yet"
+        GitCopier.configure_cache(parent)
+        assert not parent.exists()
+        root = GitCopier._cache_root()
+        assert os.path.dirname(root) == str(parent)
+        assert GitCopier._cache_root() == root
+
+        GitCopier.configure_cache(parent)
+        assert not os.path.exists(root)
+        assert GitCopier._cache_root() != root
+
+
+def _make_repo(path):
+    """make a directory laid out like a clone, with git and github files at the root"""
+    for f in (
+        ".git/HEAD",
+        ".github/workflow.yml",
+        "a/a.tf",
+        "a/.github/keep",
+        "b/b.tf",
+    ):
+        (path / f).parent.mkdir(parents=True, exist_ok=True)
+        (path / f).write_text(f)
+    return path
