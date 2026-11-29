@@ -1262,7 +1262,9 @@ def definition(
             sources[key] = part.module_sources
     deployments_ = []
     modules: Dict[str, List[ModuleVersion]] = defaultdict(list)
-    for health in sorted(healths, key=lambda h: (h.store, h.deployment)):
+    for health in sorted(
+        healths, key=lambda h: (scope.resolver.rank(h.group), h.store, h.deployment)
+    ):
         key = (health.store, health.deployment)
         here = [p for p in plan_rows if (p.store, p.deployment) == key]
         pending = [

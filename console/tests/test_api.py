@@ -683,6 +683,16 @@ def test_timeline_skips_other_definitions_and_untimed_phases(sessions):
     assert mine == [("run-R4", "apply")]
 
 
+def _definition_rows(page: str) -> dict:
+    """A definition page's rows by store/deployment, in page order."""
+    rows = {}
+    for row in page.split('<section class="def-row"')[1:]:
+        name = row.split('class="dep-title"', 1)[1].split(">", 1)[1].split(" <", 1)[0]
+        store = row.split('<span class="sr-only">in store ', 1)[1].split("<", 1)[0]
+        rows[f"{store}/{name}"] = row
+    return rows
+
+
 class TestScreens:
     @pytest.mark.parametrize(
         "path, expected",
@@ -787,9 +797,44 @@ class TestScreens:
         assert 'href="/plans/prod/P1"' in page
         assert "<code>P2</code>" in page  # a preview
         assert 'aria-label="Run ' in page
-        # same-named deployments in different stores stay apart
-        assert '<span class="muted">· prod/alpha</span>' in page
-        assert '<span class="muted">· dev/sandbox</span>' in page
+        # one row per deployment, in group then store order, each with its
+        # own modules and activity
+        rows = _definition_rows(page)
+        assert list(rows) == ["dev/sandbox", "prod/alpha", "prod/beta-us"]
+        for row in rows.values():
+            assert '<h3 class="card-sub">Modules</h3>' in row
+            assert '<h3 class="card-sub">Activity</h3>' in row
+        assert "run-R1" in rows["prod/alpha"] and "run-R1" not in rows["dev/sandbox"]
+        assert '<span class="mono">vpc</span>' in rows["prod/alpha"]
+
+    def test_same_named_deployments_get_their_own_rows(self, client, sessions):
+        with sessions() as session:
+            session.add(
+                db.Deployment(
+                    store="dev",
+                    name="alpha",
+                    prefix="tf/alpha",
+                    discovered_from="template",
+                    first_seen=NOW,
+                    last_seen=NOW,
+                )
+            )
+            session.flush()
+            session.add(
+                db.Definition(
+                    store="dev", deployment="alpha", name="net", last_seen=NOW
+                )
+            )
+            session.commit()
+        rows = _definition_rows(client.get("/definitions/net").text)
+        assert "dev/alpha" in rows and "prod/alpha" in rows
+        assert "run-R1" in rows["prod/alpha"] and "run-R1" not in rows["dev/alpha"]
+        order = [
+            d["health"]["store"]
+            for d in client.get("/api/v1/definitions/net").json()["deployments"]
+            if d["health"]["deployment"] == "alpha"
+        ]
+        assert order == ["dev", "prod"]
 
     def test_fleet_pages_long_lists(self, client, monkeypatch):
         monkeypatch.setattr(web, "FLEET_PAGE_SIZE", 2)
