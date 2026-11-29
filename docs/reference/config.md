@@ -139,7 +139,6 @@ Writes run records and per-definition status beside each state; off when the blo
 | --- | --- | --- | --- |
 | `resources` | boolean | `true` | Record changed resource addresses, not only counts |
 | `state_serials` | boolean | `true` | Read state lineage and serial around plan and apply |
-| `tracked_ref` | string |  | The ref provenance compares HEAD with; the remote's default branch when unset |
 | `status_retries` | integer | `5` | Attempts at a status update another run raced |
 
 ## Handlers

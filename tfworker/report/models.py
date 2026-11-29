@@ -141,8 +141,6 @@ class RepositoryState(_Model):
     sha: Optional[str] = None
     branch: Optional[str] = None
     dirty: Optional[bool] = None
-    tracked_ref: Optional[str] = None
-    on_tracked_ref: Optional[bool] = None
 
 
 class Provenance(_Model):

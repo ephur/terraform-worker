@@ -53,7 +53,6 @@ class TestReporting:
     def test_empty_block_turns_it_on_with_defaults(self):
         reporting = ConfigFile(reporting={}).reporting
         assert reporting.resources and reporting.state_serials
-        assert reporting.tracked_ref is None
         assert reporting.status_retries == 5
 
     def test_rejects_unknown_key_and_bad_retries(self):
