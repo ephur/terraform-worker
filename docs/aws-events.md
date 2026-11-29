@@ -1,6 +1,6 @@
 # AWS setup for the event stream
 
-The worker can publish its run records, status snapshots, plan manifests and lock waits as CloudEvents (see [Streaming events](reporting.md#streaming-events)), and the [management console](../console/README.md#events) can read them from a queue so its screens follow runs as they happen. This page lists the AWS resources and permissions that takes, and ends with a [Terraform example](#terraform-example) that creates all of them.
+The worker can publish its run records, status snapshots, plan manifests and lock waits as CloudEvents (see [Streaming events](reporting.md#streaming-events)), and the [management console](console/events.md) can read them from a queue so its screens follow runs as they happen. This page lists the AWS resources and permissions that takes, and ends with a [Terraform example](#terraform-example) that creates all of them.
 
 None of this is needed for reporting itself. Records are written beside each state whether or not events are sent, and the console's reconciler reads them from the bucket on its own. Events only make the console, or any other consumer, see changes sooner.
 
@@ -222,7 +222,7 @@ The reader's policy, on the IRSA role or on the role named by `roleArn`:
 
 Add `kms:Decrypt` on the queue's key when it uses a customer managed key. With `roleArn`, the pods' own credentials also need `sts:AssumeRole` on that role, and the role's trust policy must allow them. The console can read a queue in another account this way, unlike the worker.
 
-These permissions are only for events. The reconciler's S3 permissions are listed in the console's [Stores and the projection](../console/README.md#stores-and-the-projection) section.
+These permissions are only for events. The reconciler's S3 permissions are listed in the console's [Stores and the projection](console/stores.md#permissions).
 
 ## Terraform example
 
@@ -367,5 +367,5 @@ With this in place, configure the worker with either the queue URL (`queues`) or
 ## Checking it works
 
 - The worker logs `Failed to send ... event to <queue>`, `Failed to put ... event on <bus>` or `EventBridge rejected ...` at error level when a send fails, and a run with an unreachable queue or bus stops at startup with `SQS queues not available` (naming each queue and why) or `EventBridge bus ... not available`.
-- On the console, `tfworker_console_events_total` (see [Metrics](../console/README.md#metrics)) counts messages by type and outcome. `applied` and `unchanged` mean events are arriving. A steady `ignored` usually means no configured store holds the events' deployments (it also counts unknown event types and plans kept on a worker's disk), `dropped` counts messages that are not CloudEvents, do not parse or do not fit the database, and `failed` with a growing dead-letter queue points at the database.
+- On the console, `tfworker_console_events_total` (see [Metrics](console/metrics.md)) counts messages by type and outcome. `applied` and `unchanged` mean events are arriving. A steady `ignored` usually means no configured store holds the events' deployments (it also counts unknown event types and plans kept on a worker's disk), `dropped` counts messages that are not CloudEvents, do not parse or do not fit the database, and `failed` with a growing dead-letter queue points at the database.
 - The queue's `ApproximateAgeOfOldestMessage` stays near zero while the console keeps up.

@@ -10,6 +10,9 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - ".dockerignore"
+      - "scripts/gen_reference.py"
+      - "scripts/gen_console_reference.py"
+      - "docs/reference/console.md"
       - ".github/workflows/console.yml"
   pull_request:
     branches:
@@ -20,6 +23,9 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - ".dockerignore"
+      - "scripts/gen_reference.py"
+      - "scripts/gen_console_reference.py"
+      - "docs/reference/console.md"
       - ".github/workflows/console.yml"
   # the release workflow runs these checks before it publishes anything
   workflow_call:
@@ -57,6 +63,9 @@ jobs:
 
       - name: Lint (flake8)
         run: uv run --package tfworker-console flake8 --ignore E203,E501,W503 src tests
+
+      - name: Check the generated reference page
+        run: uv run --package tfworker-console python ../scripts/gen_console_reference.py --check
 
       - name: Run tests
         run: uv run --package tfworker-console pytest -p no:warnings

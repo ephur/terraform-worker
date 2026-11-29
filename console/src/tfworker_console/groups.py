@@ -42,10 +42,14 @@ GLOB = set("*?[")
 class Policy(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # seconds; a pending saved plan older than this is flagged for cleanup
-    plan_ttl: Optional[float] = None
-    # who may force-unlock a state in the group (enforced with roles)
-    force_unlock: Literal["operators", "admins"] = "admins"
+    plan_ttl: Optional[float] = Field(
+        None,
+        description="Pending saved plans older than this are flagged `over_ttl`; "
+        "seconds or a duration such as `1d`.",
+    )
+    force_unlock: Literal["operators", "admins"] = Field(
+        "admins", description="Who may force-unlock a dead state lock in the group."
+    )
 
     @field_validator("plan_ttl", mode="before")
     @classmethod
@@ -59,7 +63,12 @@ class Policy(BaseModel):
 
 
 class Group(Policy):
-    name: str = Field(min_length=1, max_length=64)
+    name: str = Field(
+        min_length=1,
+        max_length=64,
+        description="The group's name, compared without regard to case. `Unassigned` "
+        "is built in.",
+    )
 
     @field_validator("name")
     @classmethod
@@ -72,10 +81,12 @@ class Group(Policy):
 class Rule(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # a glob (fnmatch: *, ? and [...]) on the deployment, case-sensitive
-    match: str = Field(min_length=1)
-    store: Optional[str] = None
-    group: str
+    match: str = Field(
+        min_length=1,
+        description="Case-sensitive glob (`*`, `?` and `[...]`) on the deployment.",
+    )
+    store: Optional[str] = Field(None, description="Only match in this store.")
+    group: str = Field(description="A group from `groups`.")
 
     @field_validator("match")
     @classmethod
@@ -93,10 +104,17 @@ class Rule(BaseModel):
 class GroupsFile(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    groups: List[Group] = Field(default_factory=list)
-    rules: List[Rule] = Field(default_factory=list)
-    # "store/deployment": group
-    deployments: Dict[str, str] = Field(default_factory=dict)
+    groups: List[Group] = Field(
+        default_factory=list, description="The groups, in fleet sort order."
+    )
+    rules: List[Rule] = Field(
+        default_factory=list,
+        description="Assign deployments to groups; first match wins.",
+    )
+    deployments: Dict[str, str] = Field(
+        default_factory=dict,
+        description="`store/deployment: group` assignments by hand; they win over every rule.",
+    )
 
     @model_validator(mode="after")
     def _consistent(self) -> "GroupsFile":

@@ -1,0 +1,20 @@
+# Releasing the console
+
+The console is released from its own tags, `console-v<semver>`, separate from the worker's `v*` tags. To cut a release, update the CHANGELOG, then tag a commit on `master`:
+
+    git tag console-v0.3.0 origin/master
+    git push origin console-v0.3.0
+
+The tag runs `.github/workflows/console-release.yml`, which:
+
+1. Checks the tag is `console-v<major>.<minor>.<patch>`, optionally with `-alpha.N`, `-beta.N` or `-rc.N` (`console-v0.3.0`, `console-v0.3.0-rc.1`), and that the tagged commit is on `master`. The image and chart use that version; the Python packages use its PEP 440 form (`0.3.0rc1`).
+2. Runs the console's CI: lint, tests on SQLite and Postgres, the chart tests and the image smoke test.
+3. Pushes the image, for amd64 and arm64, to `ghcr.io/<owner>/tfworker-console:<version>`. `:latest` only moves for the highest final release, so neither a pre-release nor a fix for an older line moves it.
+4. Packages the chart with `version` and `appVersion` set to the tag's version and `image.repository` set to that image, and pushes it to `oci://ghcr.io/<owner>/charts/tfworker-console`, only after the image is pushed.
+5. Creates a GitHub release named "Console &lt;version&gt;" holding the chart, the wheel and the sdist. Its notes give the image and install command, then GitHub's generated list of every pull request merged since the previous console release, worker ones included (a final release counts from the previous final release; the first has no list). A pre-release tag makes a pre-release, and a console release is never marked as the repository's latest, which stays the worker's. Re-running a failed release job uploads what is missing to the existing release.
+
+A pull request that changes the release workflow, and a manual run from the Actions tab (even one started from a tag), do a dry run: everything except logging in, pushing and releasing, with the version `0.0.0-alpha.<run number>`. The release job prints the release it would create.
+
+GHCR makes a new package private. After the first release, make the `tfworker-console` image and `charts/tfworker-console` chart packages public (or grant access) in the owner's package settings. A fork releases to its own owner's GHCR namespace. A package of the same name that already exists under the owner must be linked to this repository (in its "Manage Actions access" settings), or the push is refused.
+
+To package a chart by hand, as the release does: `helm package console/chart --version 0.3.0 --app-version 0.3.0`.

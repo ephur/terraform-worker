@@ -139,7 +139,7 @@ Every event has `source` `urn:tfworker:deployment:<deployment>` and a `tfworkerr
 
 A failure to publish is logged and never fails the run. Events are sent as they happen, so the clients give up after a 5 second connect timeout, a 10 second read timeout and two attempts. EventBridge limits an entry to 256 KiB, and SQS a message to the queue's maximum size (up to 1 MiB), so a very large run record may be rejected; it is still in the bucket. Without `format: cloudevents`, the `sqs` handler keeps sending its original per-stage messages. Publishing needs `sqs:SendMessage` (and, to catch a missing queue at startup, `sqs:GetQueueAttributes`) on the queues, and `events:PutEvents` on the bus, plus `events:DescribeEventBus` when `event_bus` is a name (for an ARN it only avoids a startup warning). Queues and buses may be in other accounts and regions. [AWS setup for the event stream](aws-events.md) covers the queues, bus, rules, encryption and policies end to end, with a Terraform example.
 
-The [management console](../console/README.md#events) can read the events from a queue, so its screens follow runs as they happen instead of waiting for its next reconcile.
+The [management console](console/events.md) can read the events from a queue, so its screens follow runs as they happen instead of waiting for its next reconcile.
 
 ## IAM
 
