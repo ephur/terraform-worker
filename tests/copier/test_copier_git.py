@@ -2,6 +2,8 @@ import os
 import platform
 import re
 import shutil
+import threading
+import time
 from typing import Tuple
 from unittest import mock
 
@@ -95,6 +97,54 @@ class TestGitCopier:
             )
             assert result is True
             mocked.assert_called_with("/opt/bin/git --bar ls-remote string_inspect")
+
+    def test_type_match_remembers_remotes(self):
+        """ls-remote runs once per source, reachable or not"""
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec",
+            side_effect=mock_pipe_exec_type_match,
+        ) as mocked:
+            assert GitCopier.type_match("validremote") is True
+            assert GitCopier.type_match("validremote") is True
+            assert mocked.call_count == 1
+
+            assert GitCopier.type_match("validremote", git_cmd="/opt/bin/git") is True
+            assert mocked.call_count == 2
+
+            assert GitCopier.type_match("permissionerror") is False
+            assert GitCopier.type_match("permissionerror") is False
+            assert mocked.call_count == 3
+
+    def test_type_match_concurrent_callers_share_one_probe(self):
+        started = threading.Barrier(8)
+
+        def slow_ls_remote(cmd):
+            time.sleep(0.05)
+            return (0, b"", b"")
+
+        results = []
+
+        def probe():
+            started.wait()
+            results.append(GitCopier.type_match("sharedremote"))
+
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec", side_effect=slow_ls_remote
+        ) as mocked:
+            threads = [threading.Thread(target=probe) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+        assert mocked.call_count == 1
+        assert results == [True] * 8
+
+    def test_type_match_nonzero_exit(self):
+        with mock.patch(
+            "tfworker.copier.git_copier.pipe_exec", return_value=(128, b"", b"")
+        ):
+            assert GitCopier.type_match("missingremote") is False
 
     def test_make_and_clean_temp(self):
         """tests making the temporary directory for git clones"""
