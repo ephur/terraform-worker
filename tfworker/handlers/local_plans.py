@@ -35,7 +35,7 @@ from tfworker.util.plan_manifest import (
     new_manifest,
     refusal,
 )
-from tfworker.util.provenance import current_run_id, module_sources, run_provenance
+from tfworker.util.provenance import current_run_id, plan_module_sources, run_provenance
 
 from .base import BaseConfig, BaseHandler
 from .registry import HandlerRegistry
@@ -164,11 +164,7 @@ class LocalPlanHandler(BaseHandler):
             or bool(getattr(options, "plan_destroy", False)),
             state=self._location(definition.name),
             provenance=self._provenance,
-            module_sources=(
-                module_sources(definition.get_target_path(working_dir))
-                if working_dir is not None
-                else []
-            ),
+            module_sources=plan_module_sources(definition, working_dir),
         )
         try:
             self._store.write(key, manifest)

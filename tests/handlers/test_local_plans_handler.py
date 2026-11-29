@@ -145,6 +145,13 @@ class TestPlan:
         [vpc] = manifest_of(d).module_sources
         assert (vpc.key, vpc.kind, vpc.ref) == ("vpc", "registry", "1.2.0")
 
+    def test_no_working_dir_leaves_modules_unrecorded(self, app_state, tmp_path):
+        d = MagicMock()
+        d.name = "net"
+        d.plan_file = str(make_plan(tmp_path / "net.tfplan"))
+        handler(app_state)._post_plan(d, result())
+        assert manifest_of(d).module_sources is None
+
     def test_no_changes_supersedes_an_old_manifest(self, app_state, planned):
         Path(planned.plan_file).unlink()
         run(

@@ -170,6 +170,9 @@ class TestPlanManifestModel:
     def test_module_sources_unrecorded_by_default(self):
         assert manifest().module_sources is None
         assert manifest(module_sources=[]).module_sources == []
+        old = json.loads(manifest().model_dump_json(by_alias=True))
+        del old["module_sources"]
+        assert PlanManifest.model_validate(old).module_sources is None
 
     def test_round_trip_keeps_schema_alias(self):
         text = manifest().model_dump_json(by_alias=True)

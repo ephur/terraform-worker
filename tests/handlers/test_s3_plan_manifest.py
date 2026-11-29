@@ -151,9 +151,33 @@ class TestManifestWritten:
         [vpc] = stored(s3).module_sources
         assert (vpc.key, vpc.kind, vpc.ref) == ("vpc", "registry", "1.2.0")
 
-    def test_no_working_dir_records_no_modules(self, env, tmp_path):
+    def test_no_working_dir_leaves_modules_unrecorded(self, env, tmp_path):
         app_state, s3 = env
         save_plan(app_state, tmp_path)
+        assert stored(s3).module_sources is None
+
+    def test_unreadable_modules_still_record_the_plan(self, env, tmp_path):
+        app_state, s3 = env
+        d = definition(tmp_path / "planner")
+        target = tmp_path / "work/net"
+        (target / ".terraform/modules").mkdir(parents=True)
+        (target / ".terraform/modules/modules.json").write_text('{"Modules": [null]}')
+        d.get_target_path.return_value = target
+        make_plan(Path(d.plan_file))
+        handler(app_state)._post_plan(
+            definition=d, result=result(), working_dir=str(tmp_path / "work")
+        )
+        m = stored(s3)
+        assert m.status == "pending" and m.module_sources is None
+
+    def test_no_modules_json_means_no_modules(self, env, tmp_path):
+        app_state, s3 = env
+        d = definition(tmp_path / "planner")
+        d.get_target_path.return_value = tmp_path / "work/net"
+        make_plan(Path(d.plan_file))
+        handler(app_state)._post_plan(
+            definition=d, result=result(), working_dir=str(tmp_path / "work")
+        )
         assert stored(s3).module_sources == []
 
     def test_version_is_read_before_the_plan(self, env, tmp_path):

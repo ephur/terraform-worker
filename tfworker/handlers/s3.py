@@ -25,7 +25,7 @@ from tfworker.util.plan_manifest import (
     new_manifest,
     refusal,
 )
-from tfworker.util.provenance import current_run_id, module_sources, run_provenance
+from tfworker.util.provenance import current_run_id, plan_module_sources, run_provenance
 
 from .base import BaseConfig, BaseHandler
 from .registry import HandlerRegistry
@@ -478,6 +478,7 @@ class S3Handler(BaseHandler):
     ) -> None:
         """Record the plan about to be uploaded, superseding a pending one it replaces."""
         name = definition.name
+        modules = plan_module_sources(definition, working_dir)
         slot = self._slot(remotefile)
         if not slot.legacy and not slot.unreadable:
             self._retire(
@@ -504,7 +505,7 @@ class S3Handler(BaseHandler):
             state=self._location(name),
             provenance=self._provenance,
             base_state_version_id=version_id,
-            module_sources=_modules(definition, working_dir),
+            module_sources=modules,
         )
         key = self.store.record_key(name, manifest.plan_id)
         try:
@@ -773,9 +774,3 @@ def _destroy_plan(options) -> bool:
     return bool(getattr(options, "destroy", False)) or bool(
         getattr(options, "plan_destroy", False)
     )
-
-
-def _modules(definition: "Definition", working_dir: Optional[str]):
-    if working_dir is None:
-        return []
-    return module_sources(definition.get_target_path(working_dir))
