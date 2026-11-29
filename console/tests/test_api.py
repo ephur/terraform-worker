@@ -1,4 +1,5 @@
 import os
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -1079,3 +1080,62 @@ class TestFilters:
     def test_the_bar_comes_with_a_picker_change(self, client):
         partial = client.get("/?store=prod", headers={"HX-Request": "true"}).text
         assert "store: prod" in partial
+
+
+class TestDefinitionPattern:
+    def test_fleet_narrows_to_matching_definitions(self, client):
+        body = client.get("/api/v1/fleet?definitions=^(dns|vpc)$").json()
+        assert health_of(body["exceptions"]) == [
+            ("alpha", "dns", "drifted"),
+            ("alpha", "vpc", "locked"),
+        ]
+        assert body["counts"]["ok"] == 1 and sum(body["counts"].values()) == 3
+        # a search, not a full match
+        body = client.get("/api/v1/fleet?definitions=ne").json()
+        assert {r["definition"] for r in body["exceptions"]} == {"net"}
+
+    def test_every_list_narrows(self, client):
+        plans = client.get("/api/v1/plans?definitions=^net$").json()
+        assert {p["definition"] for p in plans} == {"net"}
+        locks = client.get("/api/v1/locks?definitions=vpc").json()
+        assert [lock["definition"] for lock in locks] == ["vpc"]
+        runs = client.get("/api/v1/runs?definitions=^dns$&store=prod").json()
+        assert [r["record_id"] for r in runs] == ["R5", "R2", "R6"]
+        deployments = client.get("/api/v1/deployments?definitions=vpc").json()
+        assert [d["deployment"] for d in deployments] == ["alpha"]
+        assert client.get("/api/v1/plans?definitions=nomatch").json() == []
+
+    def test_a_bad_pattern_matches_nothing_and_says_why(self, client):
+        response = client.get("/api/v1/fleet?definitions=(")
+        assert response.status_code == 422
+        assert "missing )" in response.json()["detail"]
+        page = client.get("/?definitions=(").text
+        assert 'class="chip chip-bad"' in page
+        assert '<span id="definitions-error" role="alert">invalid: missing ): (' in page
+        assert 'aria-invalid="true"' in page
+        assert "Every reported definition is ok." not in page
+
+    def test_backtracking_patterns_stay_fast(self, client):
+        started = time.monotonic()
+        body = client.get("/api/v1/fleet?definitions=(\\w+)+!").json()
+        assert time.monotonic() - started < 2
+        assert sum(body["counts"].values()) == 0
+
+    def test_runs_take_both_definition_filters(self, client):
+        runs = client.get("/api/v1/runs?definitions=^dns$&definition=dns&store=prod")
+        assert [r["record_id"] for r in runs.json()] == ["R5", "R2", "R6"]
+        assert client.get("/api/v1/runs?definitions=vpc&definition=dns").json() == []
+
+    def test_groups_narrow(self, client):
+        (unassigned,) = client.get("/api/v1/groups?definitions=^vpc$").json()
+        assert sum(unassigned["counts"].values()) == 1
+        long = "a" * 201
+        assert client.get(f"/api/v1/fleet?definitions={long}").status_code == 422
+
+    def test_screens_show_and_carry_the_pattern(self, client):
+        page = client.get("/?definitions=^n").text
+        assert "definitions: <code>/^n/</code>" in page
+        assert 'href="/plans?definitions=%5En"' in page
+        assert 'value="^n"' in page
+        assert '<a class="btn btn-scope" href="/">Clear filters</a>' in page
+        assert 'href="/?definitions=%5En&amp;health=failing"' in page

@@ -1,5 +1,5 @@
 {% if filters %}<nav class="filters scope" aria-label="Active filters">
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4-2v-4z"/></svg>
   <strong>Filtered to</strong>
-  {% for f in filters %}<span class="chip">{{ f.kind }}: {{ f.value }} <a href="{{ f.without }}" aria-label="Remove the {{ f.kind }} filter {{ f.value }}">×</a></span>{% endfor %}
+  {% for f in filters %}<span class="chip{% if f.error %} chip-bad{% endif %}">{{ f.kind }}: {% if f.kind == 'definitions' %}<code>/{{ f.value }}/</code>{% if f.error %} <span id="definitions-error" role="alert">invalid: {{ f.error }}</span>{% endif %}{% else %}{{ f.value }}{% endif %} <a href="{{ f.without }}" aria-label="Remove the {{ f.kind }} filter {{ f.value }}">×</a></span>{% endfor %}
   <a class="btn btn-scope" href="{{ request.url.path }}{% if unscoped_query %}?{{ unscoped_query }}{% endif %}">Clear filters</a></nav>{% endif %}

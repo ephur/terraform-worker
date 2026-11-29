@@ -6,7 +6,7 @@
     <a href="{{ path }}{% if scope_query %}?{{ scope_query }}{% endif %}"{% if here == path or (path == "/" and here.startswith("/definitions/")) %} aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>
-  <form class="picker" autocomplete="off" hx-get="{{ request.url.path }}" hx-target="#page" hx-push-url="true" hx-trigger="change">
+  <form class="picker" autocomplete="off" hx-get="{{ request.url.path }}" hx-target="#page" hx-push-url="true" hx-trigger="change, submit">
     {% for key, value in picker_keeps %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
     <label><span>Group</span><select id="pick-group" name="group" aria-label="Group">
       <option value="">All groups</option>
@@ -23,6 +23,7 @@
       {% for name in all_deployments %}<option {% if name in scope.deployments %}selected{% endif %}>{{ name }}</option>{% endfor %}
       {% for name in scope.deployments if name not in all_deployments %}<option selected>{{ name }}</option>{% endfor %}
     </select></label>
+    <label><span>Definitions</span><input id="pick-definitions" name="definitions" type="search" value="{{ scope.definition_pattern or '' }}" maxlength="200" placeholder="regex, e.g. ^net" title="Definitions whose name matches a regular expression"{% if scope.definition_error %} aria-invalid="true" aria-describedby="definitions-error"{% endif %} spellcheck="false"></label>
   </form>
   {% if principal %}<div class="who"><span class="avatar" aria-hidden="true">{{ principal.name[:2] | upper }}</span><span>{{ principal.name }}{% if principal.highest_role %} · {{ principal.highest_role }}{% endif %}</span>
   {% if not dev_mode %}<form method="post" action="/logout"><button class="btn" type="submit">Sign out</button></form>{% endif %}</div>{% endif %}

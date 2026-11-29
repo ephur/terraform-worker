@@ -6,13 +6,14 @@ models, which the JSON API serves as they are and the screens render.
 """
 
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Dict, Iterable, List, Literal, Optional, Set, Tuple
 
+import re2
 from pydantic import BaseModel
-from sqlalchemy import and_, false, func, or_, select, tuple_
-from sqlalchemy.orm import Session, defer
+from sqlalchemy import and_, exists, false, func, or_, select, tuple_, union
+from sqlalchemy.orm import Session, aliased, defer
 from tfworker.backends.lock import LockInfo, WorkerLease
 
 from . import db
@@ -50,6 +51,10 @@ class Scope:
     resolver: Groups = field(default_factory=Groups)
     # the groups the caller may see; None means every group
     allowed: Optional[Set[str]] = None
+    # a regular expression on definition names, and the names it matched
+    definition_pattern: Optional[str] = None
+    definition_names: Optional[Set[str]] = None
+    definition_error: Optional[str] = None
 
     @property
     def wanted(self) -> Optional[List[str]]:
@@ -69,6 +74,8 @@ class Scope:
             clauses.append(model.store.in_(self.stores))
         if self.deployments:
             clauses.append(deployment.in_(self.deployments))
+        if self.definition_names is not None:
+            clauses.append(self._definitions(model, deployment))
         wanted = self.wanted
         if wanted is not None:
             if not wanted:
@@ -84,6 +91,59 @@ class Scope:
 
     def group(self, store: str, deployment: str) -> str:
         return self.resolver.of(store, deployment)
+
+    def _definitions(self, model, deployment):
+        names = sorted(self.definition_names or ())
+        if not names:
+            return false()
+        if model is db.Definition:
+            return db.Definition.name.in_(names)
+        if model is db.Deployment:
+            return or_(
+                exists().where(
+                    db.Definition.store == model.store,
+                    db.Definition.deployment == deployment,
+                    db.Definition.name.in_(names),
+                ),
+                exists().where(
+                    db.Status.store == model.store,
+                    db.Status.deployment == deployment,
+                    db.Status.definition.in_(names),
+                ),
+            )
+        if model is db.Run:
+            part = aliased(db.RunDefinition)
+            return exists().where(
+                part.store == model.store,
+                part.record_id == model.record_id,
+                part.definition.in_(names),
+            )
+        return model.definition.in_(names)
+
+    def match_definitions(self, session: Session) -> None:
+        """Resolves ``definition_pattern`` to the definition names it matches."""
+        if not self.definition_pattern:
+            return
+        # RE2 matches in linear time, so no pattern can stall the console
+        options = re2.Options()
+        options.log_errors = False
+        try:
+            pattern = re2.compile(self.definition_pattern, options=options)
+        except re2.error as error:
+            reason = error.args[0] if error.args else error
+            if isinstance(reason, bytes):
+                reason = reason.decode(errors="replace")
+            self.definition_error = str(reason)
+            self.definition_names = set()
+            return
+        known = union(
+            select(db.Definition.name),
+            select(db.Status.definition),
+            select(db.AuditEntry.definition),
+        )
+        self.definition_names = {
+            name for name in session.scalars(known) if pattern.search(name)
+        }
 
 
 class Event(BaseModel):
@@ -528,12 +588,7 @@ def deployments(
 def groups(session: Session, scope: Scope, now: datetime) -> List[GroupView]:
     """Every group in sort order with its policy, members and health counts."""
     # a group scope picks which groups are listed; each lists all its members
-    unscoped = Scope(
-        scope.stores,
-        scope.deployments,
-        resolver=scope.resolver,
-        allowed=scope.allowed,
-    )
+    unscoped = replace(scope, groups=[])
     members: Dict[str, List[DeploymentSummary]] = defaultdict(list)
     for summary in deployments(session, unscoped, now):
         members[summary.group].append(summary)
@@ -1335,6 +1390,10 @@ def audit(session: Session, scope: Scope, limit: int = 200) -> List[AuditView]:
         query = query.where(db.AuditEntry.store.in_(scope.stores))
     if scope.deployments:
         query = query.where(db.AuditEntry.deployment.in_(scope.deployments))
+    if scope.definition_names is not None:
+        query = query.where(
+            db.AuditEntry.definition.in_(sorted(scope.definition_names))
+        )
     wanted = scope.wanted
     if wanted is not None:
         query = query.where(db.AuditEntry.group_name.in_(wanted))

@@ -30,15 +30,28 @@ def get_scope(
     store: List[str] = Query(default=[], description="Only these stores"),
     deployment: List[str] = Query(default=[], description="Only these deployments"),
     group: List[str] = Query(default=[], description="Only these deployment groups"),
+    definitions: str = Query(
+        "",
+        max_length=200,
+        description="Only definitions whose name matches this regular expression "
+        "(RE2 syntax, matched anywhere in the name)",
+    ),
 ) -> Scope:
     # the screens' pickers send an empty value for "all"
-    return Scope(
+    scope = Scope(
         stores=[name for name in store if name],
         deployments=[name for name in deployment if name],
         groups=[name for name in group if name],
         resolver=request.app.state.groups,
         allowed=principal.visible_groups(),
+        definition_pattern=definitions or None,
     )
+    scope.match_definitions(session)
+    if scope.definition_error and request.url.path.startswith("/api/"):
+        raise HTTPException(
+            422, f"definitions is not a valid pattern: {scope.definition_error}"
+        )
+    return scope
 
 
 def get_now(request: Request) -> datetime:

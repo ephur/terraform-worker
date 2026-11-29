@@ -1,5 +1,6 @@
 """Server-rendered screens, one per API view, refreshed in place with htmx."""
 
+from dataclasses import replace
 from datetime import datetime
 from importlib import resources
 from typing import Optional
@@ -34,6 +35,11 @@ def _scope_pairs(scope: Scope) -> list:
         [("store", s) for s in scope.stores]
         + [("deployment", d) for d in scope.deployments]
         + [("group", g) for g in scope.groups]
+        + (
+            [("definitions", scope.definition_pattern)]
+            if scope.definition_pattern
+            else []
+        )
     )
 
 
@@ -58,6 +64,11 @@ def _filters(request: Request, scope: Scope) -> list:
         [("group", g) for g in scope.groups]
         + [("store", s) for s in scope.stores]
         + [("deployment", d) for d in scope.deployments]
+        + (
+            [("definitions", scope.definition_pattern)]
+            if scope.definition_pattern
+            else []
+        )
     )
     path = request.url.path
     # whatever else the screen was asked for, such as a status, stays
@@ -66,6 +77,7 @@ def _filters(request: Request, scope: Scope) -> list:
         {
             "kind": kind,
             "value": value,
+            "error": scope.definition_error if kind == "definitions" else None,
             "without": path
             + (
                 "?" + urlencode(rest)
@@ -82,7 +94,7 @@ def _unscoped(request: Request) -> list:
     return [
         (k, v)
         for k, v in request.query_params.multi_items()
-        if k not in ("group", "store", "deployment")
+        if k not in ("group", "store", "deployment", "definitions")
     ]
 
 
@@ -187,13 +199,7 @@ def _deployment_section(session, scope, now, scoped, matched, health, needle) ->
     A deployment scope still lists its siblings, so another can be picked.
     """
     if scope.deployments:
-        siblings = Scope(
-            scope.stores,
-            groups=scope.groups,
-            resolver=scope.resolver,
-            allowed=scope.allowed,
-        )
-        summaries = queries.deployments(session, siblings, now)
+        summaries = queries.deployments(session, replace(scope, deployments=[]), now)
     else:
         summaries = queries.deployments(session, scope, now, scoped)
     owners = {(h.store, h.deployment) for h in matched}
