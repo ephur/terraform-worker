@@ -109,7 +109,7 @@ terraform:
         subnet_ids: network.outputs.private_subnet_ids
 ```
 
-`path` is either a git URL or a local directory. A local path is looked up under `--repository-path` (the current directory by default) first, even when it starts with `/`, and used as given when it is not there. For git, `branch` picks the branch or tag to clone (`master` when unset) and `sub_path` the directory inside the repository.
+`path` is either a git URL or a local directory. A local path is looked up under `--repository-path` (the current directory by default) first, even when it starts with `/`, and used as given when it is not there. For git, `branch` picks the branch or tag to clone (`master` when unset) and `sub_path` the directory inside the repository. Each repository and branch is cloned once per run, into a directory under the working directory that is removed when the run ends, and every definition or definitions source that uses it copies its `sub_path` out of that clone.
 
 The worker copies each definition into its working directory and adds the files it generates:
 

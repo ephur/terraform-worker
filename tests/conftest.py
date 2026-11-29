@@ -253,11 +253,12 @@ def reset_log_globals():
 
 @pytest.fixture(autouse=True)
 def reset_git_remotes():
-    """GitCopier remembers reachable remotes for the life of the process."""
+    """GitCopier remembers remotes and clones for the life of the process."""
     from tfworker.copier import GitCopier
 
     yield
     GitCopier._remotes.clear()
+    GitCopier.configure_cache(None)
 
 
 @pytest.fixture(autouse=True)
