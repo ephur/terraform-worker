@@ -21,11 +21,12 @@ from tfworker.report import (
     Provenance,
     RunRecord,
 )
-from tfworker.report.models import LOCAL_MODULE_TAG
+from tfworker.report.models import LOCAL_MODULE_TAG, ResourceChange
 from tfworker.report.status import merge_status
 
 from . import db
 from .groups import Group, Groups, GroupsFile, Rule
+from .plans import project as project_plan
 from .reconcile import PROJECTED, Reconciler
 
 # demo stores carry this in place of a credentials kind, which no real store
@@ -308,16 +309,39 @@ def _runs(now: datetime) -> List[Tuple[str, RunRecord]]:
     return runs
 
 
+DEMO_RESOURCES = [
+    ('module.vpc.aws_nat_gateway.this["b"]', ["delete", "create"], False),
+    ("module.vpc.aws_route.legacy_peer", ["delete"], False),
+    ('module.vpc.aws_route_table.private["b"]', ["update"], False),
+    ("aws_security_group.bastion", ["update"], False),
+    ("aws_flow_log.vpc", ["create"], False),
+    ("aws_cloudwatch_log_group.flow", ["create"], False),
+    ("aws_iam_role.flow_log", ["create"], False),
+    ("aws_route53_zone.internal", ["no-op"], True),
+]
+
+
 def _plan(
-    store: str,
     deployment: str,
     definition: str,
     number: int,
     at: datetime,
     storage: str = "backend",
     status: Optional[str] = None,
-) -> db.Plan:
+    resources: int = len(DEMO_RESOURCES),
+) -> PlanManifest:
     plan_id = f"{deployment}-{definition}-{number}"
+    changes = ChangeSummary(
+        resources=[
+            ResourceChange(address=address, actions=actions, importing=importing)
+            for address, actions, importing in DEMO_RESOURCES[:resources]
+        ]
+    )
+    for rc in changes.resources:
+        changes.add += "create" in rc.actions
+        changes.change += "update" in rc.actions
+        changes.destroy += "delete" in rc.actions
+        changes.import_ += rc.importing
     body = PlanManifest(
         plan_id=plan_id,
         run_id=f"run-{deployment}-{number:03d}",
@@ -325,9 +349,11 @@ def _plan(
         definition=definition,
         storage=storage,
         plan_key=f"terraform/state/{deployment}/{definition}/{plan_id}.tfplan",
+        base_lineage="7c1e5b2a-demo-a90d",
+        base_serial=412,
         sha256="0" * 64,
         size=48213,
-        changes=ChangeSummary(add=4, destroy=2),
+        changes=changes,
         created_at=at,
         expires_at=at + timedelta(days=2),
     )
@@ -335,15 +361,7 @@ def _plan(
         body = body.moved("applying", at=at + timedelta(hours=1))
     if status:
         body = body.moved(status, at=at + timedelta(hours=1), reason="demo")
-    return db.Plan(
-        store=store,
-        plan_id=plan_id,
-        deployment=deployment,
-        definition=definition,
-        status=body.status,
-        created_at=at,
-        body=body.model_dump(mode="json", by_alias=True),
-    )
+    return body
 
 
 def _lock(store, deployment, definition, who, created, observed, beat=None):
@@ -444,22 +462,23 @@ def seed(session: Session, now: datetime) -> bool:
                 body=status.model_dump(mode="json", by_alias=True),
             )
         )
+    for store, manifest in [
+        # awaiting approval: two runs planned network against the same state,
+        # and cdn is over Production's one-day TTL
+        ("demo-prod", _plan("edge", "network", 9, now - 3 * hour)),
+        ("demo-prod", _plan("edge", "network", 8, now - 4 * hour, resources=5)),
+        ("demo-prod", _plan("edge", "cdn", 10, now - 30 * hour, resources=3)),
+        # a preview and plans that have moved on
+        ("demo-prod", _plan("search", "service", 9, now - 5 * hour, "preview")),
+        ("demo-prod", _plan("edge", "network", 7, now - 50 * hour, status="applied")),
+        (
+            "demo-dev",
+            _plan("sandbox-ana", "service", 1, now - 26 * hour, status="discarded"),
+        ),
+    ]:
+        project_plan(session, store, manifest.deployment, manifest)
     session.add_all(
         [
-            # awaiting approval, and over Production's one-day TTL
-            _plan("demo-prod", "edge", "network", 9, now - 3 * hour),
-            _plan("demo-prod", "edge", "cdn", 10, now - 30 * hour),
-            # a preview and plans that have moved on
-            _plan("demo-prod", "search", "service", 9, now - 5 * hour, "preview"),
-            _plan("demo-prod", "edge", "network", 7, now - 50 * hour, status="applied"),
-            _plan(
-                "demo-dev",
-                "sandbox-ana",
-                "service",
-                1,
-                now - 26 * hour,
-                status="discarded",
-            ),
             # live: the worker's lease is fresh
             _lock(
                 "demo-prod",

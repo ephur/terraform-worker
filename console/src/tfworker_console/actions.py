@@ -40,6 +40,7 @@ from . import db
 from .auth import Principal
 from .groups import Groups
 from .logs import describe, failure
+from .plans import project as project_plan
 from .reconcile import LEASE_SUFFIX, LOCK_SUFFIX, STATE_FILE
 from .stores import StoreConfig
 
@@ -278,8 +279,7 @@ class Actions:
             with self.sessions() as session:
                 row = session.get(db.Plan, (store, manifest.plan_id))
                 if row is not None:
-                    row.status = manifest.status
-                    row.body = manifest.model_dump(mode="json", by_alias=True)
+                    project_plan(session, store, row.deployment, manifest)
                     session.commit()
         except SQLAlchemyError as e:
             log.warning(f"unable to project plan {manifest.plan_id} now: {describe(e)}")

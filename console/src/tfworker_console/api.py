@@ -172,11 +172,52 @@ def plans(
     status: Optional[str] = None,
     definition: Optional[str] = None,
     limit: int = Query(200, ge=1, le=1000),
+    q: str = Query("", max_length=200),
+    siblings: bool = False,
+    deletes: bool = False,
+    over_ttl: bool = False,
+    local_modules: bool = False,
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
 ):
-    return queries.plans(session, scope, now, status, definition, limit)
+    """
+    Plans newest first. `q` matches a definition name or the address of a
+    resource a pending plan changes; `siblings` keeps plans that share their
+    definition and deployment with other pending plans, `deletes` plans that
+    delete or replace something, `over_ttl` plans past their expiry or their
+    group's plan TTL, and `local_modules` plans from runs that used local
+    module paths.
+    """
+    return queries.plans(
+        session,
+        scope,
+        now,
+        status,
+        definition,
+        limit,
+        q,
+        siblings,
+        deletes,
+        over_ttl,
+        local_modules,
+    )
+
+
+# the scope's query parameter is named store, so the path's is named apart
+@router.get("/plans/{plan_store}/{plan_id}", response_model=queries.PlanDetail)
+def plan(
+    plan_store: str,
+    plan_id: str,
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    """One plan: its changes grouped by action, how its apply ended, and its siblings."""
+    view = queries.plan(session, scope, plan_store, plan_id, now, cap=None)
+    if view is None:
+        raise HTTPException(404, f"no plan {plan_id} in {plan_store}")
+    return view
 
 
 @router.get("/locks", response_model=List[queries.LockView])
