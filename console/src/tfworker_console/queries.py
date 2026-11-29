@@ -305,6 +305,8 @@ class PlanDetail(BaseModel):
     last_check: Optional[PlanCheck] = None
     run: Optional["RunView"] = None
     module_sources: List[dict] = []
+    # "run" for a manifest from a worker that did not record module sources
+    modules_from: Literal["manifest", "run", "none"] = "none"
     local_modules: bool = False
     apply: Optional[ApplyOutcome] = None
 
@@ -326,21 +328,6 @@ class RunView(BaseModel):
 PlanDetail.model_rebuild()
 
 
-class ModuleVersion(BaseModel):
-    store: str
-    deployment: str
-    source: str
-    kind: str
-    ref: Optional[str] = None
-    sha: Optional[str] = None
-
-
-class ModuleSkew(BaseModel):
-    key: str
-    skewed: bool
-    versions: List[ModuleVersion]
-
-
 class DefinitionDeployment(BaseModel):
     health: DefinitionHealth
     # the newest of pending_plans
@@ -356,7 +343,6 @@ class DefinitionDeployment(BaseModel):
 class DefinitionView(BaseModel):
     definition: str
     deployments: List[DefinitionDeployment]
-    modules: List[ModuleSkew]
 
 
 class TimelineEntry(BaseModel):
@@ -1085,6 +1071,12 @@ def plan(
     ).first()
 
     run, part = _plan_run(session, scope, row, row.run_id)
+    if body.get("module_sources") is not None:
+        modules, modules_from = body["module_sources"], "manifest"
+    elif part is not None and part.module_sources is not None:
+        modules, modules_from = part.module_sources, "run"
+    else:
+        modules, modules_from = [], "none"
     return PlanDetail(
         plan=view,
         base_lineage=body.get("base_lineage"),
@@ -1108,8 +1100,10 @@ def plan(
             else None
         ),
         run=_run_view(run, scope) if run is not None else None,
-        module_sources=(part.module_sources or []) if part is not None else [],
-        local_modules=bool(part is not None and part.local_modules),
+        module_sources=modules,
+        modules_from=modules_from,
+        local_modules=any(m.get("kind") == "local" for m in modules)
+        or (modules_from == "run" and bool(part.local_modules)),
         apply=_apply_outcome(session, scope, row, body),
     )
 
@@ -1218,96 +1212,90 @@ def definition(
     now: datetime,
     stale_after: float,
     recent: int = 5,
-    history: int = 500,
 ) -> Optional[DefinitionView]:
     healths = [h for h in _healths(session, scope, now) if h.definition == name]
     if not healths:
         return None
-    plan_rows = [
-        _plan_view(row, now, scope)
-        for row in session.scalars(
-            select(db.Plan)
-            .options(defer(db.Plan.body))
-            .where(db.Plan.definition == name, *scope.where(db.Plan))
-            .order_by(db.Plan.created_at.desc(), db.Plan.plan_id)
-            .limit(history)
-        )
-    ]
     lock_rows = {
         (row.store, row.deployment): _lock_view(row, now, stale_after, scope)
         for row in session.scalars(
             select(db.Lock).where(db.Lock.definition == name, *scope.where(db.Lock))
         )
     }
-    # the recent runs and module sources of every deployment, in one query
-    recent_runs: Dict[Tuple[str, str], List[RunView]] = defaultdict(list)
-    sources: Dict[Tuple[str, str], List[dict]] = {}
-    for part, row in session.execute(
-        select(db.RunDefinition, db.Run)
-        .join(
-            db.Run,
-            and_(
-                db.Run.store == db.RunDefinition.store,
-                db.Run.record_id == db.RunDefinition.record_id,
-            ),
-        )
-        .where(db.RunDefinition.definition == name, *scope.where(db.RunDefinition))
-        .order_by(db.RunDefinition.started_at.desc(), db.RunDefinition.record_id.desc())
-        .limit(history)
-    ):
-        key = (part.store, part.deployment)
-        if len(recent_runs[key]) < recent:
-            recent_runs[key].append(_run_view(row, scope))
-        if key not in sources and part.module_sources:
-            sources[key] = part.module_sources
     deployments_ = []
-    modules: Dict[str, List[ModuleVersion]] = defaultdict(list)
     for health in sorted(
         healths, key=lambda h: (scope.resolver.rank(h.group), h.store, h.deployment)
     ):
         key = (health.store, health.deployment)
-        here = [p for p in plan_rows if (p.store, p.deployment) == key]
+        plans = (
+            select(db.Plan)
+            .options(defer(db.Plan.body))
+            .where(
+                db.Plan.store == health.store,
+                db.Plan.deployment == health.deployment,
+                db.Plan.definition == name,
+            )
+            .order_by(db.Plan.created_at.desc(), db.Plan.plan_id)
+        )
         pending = [
             p
-            for p in here
-            if p.status == "pending" and p.storage != "preview" and not p.expired
+            for p in (
+                _plan_view(row, now, scope)
+                for row in session.scalars(
+                    plans.where(
+                        db.Plan.status == "pending",
+                        or_(db.Plan.storage.is_(None), db.Plan.storage != "preview"),
+                    )
+                )
+            )
+            if not p.expired
+        ]
+        previews = [
+            _plan_view(row, now, scope)
+            for row in session.scalars(
+                plans.where(db.Plan.storage == "preview").limit(recent)
+            )
         ]
         pending = [p.model_copy(update={"siblings": len(pending) - 1}) for p in pending]
         preview = []
         if pending:
             newest = session.get(db.Plan, (pending[0].store, pending[0].plan_id))
             preview = _riskiest(newest.body, 3)
+        runs = [
+            _run_view(row, scope)
+            for row in session.scalars(
+                select(db.Run)
+                .join(
+                    db.RunDefinition,
+                    and_(
+                        db.Run.store == db.RunDefinition.store,
+                        db.Run.record_id == db.RunDefinition.record_id,
+                    ),
+                )
+                .where(
+                    db.RunDefinition.store == health.store,
+                    db.RunDefinition.definition == name,
+                    db.RunDefinition.deployment == health.deployment,
+                )
+                .order_by(
+                    db.RunDefinition.started_at.desc(),
+                    db.RunDefinition.record_id.desc(),
+                )
+                .limit(recent)
+            )
+        ]
         deployments_.append(
             DefinitionDeployment(
                 health=health,
                 pending_plan=pending[0] if pending else None,
                 pending_plans=pending,
                 preview=preview,
-                previews=[p for p in here if p.storage == "preview"][:recent],
+                previews=previews,
                 lock=lock_rows.get(key),
-                recent_runs=recent_runs[key],
+                recent_runs=runs,
             )
         )
-        for source in sources.get(key, []):
-            modules[source["key"]].append(
-                ModuleVersion(
-                    store=health.store,
-                    deployment=health.deployment,
-                    source=source["source"],
-                    kind=source["kind"],
-                    ref=source.get("ref"),
-                    sha=source.get("sha"),
-                )
-            )
-    skews = [
-        ModuleSkew(
-            key=key,
-            skewed=len({(v.source, v.ref, v.sha) for v in versions}) > 1,
-            versions=versions,
-        )
-        for key, versions in sorted(modules.items())
-    ]
-    return DefinitionView(definition=name, deployments=deployments_, modules=skews)
+    return DefinitionView(definition=name, deployments=deployments_)
 
 
 def timeline(

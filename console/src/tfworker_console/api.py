@@ -160,7 +160,7 @@ def definition(
     now: datetime = Depends(get_now),
     stale: float = Depends(stale_after),
 ):
-    """A definition across its deployments: health, module skew, plans, lock and runs."""
+    """A definition across its deployments: health, plans, lock, runs and module sources."""
     view = queries.definition(session, scope, name, now, stale)
     if view is None:
         raise HTTPException(404, f"no definition named {name}")

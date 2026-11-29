@@ -71,7 +71,6 @@
         <div><dt>Stored</dt><dd>{{ p.storage }}</dd></div>
         <div><dt>Deployment</dt><dd>{{ p.deployment }} <span class="muted">· {{ p.group }}</span></dd></div>
         <div><dt>Origin</dt><dd>{{ view.provenance.get('user') or '-' }}{% if view.provenance.get('host') %} <span class="muted">@ {{ view.provenance.host }}</span>{% endif %}</dd></div>
-        <div><dt>Modules</dt><dd>{% if view.local_modules %}<span class="pill h-drifted">local paths</span>{% elif view.module_sources %}{% for m in view.module_sources[:3] %}<span class="mono" style="font-size: 12px">{{ m.key }}{% if m.sha %} {{ m.sha[:7] }}{% endif %}</span><br>{% endfor %}{% else %}<span class="muted">not recorded</span>{% endif %}</dd></div>
         <div><dt>Size</dt><dd>{{ (view.size / 1024) | round(1) }} KiB</dd></div>
       </dl>
       {% if actions_enabled and p.status == 'pending' and p.storage != 'preview' and principal and principal.allows('operator', p.group) %}
@@ -83,6 +82,18 @@
         <form class="act" method="post" action="{{ base }}/discard{{ q }}"><input type="hidden" name="back" value="plan"><input name="reason" required maxlength="1000" placeholder="Reason" aria-label="Reason for discarding {{ p.plan_id }}"><button class="btn btn-danger" type="submit">Discard</button></form>
       </div>
       {% endif %}
+    </section>
+
+    <section class="card" aria-labelledby="modules-title">
+      <div class="card-head">
+        <h2 id="modules-title">Modules</h2>
+        {% if view.local_modules %}<span class="pill h-drifted" title="At least one module came from a local path outside the definition">local paths</span>{% endif %}
+      </div>
+      {% for m in view.module_sources %}
+      <div class="mod"><div class="card-head"><span class="mono">{{ m.key }}</span><span class="muted" style="font-size: 12px">{{ m.kind }}</span></div>
+        <div class="mod-v"><code>{{ m.source }}{% if m.ref %}@{{ m.ref }}{% endif %}</code>{% if m.sha %}<span class="muted mono">{{ m.sha[:10] }}</span>{% endif %}</div></div>
+      {% else %}<p class="muted" style="margin: 8px 0 0">{% if view.modules_from == 'none' %}Not recorded.{% else %}The plan uses no modules.{% endif %}</p>{% endfor %}
+      {% if view.modules_from == 'run' %}<p class="muted" style="font-size: 12px; margin: 10px 0 0">From the run that made the plan; this manifest predates module sources in manifests.</p>{% endif %}
     </section>
 
     <section class="card" aria-labelledby="siblings-title">

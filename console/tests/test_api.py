@@ -489,9 +489,8 @@ class TestDefinition:
             "R1",
             "R0",
         ]
-        (vpc,) = body["modules"]
-        assert vpc["key"] == "vpc" and vpc["skewed"] is True
-        assert sorted(v["ref"] for v in vpc["versions"]) == ["v1", "v2", "v2"]
+        assert "modules" not in body
+        assert "modules" not in by[("prod", "alpha")]
 
     def test_unknown_is_404(self, client):
         assert client.get("/api/v1/definitions/nope").status_code == 404
@@ -505,9 +504,6 @@ class TestDefinition:
         assert ("alpha", "phase", "apply", "failed") in kinds
         assert ("sandbox", "plan", "plan P3", "discarded") in kinds
         assert len(client.get("/api/v1/definitions/net/timeline?limit=2").json()) == 2
-
-    def test_no_module_sources_recorded(self, client):
-        assert client.get("/api/v1/definitions/dns").json()["modules"] == []
 
     def test_definition_names_with_slashes(self, client, sessions):
         with sessions() as session:
@@ -699,7 +695,7 @@ class TestScreens:
         [
             ("/", "failing"),
             ("/", "(beta)"),
-            ("/definitions/net", "skewed"),
+            ("/definitions/net", "Activity"),
             ("/plans", "P1"),
             ("/plans?status=pending", "P2"),
             ("/locks", "person@laptop"),
@@ -798,14 +794,13 @@ class TestScreens:
         assert "<code>P2</code>" in page  # a preview
         assert 'aria-label="Run ' in page
         # one row per deployment, in group then store order, each with its
-        # own modules and activity
+        # own activity
         rows = _definition_rows(page)
         assert list(rows) == ["dev/sandbox", "prod/alpha", "prod/beta-us"]
         for row in rows.values():
-            assert '<h3 class="card-sub">Modules</h3>' in row
             assert '<h3 class="card-sub">Activity</h3>' in row
+            assert ">Modules<" not in row
         assert "run-R1" in rows["prod/alpha"] and "run-R1" not in rows["dev/sandbox"]
-        assert '<span class="mono">vpc</span>' in rows["prod/alpha"]
 
     def test_same_named_deployments_get_their_own_rows(self, client, sessions):
         with sessions() as session:

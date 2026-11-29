@@ -41,14 +41,6 @@
     </div>
     {% endif %}
   </article>
-    <div class="card">
-      <h3 class="card-sub">Modules</h3>
-      {% set mods = modules_by.get(key, []) %}
-      {% for m, v in mods %}
-      <div class="mod"><div class="card-head"><span class="mono">{{ m.key }}</span>{% if m.skewed %}<span class="pill h-drifted" title="Other deployments use a different version">skewed</span>{% endif %}</div>
-        <div class="mod-v"><code>{{ v.source }}{% if v.ref %}@{{ v.ref }}{% endif %}</code><span class="muted mono">{{ (v.sha or '')[:10] }}</span></div></div>
-      {% else %}<p class="muted">No module sources recorded.</p>{% endfor %}
-    </div>
   </div>
   <div class="card def-activity">
     <h3 class="card-sub">Activity</h3>

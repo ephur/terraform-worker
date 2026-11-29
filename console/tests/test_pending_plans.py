@@ -438,6 +438,40 @@ class TestScreens:
         assert 'name="back" value="plan"' in page
         assert client.get("/plans/prod/nope").status_code == 404
 
+    def test_modules_have_their_own_section(self, world, client):  # noqa: F811
+        world.add_plan(
+            planned(
+                module_sources=[
+                    {
+                        "key": "vpc",
+                        "source": "git::https://example.com/vpc.git?ref=main",
+                        "kind": "git",
+                        "ref": "main",
+                        "sha": "abcdef0123456789",
+                    },
+                    {"key": "dev", "source": "../../modules/dev", "kind": "local"},
+                ]
+            )
+        )
+        world.reconcile()
+        page = client.get("/plans/prod/plan-1").text
+        modules = page[page.index('id="modules-title"') : page.index("siblings-title")]
+        assert "git::https://example.com/vpc.git?ref=main@main" in modules
+        assert "abcdef0123" in modules and "local paths" in modules
+        assert "aws_nat_gateway.b" not in modules
+        assert "From the run" not in modules
+
+    def test_older_manifests_take_modules_from_the_run(
+        self, three, client
+    ):  # noqa: F811
+        page = client.get("/plans/prod/plan-2").text
+        modules = page[page.index('id="modules-title"') : page.index("siblings-title")]
+        assert "From the run that made the plan" in modules
+        assert "local paths" in modules
+        page = client.get("/plans/prod/plan-3").text
+        modules = page[page.index('id="modules-title"') : page.index("siblings-title")]
+        assert "Not recorded." in modules
+
     def test_failed_apply_on_the_plan_page(self, three, client):  # noqa: F811
         page = client.get("/plans/prod/plan-0").text
         assert "apply failed" in page and "Error: limit exceeded" in page
