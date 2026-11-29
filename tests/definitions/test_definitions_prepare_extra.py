@@ -290,6 +290,25 @@ def test_download_modules_uses_configured_binary_and_env(
     assert env["FROM_OS"] == "1"
 
 
+def test_download_modules_module_mirror(mocker, def_prepare, definition):
+    """with module_mirror on, terraform get runs with the mirror env"""
+    pe = mocker.patch("tfworker.util.system.pipe_exec", return_value=(0, b"", b""))
+    mirror = mocker.patch(
+        "tfworker.definitions.prepare.mirror_env", return_value={"MIRRORED": "1"}
+    )
+
+    def_prepare.download_modules("def1", stream_output=False)
+    mirror.assert_not_called()
+
+    def_prepare._app_state.terraform_options.module_mirror = True
+    def_prepare.download_modules("def1", stream_output=False)
+
+    target = Path(def_prepare._app_state.working_dir) / "definitions" / "def1"
+    assert mirror.call_args.args[0] == str(target.resolve())
+    assert mirror.call_args.args[1]["TF_IN_AUTOMATION"] == "1"
+    assert pe.call_args.kwargs["env"] == {"MIRRORED": "1"}
+
+
 def test_download_modules_logs_at_debug(mocker, def_prepare, definition):
     """A successful module download is not worth an info record per definition."""
     log.log_format = log.LogFormat.JSON
