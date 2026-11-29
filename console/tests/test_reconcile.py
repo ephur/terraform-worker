@@ -7,6 +7,7 @@ import pytest
 from click.testing import CliRunner
 from moto import mock_aws
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import OperationalError
 from tfworker.report import (
     BackendLocation,
     DefinitionResult,
@@ -832,13 +833,13 @@ class TestCli:
     def test_reconcile_one_store(self, env):
         result = CliRunner().invoke(main, ["reconcile", "--store", "dev"])
         assert result.exit_code == 0, result.output
-        (summary,) = json.loads(result.output)
+        (summary,) = json.loads(result.stdout)
         assert (summary["store"], summary["fetched"]) == ("dev", 3)
 
     def test_rebuild(self, env):
         result = CliRunner().invoke(main, ["reconcile", "--rebuild"])
         assert result.exit_code == 0, result.output
-        assert [s["store"] for s in json.loads(result.output)] == ["prod", "dev"]
+        assert [s["store"] for s in json.loads(result.stdout)] == ["prod", "dev"]
 
     def test_reconcile_every_store_forgets_removed_ones(self, env, sessions):
         with sessions() as session:
@@ -854,7 +855,7 @@ class TestCli:
             session.commit()
         result = CliRunner().invoke(main, ["reconcile"])
         assert result.exit_code == 0, result.output
-        assert [s["store"] for s in json.loads(result.output)] == ["prod", "dev"]
+        assert [s["store"] for s in json.loads(result.stdout)] == ["prod", "dev"]
         with sessions() as session:
             assert session.get(db.Store, "gone") is None
 
@@ -882,12 +883,26 @@ class TestScheduler:
         scheduler.stop()
         assert count(sessions, db.Run) == 2
 
-    def test_a_failing_run_is_logged(self, mocker):
+    def test_a_failing_run_is_logged(self, mocker, caplog):
         reconciler = mocker.Mock()
         reconciler.reconcile_all.side_effect = RuntimeError("down")
-        error = mocker.patch("tfworker_console.scheduler.log.error")
         ReconcileScheduler(reconciler, 1).run_once()
-        assert "down" in error.call_args.args[0]
+        (record,) = caplog.records
+        assert record.levelname == "ERROR" and "down" in record.getMessage()
+        # not a failure of something outside the console, so it keeps its traceback
+        assert record.exc_info
+
+    def test_an_unreachable_database_is_one_line(self, mocker, caplog):
+        reconciler = mocker.Mock()
+        reconciler.reconcile_all.side_effect = OperationalError(
+            "SELECT 1", {}, Exception("password authentication failed")
+        )
+        ReconcileScheduler(reconciler, 1).run_once()
+        (record,) = caplog.records
+        assert record.getMessage() == (
+            "scheduled reconcile failed: password authentication failed"
+        )
+        assert not record.exc_info and record.error_type == "OperationalError"
 
     def test_app_schedules_when_configured(self, two_stores, tmp_path, engine):
         from fastapi.testclient import TestClient

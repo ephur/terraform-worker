@@ -48,6 +48,7 @@ from tfworker.report.events import EVENT_TYPES
 from . import db, queries
 from .auth import metrics_token
 from .groups import Groups
+from .logs import Unavailable, describe
 from .reconcile import StoreSummary
 
 log = logging.getLogger(__name__)
@@ -190,7 +191,7 @@ class FleetCollector:
                 families = self._families()
                 up = 1.0
             except Exception as e:  # the scrape still answers
-                log.warning(f"unable to read the projection for metrics: {e}")
+                log.warning(f"unable to read the projection for metrics: {describe(e)}")
                 families, up = [], 0.0
             gauge = _gauge("projection_up", "1 when the projection could be read", [])
             gauge.add_metric([], up)
@@ -399,7 +400,7 @@ def scrape(request: Request) -> Response:
                 session, token, datetime.now(timezone.utc)
             )
     except Exception as e:  # tokens live in the database
-        log.warning(f"unable to check a metrics token: {e}")
+        log.warning(f"unable to check a metrics token: {describe(e)}")
         return PlainTextResponse("unable to check the token", status_code=503)
     if not allowed:
         return PlainTextResponse(
@@ -451,7 +452,7 @@ class MetricsListener:
             sock.bind((self.host, self.port))
         except OSError as e:
             sock.close()
-            raise RuntimeError(
+            raise Unavailable(
                 f"unable to serve metrics on {self.host}:{self.port}: {e}"
             ) from e
         self._thread = threading.Thread(

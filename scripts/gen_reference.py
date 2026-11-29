@@ -94,6 +94,8 @@ def _portable(value: str) -> str:
 
 
 def _option_default(param: click.Option) -> str:
+    if param.required:
+        return "required"
     default = param.default
     # click 8.2 marks an option with no default with an enum sentinel
     if type(default).__name__ == "Sentinel":
@@ -119,6 +121,14 @@ def _option_name(param: click.Option) -> str:
     if param.multiple:
         names += " (repeatable)"
     return names
+
+
+def _option_help(param: click.Option) -> str:
+    """The option's help, without a "(repeatable)" the name column already shows."""
+    text = param.help or ""
+    if param.multiple:
+        text = text.removesuffix(" (repeatable)")
+    return text
 
 
 def _command_section(name: str, command: click.Command, level: int) -> list[str]:
@@ -155,7 +165,7 @@ def _command_section(name: str, command: click.Command, level: int) -> list[str]
             env = f"`{option.envvar}`" if option.envvar else ""
             lines.append(
                 f"| {_option_name(option)} | {env} | {_option_default(option)} "
-                f"| {_escape(option.help or '')} |"
+                f"| {_escape(_option_help(option))} |"
             )
         lines.append("")
     # the root's commands are listed by render_cli; nested groups list their own
@@ -245,12 +255,18 @@ def _field_default(field) -> str:
     return _code(text)
 
 
-def _model_table(model: type[BaseModel], skip: set[str] = frozenset()) -> list[str]:
+def _model_table(
+    model: type[BaseModel],
+    skip: set[str] = frozenset(),
+    order: tuple[str, ...] = (),
+) -> list[str]:
     lines = [
         "| Field | Type | Default | Description |",
         "| --- | --- | --- | --- |",
     ]
-    for name, field in model.model_fields.items():
+    fields = {name: model.model_fields[name] for name in order}
+    fields.update(model.model_fields)
+    for name, field in fields.items():
         if name in skip:
             continue
         type_name = TYPE_OVERRIDES.get((model, name)) or _type_name(field.annotation)

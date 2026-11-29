@@ -28,9 +28,11 @@ dep-test: init-dev
 
 docs: init-dev
 	uv run python scripts/gen_reference.py
+	uv run --all-packages python scripts/gen_console_reference.py
 
 docs-check: init-dev
 	uv run python scripts/gen_reference.py --check
+	uv run --all-packages python scripts/gen_console_reference.py --check
 
 typecheck: init-dev
 	uv run mypy -p tfworker

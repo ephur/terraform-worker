@@ -1,0 +1,137 @@
+# Installing the console
+
+In production the console needs a database (Postgres for anything shared), a [stores file](stores.md) naming the state buckets to read, and read access to those buckets. The demo below needs none of them. Settings come from `TFWORKER_CONSOLE_*` environment variables; see the [reference](../reference/console.md#settings).
+
+## Local development
+
+From the repository root, without an identity provider:
+
+    uv sync --all-packages
+    TFWORKER_CONSOLE_AUTH=none uv run --package tfworker-console tfworker-console serve --reload
+
+`TFWORKER_CONSOLE_AUTH=none` is development mode: everyone is an admin, every screen shows a banner saying so, and the console only listens on loopback. See [Sign-in and roles](access.md#development-mode).
+
+## Docker
+
+The image keeps its database in SQLite on the `/data` volume and applies migrations at startup. Build it from the repository root:
+
+    docker build -f console/Dockerfile -t tfworker-console .
+
+With sample data, no AWS needed. The demo seeds two stores, a week of runs, saved plans and locks:
+
+    docker run --rm -p 127.0.0.1:8000:8000 \
+      -e TFWORKER_CONSOLE_AUTH=none \
+      -e TFWORKER_CONSOLE_AUTH_ALLOW_REMOTE_NONE=true \
+      -e TFWORKER_CONSOLE_DEMO=true \
+      tfworker-console
+
+Then open http://127.0.0.1:8000. Inside a container the console listens on `0.0.0.0`, which development mode refuses unless `TFWORKER_CONSOLE_AUTH_ALLOW_REMOTE_NONE=true`; publishing the port on `127.0.0.1` keeps it to your machine. The demo refuses a database that already holds other data. It has no stores to reconcile and can't be combined with a stores file. Starting without the demo flag removes a demo left in the database, so sample data never passes for real data. Outside Docker, `tfworker-console serve --demo` does the same with any database URL; the demo creates the schema itself.
+
+With your own stores, mount a stores file (and optionally a groups file) and pass AWS credentials through the environment. The console runs as its own user, which can't read a mounted `~/.aws` on Linux:
+
+    eval "$(aws configure export-credentials --profile readonly --format env)"
+    docker run --rm -p 127.0.0.1:8000:8000 \
+      -e TFWORKER_CONSOLE_AUTH=none \
+      -e TFWORKER_CONSOLE_AUTH_ALLOW_REMOTE_NONE=true \
+      -e TFWORKER_CONSOLE_STORES_FILE=/config/stores.yaml \
+      -v "$PWD/stores.yaml:/config/stores.yaml:ro" \
+      -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+      -v tfworker-console:/data \
+      tfworker-console
+
+Stores with a `role_arn` assume it from those credentials. Temporary credentials expire, so restart the container to refresh them.
+
+## The database
+
+For anything shared, turn sign-in on and point `TFWORKER_CONSOLE_DATABASE_URL` at Postgres, for example `postgresql+psycopg://console@db/console`. With `TFWORKER_CONSOLE_AUTO_MIGRATE=true` (the image's default) each replica migrates at startup, taking turns on a Postgres advisory lock. To migrate as a separate rollout step, set it to `false` and run `tfworker-console db upgrade` first.
+
+There are no down-migrations. Once an upgrade has migrated, the previous release's pods can't turn ready again (see [Probes](#probes)), so `helm rollback`, or a failed `helm upgrade --atomic` rolling itself back, leaves the console unready across a migration. Back up the database before an upgrade that migrates, and recover by rolling forward or restoring the backup.
+
+## Helm chart
+
+`console/chart` deploys the console to Kubernetes. Until there is a console release, or to run your own build, install it from the repository: build and push `console/Dockerfile` to your registry and set `image.repository` and `image.tag` (an unreleased chart's version, and its default image tag, is `0.0.0-dev`). Once released, charts are published with their image (see [Releasing](releasing.md)):
+
+    helm install console oci://ghcr.io/<owner>/charts/tfworker-console \
+      --version 0.3.0 -f values.yaml
+
+The chart bundles no database. Give it Postgres through a Secret holding the SQLAlchemy URL, and a Secret for the session key:
+
+    kubectl create secret generic console-db \
+      --from-literal=database-url='postgresql+psycopg://console:password@db:5432/console'
+    kubectl create secret generic console-session \
+      --from-literal=secret-key="$(openssl rand -base64 48)"
+    helm install console console/chart -f values.yaml
+
+A values file for SSO, with stores read through IRSA:
+
+``` yaml
+image:
+  repository: registry.example.com/tfworker-console
+  tag: 0.3.0
+database:
+  existingSecret: console-db
+auth:
+  mode: oidc
+  publicUrl: https://console.example.com
+  secretKey:
+    existingSecret: console-session
+  oidc:
+    issuer: https://sso.example.com
+    clientId: console
+    clientSecret:
+      existingSecret: console-oidc
+  roles:
+    role_mappings:
+      - claim: platform
+        role: admin
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/console
+stores:
+  stores:
+    - name: prod
+      region: us-east-1
+      bucket: tfstate-prod
+      prefix: terraform/{deployment}
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: console.example.com
+```
+
+Then create the first admin from a pod, as the install notes show:
+
+    kubectl exec -it deploy/console-tfworker-console -- \
+      tfworker-console users create admin --role admin --break-glass
+
+[`values.yaml`](../../console/chart/values.yaml) documents every value. The ones that need explaining:
+
+- **Config files.** `stores`, `groups` and `auth.roles` take the file's YAML inline, rendered into a ConfigMap; changing one rolls the pods. Or name your own ConfigMap with `storesConfigMap`, `groupsConfigMap` or `auth.rolesConfigMap`, holding `stores.yaml`, `groups.yaml` or `roles.yaml`. The chart can't see changes to your own ConfigMap: the next reconcile CronJob picks them up, but restart the web pods (`kubectl rollout restart`).
+- **AWS credentials.** Use IRSA (annotate the service account), or put an AWS `config` and `credentials` file in a Secret named by `awsProfiles.existingSecret`, mounted read-only, and name the profile in the stores file.
+- **Migrations.** A `pre-install,pre-upgrade` hook Job runs `tfworker-console db upgrade` before the new pods start, and the pods never migrate themselves. With `migrations.enabled=false`, migrate another way; the pods stay unready until you do. See [The database](#the-database) before rolling back across a migration, `--atomic` included.
+- **Reconciling.** With `reconcile.mode: cronJob` (the default) the web pods only serve, and a CronJob runs `tfworker-console reconcile` on `reconcile.schedule`, never twice at once. A run is skipped if it can't start within `reconcile.startingDeadlineSeconds` and stopped after `reconcile.activeDeadlineSeconds`. With `inPod`, every replica reconciles every `reconcile.interval` seconds, taking turns per store, so S3 cost grows with replicas.
+- **Events.** `events.enabled` with `events.queueUrl` (and `roleArn` and `region` when needed) turns on [event ingest](events.md) in the web pods.
+- **Metrics.** `metrics.mode: port` serves `/metrics` on port 9090 behind its own ClusterIP Service, `<release>-metrics`, so a LoadBalancer or NodePort console never exposes it; the pods get `prometheus.io/*` annotations unless a ServiceMonitor is enabled. `token` serves it on the console's port to a metrics token. `metrics.serviceMonitor.enabled` adds a Prometheus Operator ServiceMonitor, which in token mode reads the token from `metrics.serviceMonitor.tokenSecret`. The CronJob's own reconcile metrics aren't scraped, but the per-store reconcile metrics come from the projection and report either way. See [Metrics](metrics.md).
+- **Probes.** Liveness is `/livez`, readiness `/readyz`, and a startup probe on `/livez` gives the pod `startupFailureThreshold` × 5 seconds (5 minutes by default). A console that can't reach its database doesn't start serving, so this keeps an unreachable database from being read as a dead pod and restarted over and over.
+- **Extras.** `extraEnv`, `extraVolumes` and `extraVolumeMounts` reach every console container, the migration Job included, for example `PGSSLMODE` and a CA bundle.
+- **Hardening.** Pods run as uid 10001 with a read-only root filesystem, no capabilities, the runtime's default seccomp profile and no Kubernetes API token. `/tmp` is an emptyDir limited to `tmpSizeLimit`.
+
+The chart refuses at install time what the console would refuse at startup: no database Secret, `auth.mode: none` without `auth.allowNone: true`, OIDC without an issuer, client id or public URL, a ServiceMonitor with metrics off or in token mode without a token Secret, events without stores, a file set both inline and by ConfigMap, and an ingress with no hosts.
+
+The chart's tests render it with `helm template` and check the manifests. Run them from `console/` with helm on `PATH`:
+
+    uv run pytest chart/tests -p no:cacheprovider --no-cov
+
+## Probes
+
+Two endpoints answer without a session or token:
+
+| Endpoint | Use | Answers |
+| --- | --- | --- |
+| `/livez` | liveness | `200` whenever the process is serving. It does no I/O and runs on the event loop, so a slow or hung database never gets a healthy pod restarted. The body carries the console's version and the record schemas it reads. |
+| `/readyz` | readiness | `200` when the database answers within 0.8 seconds and its schema is at this console's migration head, `503` otherwise. The body names each check, for example `{"status": "unavailable", "checks": {"database": "ok", "schema": "not migrated"}}`. |
+
+Both fit in the default one-second probe timeout. `/readyz` caches its answer for a second and concurrent probes share one check; a check that hangs (say, on a half-open connection after a failover) is abandoned after 30 seconds, so the console turns ready again once the database is back. It never reads the stores, so a broken store shows on the screens without taking the console out of rotation. A failing check names only the error type, never hostnames. Without a database (development mode only) the database check reads `not configured` and the console is ready.
+
+The schema must match exactly, so a release that adds a migration has a short gap with no ready replicas: once the schema moves ahead, old replicas turn unready within a second, and new ones turn ready as they pass. With migrations run separately, new replicas stay unready until `tfworker-console db upgrade` runs, so run it as the first step of the rollout.
