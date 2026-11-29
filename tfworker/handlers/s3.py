@@ -265,7 +265,7 @@ class S3Handler(BaseHandler):
                 )
                 return False
             return True
-        if slot.unreadable:
+        if slot.unreadable or slot.manifest.storage == "preview":
             return False
         if slot.manifest.status != "pending":
             log.debug(f"saved plan {remotefile} is {slot.manifest.status}; ignoring it")

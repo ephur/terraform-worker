@@ -202,10 +202,6 @@ class LocalPlanHandler(BaseHandler):
         manifest = found[0]
         if manifest is None:
             raise PlanRefusedError(f"plan file {planfile} has an unreadable manifest")
-        if manifest.storage == "preview" and manifest.run_id != self.run_id:
-            raise PlanRefusedError(
-                f"plan file {planfile}: preview plans are never applied"
-            )
         if manifest.destroy != destroy:
             kind = "a destroy plan" if manifest.destroy else "not a destroy plan"
             raise PlanRefusedError(

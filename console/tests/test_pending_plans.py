@@ -513,7 +513,7 @@ class TestScreens:
         assert "2 pending plans" in page
         assert "All were made against serial 3" in page
         assert "Riskiest changes in the newest plan" in page
-        assert "+1 sibling" in client.get("/?health=pending").text
+        assert "+1 sibling" in client.get("/?health=changes").text
 
 
 class TestApi:

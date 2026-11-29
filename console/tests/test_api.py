@@ -842,6 +842,19 @@ class TestScreens:
         everything = client.get("/?health=nope").text
         assert "/definitions/dns" in everything and "Clear filter" not in everything
 
+    def test_changes_cards_say_where_the_changes_were_found(self, client):
+        page = client.get("/?health=changes").text
+        dns = page[page.index("/definitions/dns") :]
+        dns = dns[: dns.index("</article>")]
+        assert "<dt>Last plan</dt>" in dns and "Pending plan" not in dns
+        net = page[page.index("/definitions/net") :]
+        assert "<dt>Pending plan</dt>" in net[: net.index("</article>")]
+        # links from before drifted and pending became changes
+        for old in ("drifted", "pending"):
+            assert client.get(f"/?health={old}").text.count("<article") == (
+                page.count("<article")
+            )
+
     def test_fleet_lists_ok_definitions_only_when_asked(self, client):
         default = client.get("/").text
         assert 'href="/?health=ok"' in default

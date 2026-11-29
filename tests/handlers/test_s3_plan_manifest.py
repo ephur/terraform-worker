@@ -703,6 +703,25 @@ class TestForcePlan:
         assert keys(s3, "prefix/_tfworker/pending/") == []
         assert keys(s3, "prefix/run-a/") == [manifest_key(KEY)]
 
+    @pytest.mark.parametrize("run_id", ["run-z", "run-a"])
+    def test_older_preview_plans_are_never_applied(self, env, tmp_path, run_id):
+        app_state, s3 = env
+        save_plan(app_state, tmp_path)
+        key = record(s3)
+        body = json.loads(s3.get_object(Bucket=BUCKET, Key=key)["Body"].read())
+        body["storage"] = "preview"
+        s3.put_object(Bucket=BUCKET, Key=key, Body=json.dumps(body).encode())
+        d = definition(tmp_path)
+        make_plan(Path(d.plan_file))
+
+        app_state.root_options.run_id = run_id
+        h = handler(app_state)
+        assert h.has_plan(d) is False
+        h._plans["net"] = h._slot(KEY)
+        with pytest.raises(PlanRefusedError, match="preview plans .* never applied"):
+            h._pre_apply(definition=d)
+        assert store(s3).read(key)[0].status == "pending"
+
 
 class TestStages:
     def test_apply_and_destroy_stages(self):

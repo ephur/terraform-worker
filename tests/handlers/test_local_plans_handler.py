@@ -249,19 +249,16 @@ class TestApplyGate:
         run(h, TerraformAction.APPLY, TerraformStage.POST, planned, result(0))
         assert manifest_of(planned).status == "applied"
 
-    def test_older_preview_plans_are_only_applied_by_their_own_run(
-        self, app_state, planned
-    ):
+    @pytest.mark.parametrize("run_id", ["run-later", "run-a"])
+    def test_older_preview_plans_are_never_applied(self, app_state, planned, run_id):
         key = manifest_key(planned.plan_file)
         LocalManifestStore().write(
             key, manifest_of(planned).model_copy(update={"storage": "preview"})
         )
-        app_state.root_options.run_id = "run-later"
-        with pytest.raises(PlanRefusedError, match="preview plans are never applied"):
+        app_state.root_options.run_id = run_id
+        with pytest.raises(PlanRefusedError, match="preview plans .* never applied"):
             run(handler(app_state), TerraformAction.APPLY, TerraformStage.PRE, planned)
-        app_state.root_options.run_id = "run-a"
-        run(handler(app_state), TerraformAction.APPLY, TerraformStage.PRE, planned)
-        assert manifest_of(planned).status == "applying"
+        assert manifest_of(planned).status == "pending"
 
     def test_teardown_fails_unfinished_applies(self, app_state, planned):
         h = handler(app_state)

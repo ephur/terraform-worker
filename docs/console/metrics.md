@@ -11,7 +11,7 @@ Fleet metrics are read from the projection when scraped, so every replica report
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
-| `tfworker_console_definitions` | store, deployment, group, health | Definitions by [health](screens.md#health). |
+| `tfworker_console_definitions` | store, deployment, group, health | Definitions by [health](screens.md#health). The `changes` value replaced `drifted` and `pending`, so alerts on those need updating. |
 | `tfworker_console_pending_plans` | store, deployment, group | Saved plans waiting to be applied (not expired ones). |
 | `tfworker_console_oldest_pending_plan_age_seconds` | store, deployment, group | Age of the oldest of them. |
 | `tfworker_console_locks` | store, deployment, group, state | Held state locks, `live` or `stale`. |

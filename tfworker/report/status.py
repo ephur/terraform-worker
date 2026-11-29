@@ -57,6 +57,9 @@ def merge_status(
             updated_by_run=run.run_id,
         )
     )
+    if status.model_extra:
+        # older workers recorded drift checks, and nothing would clear them
+        status.model_extra.pop("drift", None)
     status.state = result.state
     status.updated_at = now
     status.updated_by_run = run.run_id

@@ -135,6 +135,7 @@ def _record(
     number: int,
     started: datetime,
     results: List[DefinitionResult],
+    storage: str = "backend",
 ) -> RunRecord:
     failed = any(p.status == "failed" for r in results for p in r.phases.values())
     actions = sorted({action for r in results for action in r.phases})
@@ -146,7 +147,7 @@ def _record(
         finished_at=started + timedelta(minutes=8),
         status="failed" if failed else "succeeded",
         actions=actions,
-        provenance=Provenance(plan_storage="backend"),
+        provenance=Provenance(plan_storage=storage),
         definitions=results,
     )
 
@@ -224,6 +225,7 @@ def _runs(now: datetime) -> List[Tuple[str, RunRecord]]:
                         changes=ChangeSummary(change=1),
                     )
                 ],
+                storage="run",
             ),
         )
     )

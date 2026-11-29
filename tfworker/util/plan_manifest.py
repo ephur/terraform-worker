@@ -118,8 +118,11 @@ def new_manifest(
 def refusal(manifest: PlanManifest, planfile: Path, now: datetime) -> Optional[str]:
     """
     Why a plan may not be applied, or None if it may: it must be pending,
-    unexpired, and the file must be the one the manifest describes.
+    unexpired, saved for applying, and the file must be the one the manifest
+    describes.
     """
+    if manifest.storage == "preview":
+        return "preview plans from older workers are never applied"
     if manifest.status != "pending":
         return f"the plan is {manifest.status}, not pending"
     if manifest.is_expired(now):
