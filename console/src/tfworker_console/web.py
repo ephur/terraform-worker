@@ -264,12 +264,7 @@ def definition_page(
 
 
 def _definition_rows(session: Session, scope: Scope, view) -> dict:
-    """Each deployment's own modules and newest activity."""
-    modules_by: dict = {}
-    for module in view.modules:
-        for version in module.versions:
-            key = (version.store, version.deployment)
-            modules_by.setdefault(key, []).append((module, version))
+    """Each deployment's newest activity."""
     timeline_by = {}
     for d in view.deployments:
         here = replace(
@@ -278,7 +273,7 @@ def _definition_rows(session: Session, scope: Scope, view) -> dict:
         timeline_by[(d.health.store, d.health.deployment)] = queries.timeline(
             session, here, view.definition, ACTIVITY_ROWS
         )
-    return {"modules_by": modules_by, "timeline_by": timeline_by}
+    return {"timeline_by": timeline_by}
 
 
 @router.get("/plans", response_class=HTMLResponse)

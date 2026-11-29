@@ -130,6 +130,9 @@ class Status(Base):
 
 class Plan(Base):
     __tablename__ = "plans"
+    __table_args__ = (
+        Index("ix_plans_lookup", "store", "deployment", "definition", "created_at"),
+    )
 
     store: Mapped[str] = mapped_column(String(128), primary_key=True)
     plan_id: Mapped[str] = mapped_column(String(255), primary_key=True)

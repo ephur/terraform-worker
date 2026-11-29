@@ -489,9 +489,53 @@ class TestDefinition:
             "R1",
             "R0",
         ]
-        (vpc,) = body["modules"]
-        assert vpc["key"] == "vpc" and vpc["skewed"] is True
-        assert sorted(v["ref"] for v in vpc["versions"]) == ["v1", "v2", "v2"]
+        assert "modules" not in body
+        assert "modules" not in by[("prod", "alpha")]
+
+    def test_a_busy_deployment_does_not_crowd_out_a_quiet_one(self, client, sessions):
+        with sessions() as session:
+            for n in range(12):
+                at = NOW - MINUTE * (n + 1)
+                session.add(
+                    db.Run(
+                        store="prod",
+                        record_id=f"busy-{n:02}",
+                        run_id=f"busy-{n:02}",
+                        deployment="beta-us",
+                        status="succeeded",
+                        started_at=at,
+                        finished_at=at,
+                        body={"actions": ["plan"], "definitions": []},
+                    )
+                )
+                session.add(
+                    db.RunDefinition(
+                        store="prod",
+                        record_id=f"busy-{n:02}",
+                        definition="net",
+                        deployment="beta-us",
+                        started_at=at,
+                        phases={},
+                        module_sources=[],
+                        tags=[],
+                        local_modules=False,
+                    )
+                )
+            session.commit()
+        with sessions() as session:
+            view = queries.definition(session, Scope(), "net", NOW, 3600, recent=3)
+            prod = queries.definition(
+                session, Scope(stores=["prod"]), "net", NOW, 3600, recent=3
+            )
+        by = {(d.health.store, d.health.deployment): d for d in view.deployments}
+        assert [r.record_id for r in by[("prod", "beta-us")].recent_runs] == [
+            "busy-00",
+            "busy-01",
+            "busy-02",
+        ]
+        assert [r.record_id for r in by[("prod", "alpha")].recent_runs] == ["R1", "R0"]
+        assert by[("dev", "sandbox")].recent_runs
+        assert {d.health.store for d in prod.deployments} == {"prod"}
 
     def test_unknown_is_404(self, client):
         assert client.get("/api/v1/definitions/nope").status_code == 404
@@ -505,9 +549,6 @@ class TestDefinition:
         assert ("alpha", "phase", "apply", "failed") in kinds
         assert ("sandbox", "plan", "plan P3", "discarded") in kinds
         assert len(client.get("/api/v1/definitions/net/timeline?limit=2").json()) == 2
-
-    def test_no_module_sources_recorded(self, client):
-        assert client.get("/api/v1/definitions/dns").json()["modules"] == []
 
     def test_definition_names_with_slashes(self, client, sessions):
         with sessions() as session:
@@ -699,7 +740,7 @@ class TestScreens:
         [
             ("/", "failing"),
             ("/", "(beta)"),
-            ("/definitions/net", "skewed"),
+            ("/definitions/net", "run-R1"),
             ("/plans", "P1"),
             ("/plans?status=pending", "P2"),
             ("/locks", "person@laptop"),
@@ -798,14 +839,13 @@ class TestScreens:
         assert "<code>P2</code>" in page  # a preview
         assert 'aria-label="Run ' in page
         # one row per deployment, in group then store order, each with its
-        # own modules and activity
+        # own activity
         rows = _definition_rows(page)
         assert list(rows) == ["dev/sandbox", "prod/alpha", "prod/beta-us"]
         for row in rows.values():
-            assert '<h3 class="card-sub">Modules</h3>' in row
             assert '<h3 class="card-sub">Activity</h3>' in row
+            assert ">Modules<" not in row
         assert "run-R1" in rows["prod/alpha"] and "run-R1" not in rows["dev/sandbox"]
-        assert '<span class="mono">vpc</span>' in rows["prod/alpha"]
 
     def test_same_named_deployments_get_their_own_rows(self, client, sessions):
         with sessions() as session:
