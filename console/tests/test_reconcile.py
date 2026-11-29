@@ -1012,7 +1012,7 @@ class TestLargeRows:
         assert len(run.model_dump_json()) > 2 * 256 * 1024
         put(s3, "large-state", f"{prefix}/_tfworker/runs/R1.json", run)
         plan = manifest("named-big", prefix)
-        plan.module_sources = run.definitions[0].module_sources * 200
+        plan.module_sources = run.definitions[1].module_sources * 200
         plan.history = [StatusChange(status="pending", at=NOW)]
         put(s3, "large-state", f"{prefix}/_tfworker/plans/net/P1.json", plan)
         stores = [
