@@ -18,7 +18,6 @@ from tfworker.report import BackendLocation
 from tfworker.report.plans import PlanManifest
 from tfworker.util.duration import parse_duration
 from tfworker.util.plan_manifest import (
-    PREVIEW_DIR,
     S3ManifestStore,
     mark_pending_stale,
     move,
@@ -34,8 +33,6 @@ if TYPE_CHECKING:
     from tfworker.commands.terraform import TerraformResult
     from tfworker.definitions.model import Definition
 
-# intents whose plans are kept apart and never applied by a later run
-UNAPPLIED_INTENTS = ("preview", "drift")
 FINISH_ATTEMPTS = 3
 
 
@@ -146,12 +143,6 @@ class S3Handler(BaseHandler):
     def run_id(self) -> str:
         return current_run_id(self.app_state)[0]
 
-    def _preview(self) -> bool:
-        return (
-            getattr(self.app_state.terraform_options, "intent", None)
-            in UNAPPLIED_INTENTS
-        )
-
     def _require_manifest(self) -> bool:
         return bool(
             getattr(self.app_state.terraform_options, "require_plan_manifest", False)
@@ -251,9 +242,6 @@ class S3Handler(BaseHandler):
         if not self.is_ready():
             return False
 
-        if self._preview():
-            return False
-
         remotefile = self.get_remote_file(definition.name)
 
         try:
@@ -277,7 +265,7 @@ class S3Handler(BaseHandler):
                 )
                 return False
             return True
-        if slot.unreadable:
+        if slot.unreadable or slot.manifest.storage == "preview":
             return False
         if slot.manifest.status != "pending":
             log.debug(f"saved plan {remotefile} is {slot.manifest.status}; ignoring it")
@@ -290,8 +278,6 @@ class S3Handler(BaseHandler):
 
     def get_remote_file(self, name: str) -> str:
         """get_remote_file returns the remote file path for a given name"""
-        if self._preview():
-            return f"{self.prefix}/{PREVIEW_DIR}/{self.run_id}/{name}/terraform.tfplan"
         run_id = self.app_state.root_options.run_id
         run_prefix = f"{run_id}/" if run_id else ""
         return f"{self.prefix}/{run_prefix}{name}/terraform.tfplan"
@@ -357,8 +343,6 @@ class S3Handler(BaseHandler):
             else:
                 raise HandlerError(f"planfile already exists: {planfile}")
 
-        if self._preview():
-            return None
         self.get_plan(definition)
         return None
 
@@ -498,7 +482,7 @@ class S3Handler(BaseHandler):
             definition=name,
             planfile=planfile,
             plan_key=remotefile,
-            storage="preview" if self._preview() else "backend",
+            storage="backend",
             now=self._now(),
             ttl_seconds=ttl,
             destroy=_destroy_plan(options),
@@ -568,11 +552,6 @@ class S3Handler(BaseHandler):
             return None
 
         manifest = slot.manifest
-        # a run may apply its own preview plan (always_apply); no later run may
-        if manifest.storage == "preview" and manifest.run_id != self.run_id:
-            raise PlanRefusedError(
-                f"saved plan {remotefile}: preview plans are never applied"
-            )
         if manifest.destroy != destroy:
             kind = "a destroy plan" if manifest.destroy else "not a destroy plan"
             raise PlanRefusedError(

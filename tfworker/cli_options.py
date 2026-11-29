@@ -306,11 +306,6 @@ class CLIOptionsTerraform(FreezableBaseModel):
         json_schema_extra={"env": "WORKER_REQUIRE_PLAN_MANIFEST"},
         description="Refuse to apply a saved plan that has no manifest (plans saved by older workers)",
     )
-    intent: Optional[str] = Field(
-        None,
-        json_schema_extra={"env": "WORKER_INTENT"},
-        description="Optional: what the run's plans are for (deploy, preview or drift), recorded by run reporting",
-    )
     lock_timeout: Optional[str] = Field(
         None,
         json_schema_extra={"env": "WORKER_LOCK_TIMEOUT"},
@@ -435,19 +430,6 @@ class CLIOptionsTerraform(FreezableBaseModel):
                     type="value_error",
                 )
             )
-        if values.get("intent") in ("preview", "drift") and (
-            values.get("apply") or values.get("destroy")
-        ):
-            errors.append(
-                InitErrorDetails(
-                    loc=("--intent", "--intent"),
-                    input=(values.get("intent")),
-                    ctx={
-                        "error": f"a {values.get('intent')} run cannot apply or destroy"
-                    },
-                    type="value_error",
-                )
-            )
         if values.get("plan") and values.get("plan_destroy"):
             errors.append(
                 InitErrorDetails(
@@ -517,13 +499,6 @@ class CLIOptionsTerraform(FreezableBaseModel):
     def validate_plan_file_path(cls, fpath: Union[str, None]) -> Union[str, None]:
         return validate_existing_dir(fpath)
 
-    @field_validator("intent")
-    @classmethod
-    def validate_intent(cls, value: Union[str, None]) -> Union[str, None]:
-        if value is not None and value not in INTENTS:
-            raise ValueError(f"intent must be one of {', '.join(INTENTS)}")
-        return value
-
     @field_validator("plan_ttl")
     @classmethod
     def validate_plan_ttl(cls, value: str) -> str:
@@ -571,9 +546,6 @@ def validate_existing_dir(fpath: Union[str, None], empty=False) -> Union[str, No
     if empty and any(os.listdir(fpath)):
         raise ValueError(f"path {fpath} must be empty!")
     return fpath
-
-
-INTENTS = ("deploy", "preview", "drift")
 
 
 def split_labels(value) -> Union[List[str], None]:

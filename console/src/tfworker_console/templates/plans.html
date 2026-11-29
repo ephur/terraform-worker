@@ -39,7 +39,7 @@
   <tr><td><a class="mono" href="/definitions/{{ p.definition | urlencode }}{% if scope_query %}?{{ scope_query }}{% endif %}">{{ p.definition }}</a>
         {% if p.matched %}<br>{% for a in p.matched %}<span class="mono muted" style="font-size: 11.5px">{{ a }}</span><br>{% endfor %}{% endif %}</td>
       <td><a class="mono" href="{{ href }}">{{ p.plan_id }}</a>{% if p.destroy %} <span class="hc h-failing">destroy</span>{% endif %}{% if p.storage == 'preview' %} <span class="muted">preview</span>{% endif %} {{ siblings_badge(p) }}</td>
-      <td><span class="pill s-{{ p.status }}">{{ p.status }}</span>{% if p.expired %} <span class="hc h-failing">expired</span>{% elif p.over_ttl %} <span class="hc h-drifted" title="older than the group's plan TTL">over TTL</span>{% endif %}</td>
+      <td><span class="pill s-{{ p.status }}">{{ p.status }}</span>{% if p.expired %} <span class="hc h-failing">expired</span>{% elif p.over_ttl %} <span class="hc h-warn" title="older than the group's plan TTL">over TTL</span>{% endif %}</td>
       <td>{{ changes(p.add, p.change, p.destroy_count) }}
         {% if p.resource_count %}<details class="lazy" hx-get="{{ link('/plans/' ~ (p.store | urlencode) ~ '/' ~ (p.plan_id | urlencode) ~ '/changes') }}" hx-trigger="toggle once" hx-target="find .lazy-body" hx-swap="innerHTML"><summary>{{ p.resource_count }} change{{ '' if p.resource_count == 1 else 's' }}</summary><div class="lazy-body" style="min-width: 300px"><span class="muted" style="font-size: 12px">Loading…</span></div></details>{% endif %}</td>
       <td class="mono muted">{{ p.base_serial if p.base_serial is not none else '-' }}</td>

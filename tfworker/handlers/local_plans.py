@@ -95,12 +95,6 @@ class LocalPlanHandler(BaseHandler):
         """Whether this run keeps its plans on disk, where they get manifests."""
         return bool(getattr(self.app_state.terraform_options, "plan_file_path", None))
 
-    def _preview(self) -> bool:
-        return getattr(self.app_state.terraform_options, "intent", None) in (
-            "preview",
-            "drift",
-        )
-
     def execute(
         self,
         action: TerraformAction,
@@ -157,7 +151,7 @@ class LocalPlanHandler(BaseHandler):
             definition=definition.name,
             planfile=planfile,
             plan_key=str(planfile),
-            storage="preview" if self._preview() else "local",
+            storage="local",
             now=self._now(),
             ttl_seconds=parse_duration(getattr(options, "plan_ttl", None) or 0),
             destroy=bool(getattr(options, "destroy", False))
@@ -208,10 +202,6 @@ class LocalPlanHandler(BaseHandler):
         manifest = found[0]
         if manifest is None:
             raise PlanRefusedError(f"plan file {planfile} has an unreadable manifest")
-        if manifest.storage == "preview" and manifest.run_id != self.run_id:
-            raise PlanRefusedError(
-                f"plan file {planfile}: preview plans are never applied"
-            )
         if manifest.destroy != destroy:
             kind = "a destroy plan" if manifest.destroy else "not a destroy plan"
             raise PlanRefusedError(

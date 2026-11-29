@@ -10,7 +10,7 @@
     <span class="pill s-{{ p.status }}">{{ p.status }}</span>
     {% if p.destroy %}<span class="pill h-failing">destroy</span>{% endif %}
     {% if p.storage == 'preview' %}<span class="pill s-preview">preview</span>{% endif %}
-    {% if p.expired %}<span class="pill h-failing">expired</span>{% elif p.over_ttl %}<span class="pill h-drifted">over TTL</span>{% endif %}
+    {% if p.expired %}<span class="pill h-failing">expired</span>{% elif p.over_ttl %}<span class="pill h-warn">over TTL</span>{% endif %}
     {{ siblings_badge(p) }}
   </div>
 </div>
@@ -87,7 +87,7 @@
     <section class="card" aria-labelledby="modules-title">
       <div class="card-head">
         <h2 id="modules-title">Modules</h2>
-        {% if view.local_modules %}<span class="pill h-drifted">local paths</span>{% endif %}
+        {% if view.local_modules %}<span class="pill h-warn">local paths</span>{% endif %}
       </div>
       {% if view.local_modules %}<p class="note">At least one module came from a local path outside the definition.</p>{% endif %}
       {% for m in view.module_sources %}

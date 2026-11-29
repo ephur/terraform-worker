@@ -192,7 +192,7 @@ class TestFleet:
         assert value(samples, "definitions", health="failing", **place) == 1
         assert value(samples, "definitions", health="locked", **place) == 1
         beta = {"store": "prod", "deployment": "beta", "group": "Unassigned"}
-        assert value(samples, "definitions", health="pending", **beta) == 1
+        assert value(samples, "definitions", health="changes", **beta) == 1
         dev = {"store": "dev", "deployment": "sandbox", "group": "Unassigned"}
         # no status snapshot, but no state file either, so nothing is unreported
         assert value(samples, "definitions", health="unreported", **dev) == 0
@@ -202,7 +202,7 @@ class TestFleet:
     def test_pending_plans(self, metrics):
         samples = scrape(metrics)
         beta = {"store": "prod", "deployment": "beta", "group": "Unassigned"}
-        # the preview and the expired plan are not waiting
+        # an older preview plan and the expired plan are not waiting
         assert value(samples, "pending_plans", **beta) == 2
         assert value(samples, "oldest_pending_plan_age_seconds", **beta) == 1800
 
@@ -299,7 +299,7 @@ class TestFleet:
         samples = scrape(Metrics(sessions, GROUPS, 3600, now=lambda: NOW))
         dev = {"store": "dev", "deployment": "sandbox", "group": "Unassigned"}
         # a recovered or unlocked deployment reads 0, not no data
-        for health in ("failing", "locked", "pending", "drifted"):
+        for health in ("failing", "locked", "changes"):
             assert value(samples, "definitions", health=health, **dev) == 0
         assert value(samples, "locks", state="live", **dev) == 0
         assert value(samples, "locks", state="stale", **dev) == 0

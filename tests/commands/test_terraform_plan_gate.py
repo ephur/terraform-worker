@@ -50,7 +50,6 @@ def gate(tmp_path):
         state.authenticators = {"aws": SimpleNamespace(backend_session=boto3.Session())}
         options = state.terraform_options
         options.force_plan = False
-        options.intent = None
         options.plan_ttl = "7d"
         options.require_plan_manifest = False
         options.always_apply = False

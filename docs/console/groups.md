@@ -31,6 +31,6 @@ Group names are compared without regard to case. Each deployment belongs to exac
 - Within each health level, the fleet sorts by group order.
 - Fleet lists deployments by group, in group order, with each group's plan TTL and who may force-unlock. A group with a problem starts expanded; with a single group, the header is left out.
 - `GET /api/v1/groups` lists each group's policy, members and health counts.
-- A group's `plan_ttl` flags older pending saved plans as `over_ttl`, with their `ttl_expires_at`, for cleanup. The worker still applies them, so they still count as pending. A plan's own `expires_at` and `expired` come from its manifest. Previews have no TTL.
+- A group's `plan_ttl` flags older pending saved plans as `over_ttl`, with their `ttl_expires_at`, for cleanup. The worker still applies them, so they still count as pending. A plan's own `expires_at` and `expired` come from its manifest.
 - `force_unlock` says whether operators or only admins may [force-unlock](actions.md#force-unlocking-a-lock) a dead lock in the group.
 - [Roles](access.md) can be granted on only some groups.

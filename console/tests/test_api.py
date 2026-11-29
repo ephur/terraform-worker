@@ -73,7 +73,7 @@ def result(definition, phases, ref="v1", changes=None, tags=()):
     )
 
 
-def record(deployment, record_id, started, results, intent="deploy"):
+def record(deployment, record_id, started, results):
     failed = any(p.status == "failed" for r in results for p in r.phases.values())
     return RunRecord(
         record_id=record_id,
@@ -83,7 +83,7 @@ def record(deployment, record_id, started, results, intent="deploy"):
         finished_at=started + timedelta(minutes=5),
         status="failed" if failed else "succeeded",
         actions=["plan", "apply"],
-        provenance=Provenance(intent=intent, plan_storage="backend"),
+        provenance=Provenance(plan_storage="backend"),
         definitions=results,
     )
 
@@ -192,7 +192,6 @@ def runs_for_seed():
                         changes=ChangeSummary(add=1),
                     ),
                 ],
-                intent="drift",
             ),
         ),
         (
@@ -389,16 +388,15 @@ class TestFleet:
         body = client.get("/api/v1/fleet").json()
         assert body["counts"] == {
             "failing": 1,
-            "drifted": 1,
-            "pending": 1,
+            "changes": 2,
             "locked": 2,
             "unreported": 0,
             "ok": 1,
         }
         assert health_of(body["exceptions"]) == [
             ("alpha", "net", "failing"),
-            ("alpha", "dns", "drifted"),
-            ("beta-us", "net", "pending"),
+            ("alpha", "dns", "changes"),
+            ("beta-us", "net", "changes"),
             ("sandbox", "net", "locked"),
             ("alpha", "vpc", "locked"),
         ]
@@ -409,7 +407,7 @@ class TestFleet:
     def test_scoped_to_a_store_and_deployment(self, client):
         body = client.get("/api/v1/fleet?store=prod&deployment=beta-us").json()
         assert body["counts"]["ok"] == 1
-        assert health_of(body["exceptions"]) == [("beta-us", "net", "pending")]
+        assert health_of(body["exceptions"]) == [("beta-us", "net", "changes")]
 
     def test_empty_picker_values_mean_all(self, client):
         body = client.get("/api/v1/fleet?store=&deployment=").json()
@@ -427,8 +425,7 @@ def test_deployments(client):
     assert alpha["definitions"] == 3
     assert alpha["counts"] == {
         "failing": 1,
-        "drifted": 1,
-        "pending": 0,
+        "changes": 1,
         "locked": 1,
         "unreported": 0,
         "ok": 0,
@@ -443,7 +440,7 @@ def test_pending_rows_show_their_plan_without_one_in_status(client, sessions):
         (row,) = [r for r in rows if r["deployment"] == "beta-us"]
         return row
 
-    assert beta()["health"] == "pending"
+    assert beta()["health"] == "changes"
     with sessions() as session:
         status = session.get(db.Status, ("prod", "beta-us", "net"))
         body = dict(status.body)
@@ -453,7 +450,7 @@ def test_pending_rows_show_their_plan_without_one_in_status(client, sessions):
         session.commit()
         run_id, created = plan.body["run_id"], plan.created_at
     row = beta()
-    assert row["health"] == "pending"
+    assert row["health"] == "changes"
     # taken from the plan's own manifest
     assert row["pending_plan"]["run_id"] == run_id
     assert row["pending_plan"]["status"] == "pending"
@@ -464,7 +461,7 @@ def test_pending_rows_show_their_plan_without_one_in_status(client, sessions):
         session.delete(session.get(db.Status, ("prod", "beta-us", "net")))
         session.commit()
     row = beta()
-    assert row["health"] == "pending"
+    assert row["health"] == "changes"
     assert row["pending_plan"]["run_id"] == run_id
 
 
@@ -483,7 +480,8 @@ class TestDefinition:
         ]
         assert by[("prod", "beta-us")]["pending_plan"]["plan_id"] == "P1"
         assert by[("prod", "beta-us")]["lock"]["state"] == "stale"
-        assert [p["plan_id"] for p in by[("prod", "alpha")]["previews"]] == ["P2"]
+        # an older worker's preview plan is never pending
+        assert "previews" not in by[("prod", "alpha")]
         assert by[("prod", "alpha")]["pending_plan"] is None
         assert [r["record_id"] for r in by[("prod", "alpha")]["recent_runs"]] == [
             "R1",
@@ -591,7 +589,7 @@ class TestLists:
     def test_runs(self, client):
         rows = client.get("/api/v1/runs").json()
         assert [r["record_id"] for r in rows] == ["R1", "R5", "R2", "R3", "R6", "R0"]
-        assert rows[0]["intent"] == "deploy" and rows[0]["definitions"] == ["net"]
+        assert rows[0]["definitions"] == ["net"] and "intent" not in rows[0]
         failed = client.get("/api/v1/runs?status=failed").json()
         assert [r["record_id"] for r in failed] == ["R1", "R6"]
         dns = client.get("/api/v1/runs?definition=dns&store=prod").json()
@@ -669,6 +667,39 @@ class TestHealth:
         body["last_apply"]["at"] = "2026-11-27T07:30:00-05:00"
         assert queries._health(body, False, False) == "ok"
 
+    def test_changes_last_until_an_apply_makes_them(self):
+        def plan(at, changes, status="succeeded"):
+            return record(
+                "d",
+                f"P{at:%H%M}",
+                at,
+                [result("net", [phase("plan", status, at)], changes=changes)],
+            )
+
+        def apply(at):
+            return record(
+                "d",
+                f"A{at:%H%M}",
+                at,
+                [result("net", [phase("apply", "succeeded", at)])],
+            )
+
+        found = plan(NOW - 2 * HOUR, ChangeSummary(import_=1))
+        assert queries._health(self.status(found), False, False) == "changes"
+        assert queries._health(self.status(found), True, False) == "changes"
+        applied = self.status(found, apply(NOW - HOUR))
+        assert queries._health(applied, False, False) == "ok"
+        # a saved plan still pending has changes whatever the snapshot says
+        assert queries._health(applied, False, True) == "changes"
+        clean = plan(NOW - HOUR, ChangeSummary())
+        assert queries._health(self.status(found, clean), False, False) == "ok"
+        # changes no plan could count leave the health alone
+        unknown = plan(NOW - HOUR, None)
+        assert queries._health(self.status(unknown), False, False) == "ok"
+        # an older worker's drift check, with nothing newer to say otherwise
+        old = {"drift": {"run_id": "r", "at": "2026-11-27T10:00:00Z"}}
+        assert queries._health(old, False, False) == "ok"
+
     def test_locked_is_the_last_exception(self):
         assert queries._health({}, True, False) == "locked"
         # no status snapshot at all: the worker has never reported on it
@@ -682,7 +713,8 @@ class TestHealth:
             session.commit()
         net = client.get("/api/v1/definitions/net").json()
         beta = [d for d in net["deployments"] if d["health"]["deployment"] == "beta-us"]
-        assert beta[0]["health"]["health"] == "locked"
+        # its changes are still unapplied
+        assert beta[0]["health"]["health"] == "changes"
         assert beta[0]["health"]["pending_plan"] is None
 
     def test_an_expired_plan_is_no_longer_pending(self, client):
@@ -690,7 +722,9 @@ class TestHealth:
         plans = {p["plan_id"]: p for p in client.get("/api/v1/plans").json()}
         assert plans["P1"]["expired"] is True and plans["P3"]["expired"] is False
         fleet = client.get("/api/v1/fleet").json()
-        assert fleet["counts"]["pending"] == 0
+        (beta,) = [r for r in fleet["exceptions"] if r["deployment"] == "beta-us"]
+        # the plan's changes are still unapplied
+        assert beta["health"] == "changes" and beta["pending_plan"] is None
         net = client.get("/api/v1/definitions/net").json()
         assert all(d["pending_plan"] is None for d in net["deployments"])
 
@@ -808,6 +842,14 @@ class TestScreens:
         everything = client.get("/?health=nope").text
         assert "/definitions/dns" in everything and "Clear filter" not in everything
 
+    def test_changes_cards_say_where_the_changes_were_found(self, client):
+        page = client.get("/?health=changes").text
+        dns = page[page.index("/definitions/dns") :]
+        dns = dns[: dns.index("</article>")]
+        assert "<dt>Last plan</dt>" in dns and "Pending plan" not in dns
+        net = page[page.index("/definitions/net") :]
+        assert "<dt>Pending plan</dt>" in net[: net.index("</article>")]
+
     def test_fleet_lists_ok_definitions_only_when_asked(self, client):
         default = client.get("/").text
         assert 'href="/?health=ok"' in default
@@ -836,7 +878,7 @@ class TestScreens:
         page = client.get("/definitions/net").text
         assert "1 pending plan<" in page
         assert 'href="/plans/prod/P1"' in page
-        assert "<code>P2</code>" in page  # a preview
+        assert "P2" not in page
         assert 'aria-label="Run ' in page
         # one row per deployment, in group then store order, each with its
         # own activity
@@ -1171,7 +1213,7 @@ class TestDefinitionPattern:
     def test_fleet_narrows_to_matching_definitions(self, client):
         body = client.get("/api/v1/fleet?definitions=^(dns|vpc)$").json()
         assert health_of(body["exceptions"]) == [
-            ("alpha", "dns", "drifted"),
+            ("alpha", "dns", "changes"),
             ("alpha", "vpc", "locked"),
         ]
         assert body["counts"]["ok"] == 1 and sum(body["counts"].values()) == 3

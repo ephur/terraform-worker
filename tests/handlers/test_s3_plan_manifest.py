@@ -703,47 +703,24 @@ class TestForcePlan:
         assert keys(s3, "prefix/_tfworker/pending/") == []
         assert keys(s3, "prefix/run-a/") == [manifest_key(KEY)]
 
-
-class TestPreview:
-    @pytest.mark.parametrize("intent", ["preview", "drift"])
-    def test_previews_are_stored_apart_and_never_offered(self, env, tmp_path, intent):
+    @pytest.mark.parametrize("run_id", ["run-z", "run-a"])
+    def test_older_preview_plans_are_never_applied(self, env, tmp_path, run_id):
         app_state, s3 = env
-        app_state.terraform_options.intent = intent
-        h = handler(app_state)
-        slot = h.get_remote_file("net")
-        assert slot == "prefix/_tfworker/previews/run-a/net/terraform.tfplan"
         save_plan(app_state, tmp_path)
-        assert stored(s3, slot).storage == "preview"
-        assert h.has_plan(definition(tmp_path)) is False
-        assert keys(s3, "prefix/_tfworker/pending/") == []
-
-    def test_preview_run_does_not_fetch_saved_plans(self, env, tmp_path):
-        app_state, _ = env
-        save_plan(app_state, tmp_path)
-        app_state.terraform_options.intent = "preview"
-        d = definition(tmp_path)
-        handler(app_state)._check_plan("dep", d)
-        assert not Path(d.plan_file).exists()
-
-    def test_only_the_run_that_made_a_preview_may_apply_it(self, env, tmp_path):
-        app_state, s3 = env
-        app_state.terraform_options.intent = "preview"
-        h = handler(app_state)
+        key = record(s3)
+        body = json.loads(s3.get_object(Bucket=BUCKET, Key=key)["Body"].read())
+        body["storage"] = "preview"
+        s3.put_object(Bucket=BUCKET, Key=key, Body=json.dumps(body).encode())
         d = definition(tmp_path)
         make_plan(Path(d.plan_file))
-        h._post_plan(definition=d, result=result())
-        slot = h.get_remote_file("net")
-        key = record(s3, slot)
 
-        later = handler(app_state)
-        later._plans["net"] = later._slot(slot)
-        app_state.root_options.run_id = "run-z"
-        with pytest.raises(PlanRefusedError, match="preview plans are never applied"):
-            later._pre_apply(definition=d)
-
-        app_state.root_options.run_id = "run-a"
-        h._pre_apply(definition=d)
-        assert store(s3).read(key)[0].status == "applying"
+        app_state.root_options.run_id = run_id
+        h = handler(app_state)
+        assert h.has_plan(d) is False
+        h._plans["net"] = h._slot(KEY)
+        with pytest.raises(PlanRefusedError, match="preview plans .* never applied"):
+            h._pre_apply(definition=d)
+        assert store(s3).read(key)[0].status == "pending"
 
 
 class TestStages:

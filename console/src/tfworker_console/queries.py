@@ -20,15 +20,14 @@ from . import db
 from .groups import Groups
 from .plans import ACTIONS, action_of
 
-Health = Literal["failing", "drifted", "pending", "locked", "unreported", "ok"]
+Health = Literal["failing", "changes", "locked", "unreported", "ok"]
 # exceptions first, in this order
 HEALTH_ORDER: Dict[str, int] = {
     "failing": 0,
-    "drifted": 1,
-    "pending": 2,
-    "locked": 3,
-    "unreported": 4,
-    "ok": 5,
+    "changes": 1,
+    "locked": 2,
+    "unreported": 3,
+    "ok": 4,
 }
 # counted, but not listed with the exceptions: a fleet adopting the console
 # can hold many state files the worker has not reported on yet
@@ -168,7 +167,6 @@ class DefinitionHealth(BaseModel):
     pending_plan: Optional[Event] = None
     # every plan that could be applied now; more than one are siblings
     pending_count: int = 0
-    drift: Optional[Event] = None
     locked: bool = False
 
 
@@ -321,7 +319,6 @@ class RunView(BaseModel):
     started_at: datetime
     finished_at: Optional[datetime] = None
     actions: List[str]
-    intent: Optional[str] = None
     definitions: List[str]
 
 
@@ -335,7 +332,6 @@ class DefinitionDeployment(BaseModel):
     pending_plans: List[PlanView] = []
     # the riskiest changes of the newest pending plan
     preview: List[ResourceChangeView] = []
-    previews: List[PlanView]
     lock: Optional[LockView] = None
     recent_runs: List[RunView]
 
@@ -390,13 +386,29 @@ def _failing(body: dict) -> bool:
     return not successes or failure.at >= max(successes)
 
 
+def _unapplied_changes(body: dict) -> bool:
+    """
+    Whether the newest succeeded plan found changes that no succeeded apply
+    since has made.
+    """
+    plan = body.get("last_plan") or {}
+    if plan.get("status") != "succeeded":
+        return False
+    changes = plan.get("changes") or {}
+    if not any(changes.get(k, 0) for k in ("add", "change", "destroy", "import")):
+        return False
+    apply = _event(body.get("last_apply"))
+    planned = _event(plan)
+    return not (
+        apply is not None and apply.status == "succeeded" and apply.at >= planned.at
+    )
+
+
 def _health(body: dict, locked: bool, pending: bool, has_state: bool = True) -> Health:
     if _failing(body):
         return "failing"
-    if body.get("drift"):
-        return "drifted"
-    if pending:
-        return "pending"
+    if pending or _unapplied_changes(body):
+        return "changes"
     if locked:
         return "locked"
     # a state file with no status snapshot: the worker has never reported on
@@ -487,7 +499,6 @@ def _healths(session: Session, scope: Scope, now: datetime) -> List[DefinitionHe
                     _plan_event(body, pending[key][-1]) if key in pending else None
                 ),
                 pending_count=len(pending.get(key, [])),
-                drift=_event(body.get("drift")),
                 locked=key in locks,
             )
         )
@@ -1179,7 +1190,6 @@ def _run_view(row: db.Run, scope: Scope) -> RunView:
         started_at=row.started_at,
         finished_at=row.finished_at,
         actions=body.get("actions", []),
-        intent=(body.get("provenance") or {}).get("intent"),
         definitions=[d["definition"] for d in body.get("definitions", [])],
     )
 
@@ -1243,12 +1253,6 @@ def definition(
             _plan_view(row, now, scope)
             for row in session.scalars(plans.where(*_applicable(now)))
         ]
-        previews = [
-            _plan_view(row, now, scope)
-            for row in session.scalars(
-                plans.where(db.Plan.storage == "preview").limit(recent)
-            )
-        ]
         pending = [p.model_copy(update={"siblings": len(pending) - 1}) for p in pending]
         preview = []
         if pending:
@@ -1284,7 +1288,6 @@ def definition(
                 pending_plan=pending[0] if pending else None,
                 pending_plans=pending,
                 preview=preview,
-                previews=previews,
                 lock=lock_rows.get(key),
                 recent_runs=runs,
             )

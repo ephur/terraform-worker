@@ -53,8 +53,7 @@ class TestDemo:
         fleet = client.get("/api/v1/fleet").json()
         assert fleet["counts"] == {
             "failing": 1,
-            "drifted": 1,
-            "pending": 2,
+            "changes": 3,
             "locked": 2,
             "unreported": 0,
             "ok": 8,

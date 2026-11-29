@@ -39,11 +39,10 @@ def merge_status(
     """
     Return the status after `result`, never moving a field back to an older event.
 
-    A pending plan is a successful plan with changes, stored in the backend,
-    from a run that did not mean it as a preview or drift check. A later
-    successful apply or destroy, or a later plan with no changes, clears it.
-    A drift check sets or clears drift. Plans older than the last apply
-    already recorded, and plans whose changes are unknown, leave both alone.
+    A pending plan is a successful plan with changes, stored in the backend.
+    A later successful apply or destroy, or a later plan with no changes,
+    clears it. Plans older than the last apply already recorded, and plans
+    whose changes are unknown, leave it alone.
     """
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
@@ -61,9 +60,8 @@ def merge_status(
     status.state = result.state
     status.updated_at = now
     status.updated_by_run = run.run_id
-    intent = run.provenance.intent
     # a plan made before the last apply already known no longer describes the
-    # state; it must not come back as pending or as drift
+    # state; it must not come back as pending
     applied_before = status.last_apply.at if status.last_apply else None
 
     # in run order, whatever order the record's phases map was written in
@@ -82,17 +80,12 @@ def merge_status(
             if applied_before is not None and event.at < applied_before:
                 continue
             changed = bool(result.changes.total)
-            if intent == "drift":
-                if _newer(event, status.drift):
-                    status.drift = event if changed else None
             if not changed:
                 # the state matches the config, so an older pending plan is moot
                 if status.pending_plan and event.at >= status.pending_plan.at:
                     status.pending_plan = None
-            elif (
-                intent not in ("preview", "drift")
-                and run.provenance.plan_storage == "backend"
-                and _newer(event, status.pending_plan)
+            elif run.provenance.plan_storage == "backend" and _newer(
+                event, status.pending_plan
             ):
                 status.pending_plan = event
         elif phase.action in ("apply", "destroy"):
@@ -101,8 +94,6 @@ def merge_status(
             if phase.status == "succeeded":
                 if status.pending_plan and event.at >= status.pending_plan.at:
                     status.pending_plan = None
-                if status.drift and event.at >= status.drift.at:
-                    status.drift = None
     return status
 
 
