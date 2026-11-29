@@ -31,6 +31,11 @@ def _scope_pairs(scope: Scope) -> list:
         [("store", s) for s in scope.stores]
         + [("deployment", d) for d in scope.deployments]
         + [("group", g) for g in scope.groups]
+        + (
+            [("definitions", scope.definition_pattern)]
+            if scope.definition_pattern
+            else []
+        )
     )
 
 
@@ -55,6 +60,11 @@ def _filters(request: Request, scope: Scope) -> list:
         [("group", g) for g in scope.groups]
         + [("store", s) for s in scope.stores]
         + [("deployment", d) for d in scope.deployments]
+        + (
+            [("definitions", scope.definition_pattern)]
+            if scope.definition_pattern
+            else []
+        )
     )
     path = request.url.path
     # whatever else the screen was asked for, such as a status, stays
@@ -63,6 +73,7 @@ def _filters(request: Request, scope: Scope) -> list:
         {
             "kind": kind,
             "value": value,
+            "error": scope.definition_error if kind == "definitions" else None,
             "without": path
             + (
                 "?" + urlencode(rest)
@@ -79,7 +90,7 @@ def _unscoped(request: Request) -> list:
     return [
         (k, v)
         for k, v in request.query_params.multi_items()
-        if k not in ("group", "store", "deployment")
+        if k not in ("group", "store", "deployment", "definitions")
     ]
 
 
@@ -189,6 +200,8 @@ def _deployment_section(session, scope, now, scoped, matched, health, needle) ->
             groups=scope.groups,
             resolver=scope.resolver,
             allowed=scope.allowed,
+            definition_pattern=scope.definition_pattern,
+            definition_names=scope.definition_names,
         )
         summaries = queries.deployments(session, siblings, now)
     else:
