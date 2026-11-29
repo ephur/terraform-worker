@@ -78,24 +78,19 @@ class GitCopier(Copier):
         if "git_args" in kwargs:
             git_args = kwargs["git_args"]
 
-        try:
-            return GitCopier._remotes.get(
-                (git_cmd, git_args, source),
-                lambda: GitCopier._ls_remote(git_cmd, git_args, source),
-            )
-        except LookupError:
-            return False
+        return GitCopier._remotes.get(
+            (git_cmd, git_args, source),
+            lambda: GitCopier._ls_remote(git_cmd, git_args, source),
+        )
 
     @staticmethod
     def _ls_remote(git_cmd: str, git_args: str, source: str) -> bool:
-        """_ls_remote returns True when git can reach source, and raises LookupError when it can not"""
+        """_ls_remote reports whether git can reach source as a remote"""
         try:
             return_code, _, _ = pipe_exec(f"{git_cmd} {git_args} ls-remote {source}")
-        except (PermissionError, FileNotFoundError) as e:
-            raise LookupError(source) from e
-        if return_code != 0:
-            raise LookupError(source)
-        return True
+        except (PermissionError, FileNotFoundError):
+            return False
+        return return_code == 0
 
     def make_temp(self) -> None:
         if hasattr(self, "_temp_dir"):

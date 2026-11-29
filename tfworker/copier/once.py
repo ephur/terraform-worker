@@ -21,12 +21,15 @@ class KeyedOnce:
         with self._guard:
             lock = self._locks.setdefault(key, threading.Lock())
         with lock:
-            if key not in self._results:
-                self._results[key] = func()
-            return self._results[key]
+            with self._guard:
+                if key in self._results:
+                    return self._results[key]
+            result = func()
+            with self._guard:
+                self._results[key] = result
+            return result
 
     def clear(self) -> None:
         """Forget every remembered result"""
         with self._guard:
-            self._locks.clear()
             self._results.clear()

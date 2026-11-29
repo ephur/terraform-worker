@@ -46,10 +46,13 @@ class TestKeyedOnce:
             return "done"
 
         results = []
-        threads = [
-            threading.Thread(target=lambda: results.append(once.get("k", slow)))
-            for _ in range(8)
-        ]
+        started = threading.Barrier(8)
+
+        def caller():
+            started.wait()
+            results.append(once.get("k", slow))
+
+        threads = [threading.Thread(target=caller) for _ in range(8)]
         for t in threads:
             t.start()
         for t in threads:
