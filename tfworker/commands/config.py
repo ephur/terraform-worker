@@ -218,7 +218,7 @@ def _set_model_parameters(
         skip_param_sources (List[click.core.ParameterSource]): List of parameter sources to skip.
     """
     for k, v in app_state.loaded_config.worker_options.items():
-        if k in model.model_fields:
+        if k in type(model).model_fields:
             source = _parameter_source(k)
             if source in skip_param_sources:
                 log.trace(f"skipping {k} as it is set via {source}")
@@ -229,7 +229,7 @@ def _set_model_parameters(
             except ValidationError as e:
                 handle_config_error(e)
     # Also need to add all the worker_options to the loaded_config
-    for k in model.model_fields.keys():
+    for k in type(model).model_fields:
         # if k not in app_state.loaded_config.worker_options:
         value = getattr(model, k)
         log.trace(

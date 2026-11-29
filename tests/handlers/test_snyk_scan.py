@@ -52,68 +52,59 @@ def required_file_system_paths():
 
 
 class TestSnykHandler:
+    @pytest.fixture(autouse=True)
+    def reset_os_mocks(self):
+        for m in (
+            mock_path_exists_fn,
+            mock_path_not_exists_fn,
+            mock_access_allowed,
+            mock_access_denied,
+        ):
+            m.reset_mock()
+
     @patch("os.path", mock_path_exists)
     @patch("os.access", mock_access_allowed)
     @patch("os.environ", mock_environ)
     def test_init(self):
-        config = Mock()
-        config.model_fields = ["path", "my_custom_field", "required"]
-        config.path = "/usr/bin/snyk"
-        config.my_custom_field = "abc123"
-        config.required = True
+        config = SnykConfig(path="/usr/bin/snyk", required=True, skip_planfile=True)
 
         handler = SnykHandler(config)
         assert handler._path == "/usr/bin/snyk"
-        assert handler._my_custom_field == "abc123"
+        assert handler._skip_planfile is True
         assert handler._required is True
-        mock_path_exists_fn.assert_called
-        mock_access_allowed.assert_called
+        mock_path_exists_fn.assert_called_once_with("/usr/bin/snyk")
+        mock_access_allowed.assert_called_once()
 
     @patch("os.path", mock_path_not_exists)
     @patch("os.access", mock_access_allowed)
     def test_init_path_not_exists(self):
-        config = Mock()
-        config.model_fields = ["path", "required"]
-        config.path = "/usr/bin/snyk"
-        config.required = True
+        config = SnykConfig(path="/usr/bin/snyk", required=True)
 
-        with pytest.raises(HandlerError):
-            handler = SnykHandler(config)
-            assert handler._path == "/usr/bin/snyk"
-            assert handler._required is True
-            mock_path_not_exists_fn.assert_called
-            mock_access_allowed.assert_not_called
+        with pytest.raises(HandlerError, match="not runnable"):
+            SnykHandler(config)
+        mock_path_not_exists_fn.assert_called_once_with("/usr/bin/snyk")
+        mock_access_allowed.assert_not_called()
 
     @patch("os.path", mock_path_exists)
     @patch("os.access", mock_access_denied)
     def test_init_path_not_allowed(self):
-        config = Mock()
-        config.model_fields = ["path", "required"]
-        config.path = "/usr/bin/snyk"
-        config.required = True
+        config = SnykConfig(path="/usr/bin/snyk", required=True)
 
-        with pytest.raises(HandlerError):
-            handler = SnykHandler(config)
-            assert handler._path == "/usr/bin/snyk"
-            assert handler._required is True
-            mock_path_exists_fn.assert_called
-            mock_access_denied.assert_called
+        with pytest.raises(HandlerError, match="not runnable"):
+            SnykHandler(config)
+        mock_path_exists_fn.assert_called_once_with("/usr/bin/snyk")
+        mock_access_denied.assert_called_once()
 
     @patch("os.path", mock_path_exists)
     @patch("os.access", mock_access_allowed)
     @patch("os.environ", mock_environ_no_token)
     def test_init_missing_token(self):
-        config = Mock()
-        config.model_fields = ["path", "required"]
-        config.path = "/usr/bin/snyk"
-        config.required = True
+        config = SnykConfig(path="/usr/bin/snyk", required=True)
 
-        with pytest.raises(HandlerError):
-            handler = SnykHandler(config)
-            assert handler._path == "/usr/bin/snyk"
-            assert handler._required is True
-            mock_path_exists_fn.assert_called
-            mock_access_allowed.assert_called
+        with pytest.raises(HandlerError, match="not runnable"):
+            SnykHandler(config)
+        mock_path_exists_fn.assert_called_once_with("/usr/bin/snyk")
+        mock_access_allowed.assert_called_once()
 
     @patch("os.environ", mock_environ)
     def test_execute_pre_plan(self):

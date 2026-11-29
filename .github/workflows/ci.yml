@@ -57,7 +57,7 @@ jobs:
         run: uv sync --locked
 
       - name: Run tests
-        run: uv run pytest -p no:warnings --disable-socket
+        run: uv run pytest --disable-socket
 
       - name: Check coverage
         run: uv run coverage report
