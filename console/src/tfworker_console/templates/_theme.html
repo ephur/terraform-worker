@@ -167,6 +167,8 @@
   .timeline li { display: grid; grid-template-columns: 14px 120px minmax(0, 1fr); gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--rule); }
   .timeline li:last-child { border-bottom: 0; }
   .timeline .dot { width: 10px; height: 10px; margin-top: 5px; border-radius: 50%; background: var(--h, var(--comment)); }
+  .split { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+  .split > * { flex: 1 1 440px; min-width: 0; }
   .def-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; margin-bottom: 24px; }
   .def-left { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .def-activity { display: flex; flex-direction: column; min-height: 420px; }
