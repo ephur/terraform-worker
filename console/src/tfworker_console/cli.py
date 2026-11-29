@@ -426,7 +426,8 @@ def tokens_revoke(name) -> None:
 def tokens_list() -> None:
     """List tokens with their roles and expiry; never the tokens themselves."""
     with _sessions(load_settings())() as session:
-        for row in session.scalars(select(db.ApiToken).order_by(db.ApiToken.name)):
+        rows = session.scalars(select(db.ApiToken))
+        for row in sorted(rows, key=lambda row: row.name):
             expires = row.expires_at.isoformat() if row.expires_at else "never"
             used = row.last_used.isoformat() if row.last_used else "never"
             click.echo(f"{row.name}\t{row.role}\texpires {expires}\tlast used {used}")

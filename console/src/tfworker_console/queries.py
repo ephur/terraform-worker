@@ -657,8 +657,11 @@ def locks(
     stale_after: float,
     state: Optional[str] = None,
 ) -> List[LockView]:
-    query = select(db.Lock).where(*scope.where(db.Lock)).order_by(db.Lock.created)
-    views = [_lock_view(row, now, stale_after, scope) for row in session.scalars(query)]
+    rows = session.scalars(select(db.Lock).where(*scope.where(db.Lock)))
+    views = [
+        _lock_view(row, now, stale_after, scope)
+        for row in sorted(rows, key=lambda row: row.created)
+    ]
     return [view for view in views if not state or view.state == state]
 
 

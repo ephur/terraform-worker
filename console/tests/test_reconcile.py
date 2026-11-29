@@ -675,6 +675,8 @@ class TestFailures:
         mocker.patch.object(Reconciler, "_locks", locks)
         summary = reconciler.reconcile("prod")
         assert summary.errors == ["terraform/state/alpha: IntegrityError"]
+        # skipping rolls nothing back, so a failed deployment's skips count
+        assert (summary.deployments, summary.skipped) == (1, 6)
         with sessions() as session:
             assert session.get(db.Deployment, ("prod", "alpha")) is not None
             assert session.get(db.Deployment, ("prod", "beta")) is not None
@@ -683,6 +685,18 @@ class TestFailures:
     def test_a_failed_deployment_counts_nothing_it_rolled_back(
         self, two_stores, sessions, mocker
     ):
+        from botocore.exceptions import ClientError
+
+        from tfworker_console import reconcile
+
+        real_get = reconcile._get
+
+        def get(client, bucket_name, key):
+            if key == "terraform/state/alpha/_tfworker/status/net.json":
+                raise ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
+            return real_get(client, bucket_name, key)
+
+        mocker.patch.object(reconcile, "_get", side_effect=get)
         real_locks = Reconciler._locks
 
         def locks(self, session, client, store, deployment, listing, summary):
@@ -694,8 +708,13 @@ class TestFailures:
 
         mocker.patch.object(Reconciler, "_locks", locks)
         summary = Reconciler(two_stores, sessions).reconcile("prod")
-        assert summary.errors == ["terraform/state/alpha: IntegrityError"]
-        assert (summary.deployments, summary.fetched, summary.skipped) == (1, 3, 0)
+        assert summary.errors == [
+            "terraform/state/alpha/_tfworker/status/net.json: ClientError",
+            "terraform/state/alpha: IntegrityError",
+        ]
+        assert summary.deployments == 1
+        assert (summary.fetched, summary.discarded, summary.skipped) == (3, 2, 0)
+        assert (summary.removed, summary.locks) == (0, 0)
 
     def test_a_database_error_rolls_back_and_is_recorded(
         self, two_stores, sessions, mocker
@@ -969,6 +988,8 @@ class TestLargeRows:
         ]
         for result in run.definitions:
             result.module_sources = modules
+            if result.definition == "net":
+                result.module_sources = modules * 150
             result.phases = {
                 "plan": PhaseResult(
                     action="plan", status="succeeded", finished_at=run.started_at

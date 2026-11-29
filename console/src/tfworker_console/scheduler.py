@@ -33,7 +33,8 @@ class ReconcileScheduler:
             for summary in self.reconciler.reconcile_all():
                 log.info(
                     f"reconciled {summary.store}: {summary.deployments} deployments, "
-                    f"{summary.fetched} fetched, {summary.skipped} unchanged, "
+                    f"{summary.fetched} fetched, {summary.discarded} discarded, "
+                    f"{summary.skipped} unchanged, "
                     f"{summary.removed} removed, {summary.locks} locks held"
                 )
         except Exception as e:  # the schedule must keep running

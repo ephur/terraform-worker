@@ -142,7 +142,9 @@ class Metrics:
 
     def observe_reconcile(self, summary: StoreSummary, seconds: float) -> None:
         self.reconcile_duration.labels(summary.store).set(seconds)
-        self.reconcile_objects.labels(summary.store).inc(summary.fetched)
+        self.reconcile_objects.labels(summary.store).inc(
+            summary.fetched + summary.discarded
+        )
         self.reconcile_errors.labels(summary.store).inc(len(summary.errors))
 
     def observe_event(self, kind: str, outcome: str) -> None:

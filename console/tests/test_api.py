@@ -1072,6 +1072,7 @@ class TestReconcileEndpoint:
                 "store": "prod",
                 "deployments": 0,
                 "fetched": 0,
+                "discarded": 0,
                 "skipped": 0,
                 "removed": 0,
                 "locks": 1,

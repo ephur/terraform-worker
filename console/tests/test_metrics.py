@@ -17,7 +17,12 @@ from tfworker_console.auth import new_token, token_hash, token_principal
 from tfworker_console.cli import main
 from tfworker_console.groups import Groups, load_groups
 from tfworker_console.ingest import DROPPED, EventConsumer
-from tfworker_console.metrics import Metrics, MetricsListener, listener_app
+from tfworker_console.metrics import (
+    SEARCH_BATCH,
+    Metrics,
+    MetricsListener,
+    listener_app,
+)
 from tfworker_console.reconcile import Reconciler, StoreSummary
 from tfworker_console.settings import ConsoleSettings
 
@@ -332,6 +337,37 @@ class TestFleet:
         # the last apply failed; the run record says when one last succeeded
         assert value(samples, "last_apply_age_seconds", definition="net", **beta) == (
             5 * 3600
+        )
+
+    def test_last_success_past_the_first_batch(self, sessions):  # noqa: F811
+        seed(sessions)
+        with sessions() as session:
+            for n in range(SEARCH_BATCH + 5):
+                session.add(
+                    db.RunDefinition(
+                        store="prod",
+                        record_id=f"R{n:02d}",
+                        deployment="beta",
+                        definition="net",
+                        started_at=NOW - timedelta(hours=n + 1),
+                        phases={
+                            "apply": {
+                                "status": (
+                                    "succeeded" if n >= SEARCH_BATCH + 2 else "failed"
+                                )
+                            }
+                        },
+                        module_sources=[],
+                        tags=[],
+                        local_modules=False,
+                    )
+                )
+            session.commit()
+        samples = scrape(Metrics(sessions, GROUPS, 3600, now=lambda: NOW))
+        beta = {"store": "prod", "deployment": "beta", "group": "Unassigned"}
+        # the newest success, which is in the second batch read
+        assert value(samples, "last_apply_age_seconds", definition="net", **beta) == (
+            (SEARCH_BATCH + 3) * 3600
         )
 
     def test_no_created_series(self, metrics):

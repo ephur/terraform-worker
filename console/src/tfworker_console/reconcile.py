@@ -68,6 +68,8 @@ class StoreSummary:
     store: str
     deployments: int = 0
     fetched: int = 0
+    # objects read from deployments whose changes were rolled back
+    discarded: int = 0
     skipped: int = 0
     removed: int = 0
     locks: int = 0
@@ -76,6 +78,7 @@ class StoreSummary:
     def add(self, other: "StoreSummary") -> None:
         self.deployments += other.deployments
         self.fetched += other.fetched
+        self.discarded += other.discarded
         self.skipped += other.skipped
         self.removed += other.removed
         self.locks += other.locks
@@ -270,6 +273,8 @@ class Reconciler:
                 summary.add(counts)
             except Exception as e:  # keep what the last reconcile projected
                 summary.errors.extend(counts.errors)
+                summary.discarded += counts.fetched
+                summary.skipped += counts.skipped
                 kept.add(segment)
                 summary.errors.append(
                     f"{store.render(segment)}: {e.__class__.__name__}"
