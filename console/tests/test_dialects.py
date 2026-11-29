@@ -1,7 +1,9 @@
 """The schema stays generic: it renders for every engine the console may run on."""
 
 import io
+import os
 import re
+import time
 
 import pytest
 from alembic import command
@@ -89,3 +91,92 @@ class TestTimestamp:
         aware = datetime(2026, 1, 1, 6, tzinfo=timezone(timedelta(hours=-6)))
         assert ts.process_result_value(aware, DIALECTS["postgresql"]).hour == 12
         assert ts.process_result_value(None, DIALECTS["mysql"]) is None
+
+
+def test_mysql_tables_compare_text_exactly():
+    for table in Base.metadata.sorted_tables:
+        sql = str(CreateTable(table).compile(dialect=DIALECTS["mysql"]))
+        assert sql.rstrip().endswith("CHARACTER SET utf8mb4 COLLATE utf8mb4_bin")
+    offline = _offline_sql(URLS["mysql"])
+    assert offline.count("CREATE TABLE") == offline.count("COLLATE utf8mb4_bin")
+    for name in ("postgresql", "sqlite"):
+        assert "COLLATE" not in _offline_sql(URLS[name])
+
+
+# InnoDB's limit on one index, and the bytes a utf8mb4 character can take
+MYSQL_INDEX_BYTES = 3072
+UTF8MB4 = 4
+
+
+def _mysql_bytes(column) -> int:
+    rendered = column.type.compile(dialect=DIALECTS["mysql"])
+    length = re.search(r"\((\d+)\)", rendered)
+    if rendered.startswith("VARCHAR"):
+        return int(length.group(1)) * UTF8MB4
+    if rendered.startswith("VARBINARY"):
+        return int(length.group(1))
+    return 8
+
+
+def test_mysql_indexes_fit():
+    for table in Base.metadata.sorted_tables:
+        keys = [table.primary_key.columns]
+        keys += [index.columns for index in table.indexes]
+        keys += [c.columns for c in table.constraints if hasattr(c, "columns")]
+        keys += [[c] for c in table.columns if c.unique]
+        for columns in keys:
+            size = sum(_mysql_bytes(c) for c in columns)
+            assert size <= MYSQL_INDEX_BYTES, (table.name, [c.name for c in columns])
+
+
+class TestKeyString:
+    def test_mysql_keeps_utf8_bytes(self):
+        from tfworker_console.sqltypes import KeyString
+
+        ks = KeyString(1024)
+        assert ks.compile(dialect=DIALECTS["mysql"]) == "VARBINARY(1024)"
+        assert ks.compile(dialect=DIALECTS["postgresql"]) == "VARCHAR(1024)"
+        assert ks.process_bind_param("é/key", DIALECTS["mysql"]) == "é/key".encode()
+        assert ks.process_bind_param("é/key", DIALECTS["sqlite"]) == "é/key"
+        assert ks.process_bind_param(None, DIALECTS["mysql"]) is None
+        assert ks.process_result_value(b"\xc3\xa9", DIALECTS["mysql"]) == "é"
+        assert ks.process_result_value("é", DIALECTS["sqlite"]) == "é"
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TFWORKER_CONSOLE_TEST_DATABASE_URL"),
+    reason="needs a database server shared by several connections",
+)
+def test_replicas_take_turns_migrating():  # pragma: no cover
+    from concurrent.futures import ThreadPoolExecutor
+
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import event, text
+
+    from tfworker_console.db import engine_for
+    from tfworker_console.migrate import upgrade
+
+    url = os.environ["TFWORKER_CONSOLE_TEST_DATABASE_URL"]
+    first = engine_for(url)
+    with first.begin() as connection:
+        Base.metadata.drop_all(connection)
+        connection.execute(text("DROP TABLE IF EXISTS alembic_version"))
+
+    def replica(_):
+        engine = engine_for(url)
+
+        # a slow commit gives a waiting replica the chance to read a version
+        # that is not committed yet
+        @event.listens_for(engine, "commit")
+        def slow_commit(connection):
+            time.sleep(0.3)
+
+        upgrade(engine)
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(replica, range(4)))
+
+    head = ScriptDirectory.from_config(alembic_config(first)).get_current_head()
+    with first.connect() as connection:
+        version = connection.execute(text("SELECT version_num FROM alembic_version"))
+        assert version.scalar_one() == head

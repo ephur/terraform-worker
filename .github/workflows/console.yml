@@ -109,6 +109,42 @@ jobs:
           TFWORKER_CONSOLE_TEST_DATABASE_URL: postgresql+psycopg://postgres:console@localhost:5432/console
         run: uv run --package tfworker-console pytest -p no:warnings --no-cov tests/test_reconcile.py tests/test_api.py tests/test_groups.py tests/test_auth.py tests/test_demo.py tests/test_actions.py tests/test_dialects.py tests/test_ingest.py tests/test_metrics.py
 
+  mysql:
+    name: Console on MySQL
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: console
+          MYSQL_DATABASE: console
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pconsole --silent" --health-interval 5s --health-timeout 5s --health-retries 20
+    defaults:
+      run:
+        working-directory: console
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies
+        run: uv sync --locked --package tfworker-console
+
+      - name: Run the projection tests against MySQL
+        env:
+          TFWORKER_CONSOLE_TEST_DATABASE_URL: mysql+pymysql://root:console@127.0.0.1:3306/console
+        run: uv run --package tfworker-console pytest -p no:warnings --no-cov tests/test_reconcile.py tests/test_api.py tests/test_groups.py tests/test_auth.py tests/test_demo.py tests/test_actions.py tests/test_dialects.py tests/test_ingest.py tests/test_metrics.py
+
   chart:
     name: Console Helm chart
     runs-on: ubuntu-latest

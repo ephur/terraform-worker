@@ -26,6 +26,7 @@ class ConsoleSettings(BaseSettings):
     database_url: Optional[str] = Field(
         None,
         description="SQLAlchemy URL of the projection database, such as "
+        "`mysql+pymysql://console@db/console`, "
         "`postgresql+psycopg://console@db/console` or `sqlite:////data/console.db`.",
     )
     stores_file: Optional[str] = Field(

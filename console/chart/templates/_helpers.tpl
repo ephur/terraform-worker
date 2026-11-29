@@ -37,7 +37,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{/* Refuse settings the console would refuse, before anything is installed. */}}
 {{- define "console.validate" -}}
 {{- if not .Values.database.existingSecret -}}
-{{- fail "database.existingSecret is required: a Secret holding the Postgres URL" -}}
+{{- fail "database.existingSecret is required: a Secret holding the database URL" -}}
 {{- end -}}
 {{- $mode := .Values.auth.mode -}}
 {{- if not (has $mode (list "oidc" "local" "none")) -}}

@@ -52,7 +52,7 @@ RUN useradd --system --uid 10001 console \
 COPY --from=build /opt/venv /opt/venv
 
 # Standalone defaults: SQLite on the /data volume, migrated at startup. Point
-# TFWORKER_CONSOLE_DATABASE_URL at Postgres for anything shared.
+# TFWORKER_CONSOLE_DATABASE_URL at MySQL or Postgres for anything shared.
 ENV PATH="/opt/venv/bin:${PATH}" \
     TFWORKER_CONSOLE_HOST=0.0.0.0 \
     TFWORKER_CONSOLE_PORT=8000 \

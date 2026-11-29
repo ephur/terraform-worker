@@ -7,7 +7,7 @@ Revises: 0003
 import sqlalchemy as sa
 from alembic import op
 
-from tfworker_console.sqltypes import Timestamp
+from tfworker_console.sqltypes import KeyString, Timestamp
 
 revision = "0004"
 down_revision = "0003"
@@ -26,7 +26,7 @@ def upgrade() -> None:
         sa.Column("disabled", sa.Boolean(), nullable=False),
         sa.Column("created_at", Timestamp(), nullable=False),
         sa.Column("last_login", Timestamp(), nullable=True),
-        sa.Column("subject", sa.String(length=1024), nullable=True),
+        sa.Column("subject", KeyString(length=1024), nullable=True),
         sa.Column("session_version", sa.Integer(), nullable=False),
         sa.Column("failed_logins", sa.Integer(), nullable=False),
         sa.Column("locked_until", Timestamp(), nullable=True),
