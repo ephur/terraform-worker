@@ -91,6 +91,62 @@
       "title": "ChangeSummary",
       "type": "object"
     },
+    "ModuleSource": {
+      "additionalProperties": true,
+      "description": "A module terraform installed for a definition, as recorded in modules.json.\n\nkind \"local\" is a path outside the definition, such as a mounted module\ncheckout; \"bundled\" is a path inside the definition or inside a module\nfetched from git or a registry.",
+      "properties": {
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "git",
+            "local",
+            "bundled",
+            "registry",
+            "other"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ref"
+        },
+        "sha": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sha"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "source",
+        "kind"
+      ],
+      "title": "ModuleSource",
+      "type": "object"
+    },
     "Provenance": {
       "additionalProperties": true,
       "description": "Observable facts about where a run came from, recorded in place of intent.",
@@ -405,6 +461,21 @@
       },
       "title": "History",
       "type": "array"
+    },
+    "module_sources": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/ModuleSource"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Module Sources"
     },
     "plan_id": {
       "title": "Plan Id",

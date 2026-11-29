@@ -38,6 +38,27 @@ def definition(tmp_path: Path, name="net") -> MagicMock:
     return d
 
 
+def install_modules(target: Path) -> Path:
+    modules = target / ".terraform" / "modules"
+    modules.mkdir(parents=True)
+    (modules / "modules.json").write_text(
+        json.dumps(
+            {
+                "Modules": [
+                    {"Key": "", "Source": "", "Dir": "."},
+                    {
+                        "Key": "vpc",
+                        "Source": "registry.terraform.io/acme/vpc/aws",
+                        "Version": "1.2.0",
+                        "Dir": ".terraform/modules/vpc",
+                    },
+                ]
+            }
+        )
+    )
+    return target
+
+
 def result(code=2) -> MagicMock:
     r = MagicMock()
     r.exit_code = code
@@ -117,6 +138,23 @@ class TestManifestWritten:
         assert keys(s3, "prefix/_tfworker/pending/") == [
             f"prefix/_tfworker/pending/net/{m.plan_id}"
         ]
+
+    def test_records_the_modules_the_plan_was_made_with(self, env, tmp_path):
+        app_state, s3 = env
+        d = definition(tmp_path / "planner")
+        d.get_target_path.return_value = install_modules(tmp_path / "work/net")
+        make_plan(Path(d.plan_file))
+        handler(app_state)._post_plan(
+            definition=d, result=result(), working_dir=str(tmp_path / "work")
+        )
+        d.get_target_path.assert_called_with(str(tmp_path / "work"))
+        [vpc] = stored(s3).module_sources
+        assert (vpc.key, vpc.kind, vpc.ref) == ("vpc", "registry", "1.2.0")
+
+    def test_no_working_dir_records_no_modules(self, env, tmp_path):
+        app_state, s3 = env
+        save_plan(app_state, tmp_path)
+        assert stored(s3).module_sources == []
 
     def test_version_is_read_before_the_plan(self, env, tmp_path):
         app_state, s3 = env
