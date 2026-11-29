@@ -7,7 +7,7 @@ Revises:
 import sqlalchemy as sa
 from alembic import op
 
-from tfworker_console.sqltypes import Timestamp
+from tfworker_console.sqltypes import KeyString, Timestamp
 
 revision = "0001"
 down_revision = None
@@ -72,7 +72,7 @@ def upgrade() -> None:
     op.create_table(
         "seen_objects",
         sa.Column("store", sa.String(length=128), nullable=False),
-        sa.Column("key", sa.String(length=1024), nullable=False),
+        sa.Column("key", KeyString(length=1024), nullable=False),
         sa.Column("etag", sa.String(length=128), nullable=False),
         sa.Column("kind", sa.String(length=16), nullable=False),
         sa.Column("deployment", sa.String(length=255), nullable=False),

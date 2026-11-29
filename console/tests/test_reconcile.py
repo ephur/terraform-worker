@@ -41,7 +41,7 @@ def aws(monkeypatch):
 
 @pytest.fixture
 def engine(tmp_path):
-    # CI also runs these against Postgres
+    # CI also runs these against MySQL and Postgres
     url = os.environ.get("TFWORKER_CONSOLE_TEST_DATABASE_URL")
     engine = db.engine_for(url or f"sqlite:///{tmp_path}/console.db")
     if url:  # pragma: no cover

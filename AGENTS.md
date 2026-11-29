@@ -30,10 +30,10 @@
 - Use `reveal_type()` to clarify uncertain types during development when helpful.
 
 ## Console Database
-- The console (`console/`) must stay database-engine agnostic. Postgres and SQLite are tested; nothing may rule out another engine SQLAlchemy supports, such as MySQL or Aurora MySQL.
+- The console (`console/`) must stay database-engine agnostic. MySQL (the default in the chart and docs), Postgres and SQLite are tested; nothing may rule out another engine SQLAlchemy supports.
 - Use SQLAlchemy and Alembic constructs only. Engine-specific SQL (for example Postgres advisory locks) goes behind a `dialect.name` check, with behavior that stays correct on other engines.
-- Use the shared types in `tfworker_console/sqltypes.py` (such as `Timestamp`) in both models and migrations, never `sa.DateTime` directly. Give every string column an explicit length, and keep indexed keys within InnoDB's 3,072-byte limit at utf8mb4 (4 bytes per character).
-- `tests/test_dialects.py` renders the models and migrations for Postgres, MySQL and SQLite; keep it passing when adding tables or columns.
+- Use the shared types in `tfworker_console/sqltypes.py` (such as `Timestamp`) in both models and migrations, never `sa.DateTime` directly. Give every string column an explicit length, and keep indexed keys within InnoDB's 3,072-byte limit at utf8mb4 (4 bytes per character); a long string in a key or unique index uses `KeyString`, which MySQL stores as bytes.
+- `tests/test_dialects.py` renders the models and migrations for Postgres, MySQL and SQLite and checks the models' MySQL index sizes; the MySQL CI job creates the schema from the migrations, and checks that replicas take turns migrating; keep it passing when adding tables or columns.
 
 ## Commit & Pull Request Guidelines
 - Commits: imperative mood (“Add X”, not “Added X”); concise subject, descriptive body when needed.
