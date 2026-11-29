@@ -18,17 +18,17 @@
       <span class="pill h-{{ d.health.health }}">{{ d.health.health }}</span>
     </div>
     <dl class="facts two">
+      <div><dt>Last plan</dt><dd>{{ event(d.health.last_plan) }}</dd></div>
       <div><dt>Last apply</dt><dd>{{ event(d.health.last_apply) }}</dd></div>
       <div><dt>Lock</dt><dd>{% if d.lock %}<span class="hc h-{{ d.lock.state }}">{{ d.lock.state }}</span> {{ d.lock.who }}{% else %}<span class="muted">none</span>{% endif %}</dd></div>
-      <div><dt>Previews</dt><dd>{% for p in d.previews %}<code>{{ p.plan_id }}</code> {% else %}<span class="muted">none</span>{% endfor %}</dd></div>
       <div><dt>Recent runs</dt><dd class="runs-strip">{% for r in d.recent_runs %}<a class="s-{{ r.status }}" href="/api/v1/runs/{{ r.store | urlencode }}/{{ r.record_id | urlencode }}" title="{{ r.started_at.strftime('%Y-%m-%d %H:%M') }} {{ r.status }}" aria-label="Run {{ r.started_at.strftime('%m-%d %H:%M') }}, {{ r.status }}">{{ {'succeeded': '✓', 'failed': '✕', 'running': '…'}.get(r.status, '•') }}</a>{% else %}<span class="muted">none</span>{% endfor %}</dd></div>
     </dl>
     {% if d.pending_plans %}
     <div class="plan-box">
-      <div class="card-head"><span class="muted" style="font-size: 12px">{{ d.pending_plans | length }} pending plan{{ '' if d.pending_plans | length == 1 else 's' }}</span>{% if d.pending_plans | length > 1 %}<span class="pill h-drifted">siblings</span>{% endif %}</div>
+      <div class="card-head"><span class="muted" style="font-size: 12px">{{ d.pending_plans | length }} pending plan{{ '' if d.pending_plans | length == 1 else 's' }}</span>{% if d.pending_plans | length > 1 %}<span class="pill h-warn">siblings</span>{% endif %}</div>
       <div class="sib">
         {% for p in d.pending_plans %}
-        <div class="sib-row{% if loop.first %} newest{% endif %}"><span><a class="mono" href="{{ link('/plans/' ~ (p.store | urlencode) ~ '/' ~ (p.plan_id | urlencode)) }}">{{ p.plan_id }}</a>{% if loop.first and not loop.last %} <span class="tag">newest</span>{% endif %}<br><span class="muted" style="font-size: 12px">{{ p.created_at.strftime('%Y-%m-%d %H:%M') }}{% if p.expires_at %} · expires {{ p.expires_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}{% if p.over_ttl %} · <span class="hc h-drifted">over TTL</span>{% endif %}</span></span>{{ changes(p.add, p.change, p.destroy_count) }}</div>
+        <div class="sib-row{% if loop.first %} newest{% endif %}"><span><a class="mono" href="{{ link('/plans/' ~ (p.store | urlencode) ~ '/' ~ (p.plan_id | urlencode)) }}">{{ p.plan_id }}</a>{% if loop.first and not loop.last %} <span class="tag">newest</span>{% endif %}<br><span class="muted" style="font-size: 12px">{{ p.created_at.strftime('%Y-%m-%d %H:%M') }}{% if p.expires_at %} · expires {{ p.expires_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}{% if p.over_ttl %} · <span class="hc h-warn">over TTL</span>{% endif %}</span></span>{{ changes(p.add, p.change, p.destroy_count) }}</div>
         {% endfor %}
       </div>
       {% if d.pending_plans | length > 1 %}{% set serials = d.pending_plans | map(attribute='base_serial') | unique | list %}

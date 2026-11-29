@@ -6,7 +6,7 @@
     --fg: #f8f8f2; --soft: #c4c8de; --muted: #a4accf; --comment: #6272a4;
     --cyan: #8be9fd; --green: #50fa7b; --orange: #ffb86c; --pink: #ff79c6;
     --purple: #bd93f9; --red: #ff5555; --yellow: #f1fa8c;
-    --failing: var(--red); --drifted: var(--orange); --pending: var(--cyan);
+    --failing: var(--red); --changes: var(--orange); --pending: var(--cyan);
     --locked: var(--purple); --stale: var(--pink); --ok: var(--green); --unreported: #b7bedf;
     --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     --radius: 14px;
@@ -84,7 +84,7 @@
           font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--h, var(--soft)); background: var(--hb, var(--raised)); }
   .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .h-failing { --h: var(--failing); --hb: rgba(255,85,85,.14); }
-  .h-drifted { --h: var(--drifted); --hb: rgba(255,184,108,.14); }
+  .h-changes, .h-warn { --h: var(--changes); --hb: rgba(255,184,108,.14); }
   .h-pending { --h: var(--pending); --hb: rgba(139,233,253,.12); }
   .h-locked, .h-live { --h: var(--locked); --hb: rgba(189,147,249,.14); }
   .h-stale { --h: var(--stale); --hb: rgba(255,121,198,.14); }

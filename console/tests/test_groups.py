@@ -238,19 +238,19 @@ class TestViews:
         # P4 is just as old, but Sandbox has no TTL
         assert plans["P4"]["over_ttl"] is False
         assert plans["P4"]["ttl_expires_at"] is None
-        # previews and settled plans are never over the TTL
+        # older preview plans and settled plans are never over the TTL
         assert (
             plans["P2"]["over_ttl"] is False and plans["P2"]["ttl_expires_at"] is None
         )
         assert plans["P3"]["over_ttl"] is False
-        # an over-TTL plan still counts as pending
+        # an over-TTL plan still counts as changes
         fleet = client.get("/api/v1/fleet").json()
-        pending = {
+        changes = {
             (e["deployment"], e["definition"])
             for e in fleet["exceptions"]
-            if e["health"] == "pending"
+            if e["health"] == "changes"
         }
-        assert pending == {("beta-us", "net"), ("sandbox", "net")}
+        assert changes == {("alpha", "dns"), ("beta-us", "net"), ("sandbox", "net")}
         assert "over TTL" in client.get("/plans").text
 
     def test_same_name_in_two_stores(self, client, sessions):  # noqa: F811

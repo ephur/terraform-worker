@@ -57,7 +57,7 @@
       <dl class="facts">
         <div><dt>Last apply</dt><dd>{{ event(h.last_apply) }}</dd></div>
         <div><dt>Last failure</dt><dd{% if h.last_failure %} class="hc h-failing"{% endif %}>{{ event(h.last_failure) }}</dd></div>
-        <div><dt>Pending plan{% if h.pending_count > 1 %}s{% endif %}</dt><dd>{% if h.pending_plan %}{{ event(h.pending_plan) }}{% if h.pending_count > 1 %} <span class="hc h-drifted" title="Applying one makes the others stale">+{{ h.pending_count - 1 }} sibling{{ '' if h.pending_count == 2 else 's' }}</span>{% endif %}{% else %}<span class="muted">none</span>{% endif %}</dd></div>
+        <div><dt>Pending plan{% if h.pending_count > 1 %}s{% endif %}</dt><dd>{% if h.pending_plan %}{{ event(h.pending_plan) }}{% if h.pending_count > 1 %} <span class="hc h-warn" title="Applying one makes the others stale">+{{ h.pending_count - 1 }} sibling{{ '' if h.pending_count == 2 else 's' }}</span>{% endif %}{% else %}<span class="muted">none</span>{% endif %}</dd></div>
       </dl>
     </article>
     {% endfor %}

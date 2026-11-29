@@ -6,7 +6,7 @@ Each screen has the same data as JSON under `/api/v1`, with the OpenAPI descript
 
 | Screen | API | Shows |
 | --- | --- | --- |
-| `/` | `GET /api/v1/fleet`, `GET /api/v1/deployments` | health counts, then every definition that is failing, drifted, pending or locked (unreported ones are counted, and listed too with `?unreported=true`), then each deployment by group with its record name and health counts; selecting a deployment scopes the screen to it |
+| `/` | `GET /api/v1/fleet`, `GET /api/v1/deployments` | health counts, then every definition that is failing, has changes or is locked (unreported ones are counted, and listed too with `?unreported=true`), then each deployment by group with its record name and health counts; selecting a deployment scopes the screen to it |
 | `/definitions/{name}` | `GET /api/v1/definitions/{name}` and `.../timeline` | one definition across deployments: health, every pending plan with the newest one's riskiest changes, previews, lock, recent runs, and a timeline of phases and plan changes |
 | `/plans` | `GET /api/v1/plans` | plan manifests grouped by deployment, pending ones by default, 50 to a page; filtered by `status`, `definition`, `q` (a definition name, or part of a resource address a pending plan changes), `siblings`, `deletes`, `over_ttl` and `local_modules` |
 | `/plans/{store}/{plan_id}` | `GET /api/v1/plans/{store}/{plan_id}` | one plan: the resources it changes grouped by action (replace, delete, update, create, import), its base serial and last re-check, the modules it was made with, kept apart from its resources (from the run record for manifests written before the worker recorded them), how its apply ended, provenance, history, and its sibling plans |
@@ -23,8 +23,7 @@ Times are stored and returned in UTC on every database.
 A definition's health is the worst that applies:
 
 - **failing**: its newest failure is newer than its newest successful plan or apply.
-- **drifted**: a drift check found changes.
-- **pending**: a saved plan is pending and unexpired.
+- **changes**: a saved plan is pending and unexpired, or its newest successful plan found changes that no successful apply has made since.
 - **locked**: its state lock is held.
 - **unreported**: it has a state file but no status snapshot from the worker, because run reporting is off for it or no configuration runs it any more.
 - **ok**: none of the above.

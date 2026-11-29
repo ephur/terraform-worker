@@ -135,7 +135,6 @@ def _record(
     number: int,
     started: datetime,
     results: List[DefinitionResult],
-    intent: str = "deploy",
 ) -> RunRecord:
     failed = any(p.status == "failed" for r in results for p in r.phases.values())
     actions = sorted({action for r in results for action in r.phases})
@@ -147,7 +146,7 @@ def _record(
         finished_at=started + timedelta(minutes=8),
         status="failed" if failed else "succeeded",
         actions=actions,
-        provenance=Provenance(intent=intent, plan_storage="backend"),
+        provenance=Provenance(plan_storage="backend"),
         definitions=results,
     )
 
@@ -207,7 +206,8 @@ def _runs(now: datetime) -> List[Tuple[str, RunRecord]]:
             ),
         )
     )
-    # search/service drifted since its last apply: drifted
+    # search/service has changes since its last apply, found by a plan
+    # that saved nothing: changes
     at = now - 5 * hour
     runs.append(
         (
@@ -224,11 +224,10 @@ def _runs(now: datetime) -> List[Tuple[str, RunRecord]]:
                         changes=ChangeSummary(change=1),
                     )
                 ],
-                intent="drift",
             ),
         )
     )
-    # edge/network planned and saved for approval: pending (see _plans)
+    # edge/network planned and saved for approval: changes (see _plans)
     at = now - 3 * hour
     runs.append(
         (
@@ -253,7 +252,7 @@ def _runs(now: datetime) -> List[Tuple[str, RunRecord]]:
         )
     )
     # edge/cdn was planned and saved more than a day ago and nobody has
-    # approved it: pending, and over Production's one-day TTL (see _plans)
+    # approved it: changes, and over Production's one-day TTL (see _plans)
     at = now - 30 * hour
     runs.append(
         (
@@ -326,7 +325,6 @@ def _plan(
     definition: str,
     number: int,
     at: datetime,
-    storage: str = "backend",
     status: Optional[str] = None,
     resources: int = len(DEMO_RESOURCES),
 ) -> PlanManifest:
@@ -347,7 +345,7 @@ def _plan(
         run_id=f"run-{deployment}-{number:03d}",
         deployment=deployment,
         definition=definition,
-        storage=storage,
+        storage="backend",
         plan_key=f"terraform/state/{deployment}/{definition}/{plan_id}.tfplan",
         base_lineage="7c1e5b2a-demo-a90d",
         base_serial=412,
@@ -468,8 +466,7 @@ def seed(session: Session, now: datetime) -> bool:
         ("demo-prod", _plan("edge", "network", 9, now - 3 * hour)),
         ("demo-prod", _plan("edge", "network", 8, now - 4 * hour, resources=5)),
         ("demo-prod", _plan("edge", "cdn", 10, now - 30 * hour, resources=3)),
-        # a preview and plans that have moved on
-        ("demo-prod", _plan("search", "service", 9, now - 5 * hour, "preview")),
+        # plans that have moved on
         ("demo-prod", _plan("edge", "network", 7, now - 50 * hour, status="applied")),
         (
             "demo-dev",
