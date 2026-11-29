@@ -102,8 +102,8 @@ markers = [
     "performance: mark a test as a performance test"
 ]
 filterwarnings = [
-    "error::DeprecationWarning:tfworker",
-    "error::PendingDeprecationWarning:tfworker",
+    "error::DeprecationWarning:tfworker(\\.|$)",
+    "error::PendingDeprecationWarning:tfworker(\\.|$)",
 ]
 
 [tool.coverage.report]
