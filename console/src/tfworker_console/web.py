@@ -3,7 +3,7 @@
 from datetime import datetime
 from importlib import resources
 from typing import Optional
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -26,6 +26,9 @@ router = APIRouter(include_in_schema=False)
 FLEET_PAGE_SIZE = 48
 # definitions a deployment card lists before linking to the rest on Fleet
 DEPLOYMENT_CARD_ROWS = 6
+PLANS_PAGE_SIZE = 50
+# resources a plan page lists per action before offering the rest
+PLAN_GROUP_ROWS = 200
 
 
 def _scope_pairs(scope: Scope) -> list:
@@ -265,19 +268,112 @@ def definition_page(
 @router.get("/plans", response_class=HTMLResponse)
 def plans_page(
     request: Request,
-    status: Optional[str] = None,
+    status: Optional[str] = "pending",
+    q: str = Query("", max_length=200),
+    siblings: bool = False,
+    deletes: bool = False,
+    over_ttl: bool = False,
+    local_modules: bool = False,
+    page: int = Query(1, ge=1),
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
 ):
+    status = None if status in ("", "all") else status
+
+    def shown_page(number: int) -> queries.PlanPage:
+        return queries.plan_page(
+            session,
+            scope,
+            now,
+            status,
+            q,
+            siblings,
+            deletes,
+            over_ttl,
+            local_modules,
+            offset=(number - 1) * PLANS_PAGE_SIZE,
+            limit=PLANS_PAGE_SIZE,
+        )
+
+    shown = shown_page(page)
+    pages = max(1, -(-shown.total // PLANS_PAGE_SIZE))
+    if page > pages:
+        page = pages
+        shown = shown_page(page)
+    start = (page - 1) * PLANS_PAGE_SIZE
     return _render(
         request,
         "plans.html",
         session,
         scope,
-        status=status,
+        status=status or "all",
+        q=q.strip(),
+        flags={
+            "siblings": siblings,
+            "deletes": deletes,
+            "over_ttl": over_ttl,
+            "local_modules": local_modules,
+        },
         notice=request.session.pop("notice", None),
-        plans=queries.plans(session, scope, now, status or None),
+        shown=shown,
+        plans=shown.plans,
+        first=start + 1,
+        page=page,
+        pages=pages,
+    )
+
+
+@router.get("/plans/{plan_store}/{plan_id}/changes", response_class=HTMLResponse)
+def plan_changes_fragment(
+    plan_store: str,
+    plan_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+):
+    changes = queries.plan_changes(session, scope, plan_store, plan_id)
+    if changes is None:
+        raise HTTPException(404, f"no plan {plan_id} in {plan_store}")
+    return templates.TemplateResponse(
+        request,
+        "_plan_changes.html",
+        {
+            "changes": changes,
+            "store": plan_store,
+            "plan_id": plan_id,
+            "link": _link(scope),
+        },
+    )
+
+
+@router.get("/plans/{plan_store}/{plan_id}", response_class=HTMLResponse)
+def plan_page(
+    plan_store: str,
+    plan_id: str,
+    request: Request,
+    show: str = Query("", pattern="^(all)?$"),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    view = queries.plan(
+        session,
+        scope,
+        plan_store,
+        plan_id,
+        now,
+        cap=None if show == "all" else PLAN_GROUP_ROWS,
+    )
+    if view is None:
+        raise HTTPException(404, f"no plan {plan_id} in {plan_store}")
+    return _render(
+        request,
+        "plan.html",
+        session,
+        scope,
+        view=view,
+        notice=request.session.pop("notice", None),
     )
 
 
@@ -308,12 +404,16 @@ def plan_action(
     action: str,
     request: Request,
     reason: str = Form(""),
+    back: str = Form(""),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
 ):
+    page = "/plans"
+    if back == "plan":
+        page = f"/plans/{quote(plan_store, safe='')}/{quote(plan_id, safe='')}"
     return _act(
         request,
-        "/plans",
+        page,
         lambda actions: actions.plan(
             request.state.principal, plan_store, plan_id, action, now, reason[:1000]
         ),

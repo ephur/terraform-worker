@@ -1,0 +1,2 @@
+{% from "_plan.html" import resource %}<ul class="res">{% for c in changes %}{{ resource(c) }}{% else %}<li><span></span><span class="muted">No resource changes recorded.</span><span></span></li>{% endfor %}</ul>
+<a class="small" style="font-size: 12px" href="{{ link('/plans/' ~ (store | urlencode) ~ '/' ~ (plan_id | urlencode)) }}">Open the plan →</a>

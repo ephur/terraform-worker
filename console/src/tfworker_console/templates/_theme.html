@@ -168,6 +168,25 @@
                   font-size: 13px; font-weight: 700; color: var(--bg); background: var(--h, var(--muted)); }
   .runs-strip a:hover { text-decoration: none; color: var(--bg); outline: 2px solid var(--fg); }
   .plan-box { margin-top: 14px; padding: 12px 14px; border-radius: 10px; background: var(--bg-deep); border: 1px solid rgba(139,233,253,.3); }
+  .res { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 2px; }
+  .res li { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 4px 8px; border-radius: 6px; font-family: var(--mono); font-size: 12.5px; }
+  .res li:hover { background: var(--bg-deep); }
+  .res .sym { font-weight: 700; text-align: center; }
+  .res .addr { overflow-wrap: anywhere; }
+  .res .act { font-family: inherit; font-size: 11px; color: var(--muted); }
+  .a-replace, .a-delete { color: var(--red); } .a-update { color: var(--orange); } .a-create { color: var(--green); } .a-import { color: var(--purple); }
+  .res-group { margin-top: 14px; }
+  .res-group h3 { margin: 0; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--comment); font-weight: 600; }
+  .sib { display: grid; gap: 8px; margin-top: 10px; }
+  .sib-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; align-items: center; padding: 10px 12px; border-radius: 10px; background: var(--bg-deep); border: 1px solid var(--rule); }
+  .sib-row.newest { border-color: rgba(139,233,253,.35); }
+  .note { font-size: 12px; color: var(--soft); margin: 10px 0 0; padding: 8px 12px; border-left: 2px solid var(--comment); background: rgba(98,114,164,.08); border-radius: 0 8px 8px 0; }
+  .verdict { margin-top: 10px; display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 10px; background: var(--bg-deep); border: 1px solid var(--rule); font-size: 13px; }
+  .kpis { display: flex; flex-wrap: wrap; gap: 10px; }
+  .kpi { padding: 8px 14px; border-radius: 10px; background: var(--bg-deep); border: 1px solid var(--rule); font-size: 12px; color: var(--muted); }
+  .kpi b { display: block; font: 600 18px var(--mono); color: var(--fg); }
+  tr.dep td { background: var(--bg-deep); font-weight: 600; font-size: 12.5px; }
+  details.lazy > summary { cursor: pointer; color: var(--cyan); font-size: 12px; }
   @media (max-width: 720px) {
     .who { margin-left: 0; } .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .group > summary { grid-template-columns: 16px 1fr; } .group > summary .bar, .group > summary .counts { grid-column: 2; justify-content: flex-start; }
