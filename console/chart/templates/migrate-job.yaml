@@ -5,6 +5,9 @@ metadata:
   name: {{ include "console.fullname" . }}-migrate
   labels:
     {{- include "console.labels" . | nindent 4 }}
+    {{- with include "console.datadogLabels" . | trim }}
+    {{- . | nindent 4 }}
+    {{- end }}
   annotations:
     # before the new pods start, so they come up ready on the new schema;
     # pods of the last release turn unready until they are replaced
@@ -18,9 +21,12 @@ spec:
       labels:
         {{- include "console.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: migrate
-      {{- with .Values.podAnnotations }}
+        {{- with include "console.datadogLabels" . | trim }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      {{- with include "console.podAnnotations" . }}
       annotations:
-        {{- toYaml . | nindent 8 }}
+        {{- . | nindent 8 }}
       {{- end }}
     spec:
       restartPolicy: Never

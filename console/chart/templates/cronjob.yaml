@@ -5,6 +5,9 @@ metadata:
   name: {{ include "console.fullname" . | trunc 42 | trimSuffix "-" }}-reconcile
   labels:
     {{- include "console.labels" . | nindent 4 }}
+    {{- with include "console.datadogLabels" . | trim }}
+    {{- . | nindent 4 }}
+    {{- end }}
 spec:
   schedule: {{ .Values.reconcile.schedule | quote }}
   # a reconcile that outlasts the schedule is not started twice
@@ -23,12 +26,15 @@ spec:
           labels:
             {{- include "console.selectorLabels" . | nindent 12 }}
             app.kubernetes.io/component: reconcile
+            {{- with include "console.datadogLabels" . | trim }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- with .Values.podLabels }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          {{- with .Values.podAnnotations }}
+          {{- with include "console.podAnnotations" . }}
           annotations:
-            {{- toYaml . | nindent 12 }}
+            {{- . | nindent 12 }}
           {{- end }}
         spec:
           restartPolicy: Never

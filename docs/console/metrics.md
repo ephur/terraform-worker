@@ -57,4 +57,4 @@ scrape_configs:
       - targets: ["tfworker-console.tools.svc:9090"]
 ```
 
-In Kubernetes, the [Helm chart](install.md#helm-chart) can set up the listener, its Service and a ServiceMonitor.
+In Kubernetes, the [Helm chart](install.md#helm-chart) can set up the listener, its Service and a ServiceMonitor, or the [Datadog check](install.md#datadog) by Autodiscovery.

@@ -5,6 +5,9 @@ metadata:
   name: {{ include "console.fullname" . }}
   labels:
     {{- include "console.labels" . | nindent 4 }}
+    {{- with include "console.datadogLabels" . | trim }}
+    {{- . | nindent 4 }}
+    {{- end }}
 spec:
   replicas: {{ .Values.replicaCount }}
   selector:
@@ -16,16 +19,25 @@ spec:
       labels:
         {{- include "console.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: web
+        {{- with include "console.datadogLabels" . | trim }}
+        {{- . | nindent 8 }}
+        {{- end }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
       annotations:
         # roll the pods when inline config changes
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
-        {{- if and (eq (include "console.metricsMode" .) "port") .Values.metrics.podAnnotations (not .Values.metrics.serviceMonitor.enabled) }}
+        {{- if and (eq (include "console.metricsMode" .) "port") .Values.metrics.podAnnotations (not .Values.metrics.serviceMonitor.enabled) (not .Values.datadog.metrics.enabled) }}
         prometheus.io/scrape: "true"
         prometheus.io/port: {{ int64 .Values.metrics.port | quote }}
         prometheus.io/path: /metrics
+        {{- end }}
+        {{- with include "console.datadogPodAnnotations" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        {{- if .Values.datadog.metrics.enabled }}
+        {{- include "console.datadogCheck" . | nindent 8 }}
         {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}

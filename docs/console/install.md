@@ -113,15 +113,44 @@ Then create the first admin from a pod, as the install notes show:
 - **Reconciling.** With `reconcile.mode: cronJob` (the default) the web pods only serve, and a CronJob runs `tfworker-console reconcile` on `reconcile.schedule`, never twice at once. A run is skipped if it can't start within `reconcile.startingDeadlineSeconds` and stopped after `reconcile.activeDeadlineSeconds`. With `inPod`, every replica reconciles every `reconcile.interval` seconds, taking turns per store, so S3 cost grows with replicas.
 - **Events.** `events.enabled` with `events.queueUrl` (and `roleArn` and `region` when needed) turns on [event ingest](events.md) in the web pods.
 - **Metrics.** `metrics.mode: port` serves `/metrics` on port 9090 behind its own ClusterIP Service, `<release>-metrics`, so a LoadBalancer or NodePort console never exposes it; the pods get `prometheus.io/*` annotations unless a ServiceMonitor is enabled. `token` serves it on the console's port to a metrics token. `metrics.serviceMonitor.enabled` adds a Prometheus Operator ServiceMonitor, which in token mode reads the token from `metrics.serviceMonitor.tokenSecret`. The CronJob's own reconcile metrics aren't scraped, but the per-store reconcile metrics come from the projection and report either way. See [Metrics](metrics.md).
+- **Datadog.** See [Datadog](#datadog).
 - **Probes.** Liveness is `/livez`, readiness `/readyz`, and a startup probe on `/livez` gives the pod `startupFailureThreshold` × 5 seconds (5 minutes by default). A console that can't reach its database doesn't start serving, so this keeps an unreachable database from being read as a dead pod and restarted over and over.
 - **Extras.** `extraEnv`, `extraVolumes` and `extraVolumeMounts` reach every console container, the migration Job included, for example `PGSSLMODE` and a CA bundle.
 - **Hardening.** Pods run as uid 10001 with a read-only root filesystem, no capabilities, the runtime's default seccomp profile and no Kubernetes API token. `/tmp` is an emptyDir limited to `tmpSizeLimit`.
 
-The chart refuses at install time what the console would refuse at startup: no database Secret, `auth.mode: none` without `auth.allowNone: true`, OIDC without an issuer, client id or public URL, a ServiceMonitor with metrics off or in token mode without a token Secret, events without stores, a file set both inline and by ConfigMap, and an ingress with no hosts.
+The chart refuses at install time what the console would refuse at startup: no database Secret, `auth.mode: none` without `auth.allowNone: true`, OIDC without an issuer, client id or public URL, a ServiceMonitor or Datadog check with metrics off or in token mode without a token Secret, a Datadog check without `datadog.enabled`, a Datadog tag that isn't `key:value`, events without stores, a file set both inline and by ConfigMap, and an ingress with no hosts.
 
 The chart's tests render it with `helm template` and check the manifests. Run them from `console/` with helm on `PATH`:
 
     uv run pytest chart/tests -p no:cacheprovider --no-cov
+
+### Datadog
+
+`datadog.enabled` tags everything the Datadog Agent collects from the console's pods: the web pods, the reconcile CronJob's and the migration Job's. The workloads and pods get the [unified service tagging](https://docs.datadoghq.com/getting_started/tagging/unified_service_tagging/) labels: `tags.datadoghq.com/env` from `datadog.env` (left off when empty), `service` from `datadog.service` (`tfworker-console` by default) and `version` from `datadog.version` (the image tag, or the chart's `appVersion`, by default). `datadog.tags` adds your own `key:value` tags through the pods' `ad.datadoghq.com/tags` annotation.
+
+`datadog.metrics.enabled`, off by default, has the Agent scrape the [metrics](metrics.md) with its `openmetrics` check, through an [Autodiscovery](https://docs.datadoghq.com/containers/kubernetes/integrations/) annotation on the web pods (`ad.datadoghq.com/console.checks`, Agent 7.36 or later). It needs `metrics.mode` `port` or `token`:
+
+- In `port` mode the check reads the separate listener on each pod, with no auth.
+- In `token` mode it reads the console's own port with a metrics-role token, from a Secret named by `datadog.metrics.tokenSecret`. The token never appears in the annotation: it is written as `ENC[k8s_secret@<release namespace>/<name>/<key>]`, so the Agent needs its secret backend set to `/readsecret_multiple_providers.sh` and RBAC to read that Secret.
+
+``` yaml
+metrics:
+  mode: port
+  # 1500 definitions make a series per definition; drop it unless you need it
+  definitionLabel: false
+datadog:
+  enabled: true
+  env: prod
+  tags: ["team:platform"]
+  metrics:
+    enabled: true
+    extraConfig:
+      min_collection_interval: 60
+```
+
+`datadog.metrics.namespace` (`tfworker`) prefixes the metric names in Datadog, `datadog.metrics.metrics` (`["tfworker_console_.*"]`) picks which ones are collected, and `datadog.metrics.extraConfig` is merged into the check's instance for any other [openmetrics option](https://docs.datadoghq.com/integrations/openmetrics/). While the check is on, the pods don't get the `prometheus.io/*` annotations, so an Agent with Prometheus autodiscovery doesn't collect them twice.
+
+Every replica reports the same fleet metrics, so query them with `max` or `avg` by their labels, not `sum`. Each fleet series counts as a Datadog custom metric, and `metrics.definitionLabel: false` keeps the count to the deployments rather than the definitions.
 
 ## Probes
 

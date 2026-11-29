@@ -84,6 +84,18 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if and .Values.metrics.serviceMonitor.enabled (eq (include "console.metricsMode" .) "token") (not .Values.metrics.serviceMonitor.tokenSecret.name) -}}
 {{- fail "metrics.serviceMonitor.tokenSecret.name is required in token mode" -}}
 {{- end -}}
+{{- if and .Values.datadog.metrics.enabled (not .Values.datadog.enabled) -}}
+{{- fail "datadog.metrics needs datadog.enabled" -}}
+{{- end -}}
+{{- if and .Values.datadog.metrics.enabled (eq (include "console.metricsMode" .) "off") -}}
+{{- fail "datadog.metrics needs metrics.mode token or port" -}}
+{{- end -}}
+{{- if and .Values.datadog.metrics.enabled (eq (include "console.metricsMode" .) "token") (not .Values.datadog.metrics.tokenSecret.name) -}}
+{{- fail "datadog.metrics.tokenSecret.name is required in token mode" -}}
+{{- end -}}
+{{- if .Values.datadog.enabled -}}
+{{- $_ := include "console.datadogTags" . -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "console.configMapName" -}}
@@ -197,4 +209,59 @@ affinity:
 {{- define "console.metricsMode" -}}
 {{- $mode := .Values.metrics.mode -}}
 {{- if eq (toString $mode) "false" -}}off{{- else -}}{{ toString $mode }}{{- end -}}
+{{- end -}}
+
+{{/* Unified service tags, for the workloads and their pods. */}}
+{{- define "console.datadogLabels" -}}
+{{- if .Values.datadog.enabled -}}
+{{- with .Values.datadog.env }}
+tags.datadoghq.com/env: {{ . | quote }}
+{{- end }}
+tags.datadoghq.com/service: {{ default (include "console.name" .) .Values.datadog.service | quote }}
+tags.datadoghq.com/version: {{ .Values.datadog.version | default .Values.image.tag | default .Chart.AppVersion | toString | replace "+" "_" | trunc 63 | trimSuffix "-" | quote }}
+{{- end -}}
+{{- end -}}
+
+{{/* datadog.tags as the JSON map the ad.datadoghq.com/tags annotation takes. */}}
+{{- define "console.datadogTags" -}}
+{{- $tags := dict -}}
+{{- range .Values.datadog.tags -}}
+{{- $parts := splitn ":" 2 (toString .) -}}
+{{- if or (not $parts._0) (not (contains ":" (toString .))) -}}
+{{- fail (printf "datadog.tags entries are key:value, not %s" (toString .)) -}}
+{{- end -}}
+{{- $_ := set $tags $parts._0 $parts._1 -}}
+{{- end -}}
+{{- toJson $tags -}}
+{{- end -}}
+
+{{/* Pod annotations every console pod gets from datadog. */}}
+{{- define "console.datadogPodAnnotations" -}}
+{{- if and .Values.datadog.enabled .Values.datadog.tags -}}
+ad.datadoghq.com/tags: {{ include "console.datadogTags" . | quote }}
+{{- end -}}
+{{- end -}}
+
+{{/* The Agent's openmetrics check on the web container, as an Autodiscovery annotation. */}}
+{{- define "console.datadogCheck" -}}
+{{- $dd := .Values.datadog.metrics -}}
+{{- $instance := dict "namespace" $dd.namespace "metrics" $dd.metrics -}}
+{{- if eq (include "console.metricsMode" .) "port" -}}
+{{- $_ := set $instance "openmetrics_endpoint" (printf "http://%%%%host%%%%:%d/metrics" (int64 .Values.metrics.port)) -}}
+{{- else -}}
+{{- $_ := set $instance "openmetrics_endpoint" "http://%%host%%:8000/metrics" -}}
+{{- $secret := printf "ENC[k8s_secret@%s/%s/%s]" .Release.Namespace $dd.tokenSecret.name $dd.tokenSecret.key -}}
+{{- $_ := set $instance "headers" (dict "Authorization" (printf "Bearer %s" $secret)) -}}
+{{- end -}}
+{{- $instance = mergeOverwrite $instance (deepCopy $dd.extraConfig) -}}
+{{- $check := dict "openmetrics" (dict "init_config" (dict) "instances" (list $instance)) -}}
+ad.datadoghq.com/console.checks: {{ toJson $check | quote }}
+{{- end -}}
+
+{{/* Annotations for the CronJob's and migration Job's pods. */}}
+{{- define "console.podAnnotations" -}}
+{{- include "console.datadogPodAnnotations" . -}}
+{{- with .Values.podAnnotations }}
+{{ toYaml . }}
+{{- end -}}
 {{- end -}}

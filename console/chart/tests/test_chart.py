@@ -5,6 +5,7 @@ They run `helm template` (helm on PATH, or HELM) and assert on the objects it
 renders: `pytest chart/tests -p no:cacheprovider --no-cov` from console/.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -401,6 +402,129 @@ class TestMetrics:
         }
 
 
+def pods(objects):
+    deployment = objects[("Deployment", "t-tfworker-console")]
+    cronjob = objects[("CronJob", "t-tfworker-console-reconcile")]
+    job = objects[("Job", "t-tfworker-console-migrate")]
+    return {
+        "web": (deployment, deployment["spec"]["template"]),
+        "reconcile": (cronjob, cronjob["spec"]["jobTemplate"]["spec"]["template"]),
+        "migrate": (job, job["spec"]["template"]),
+    }
+
+
+def check(pod):
+    annotation = pod["metadata"]["annotations"]["ad.datadoghq.com/console.checks"]
+    (instance,) = json.loads(annotation)["openmetrics"]["instances"]
+    return instance
+
+
+class TestDatadog:
+    def test_off(self):
+        for workload, pod in pods(render(podAnnotations={"a": "b"})).values():
+            for labels in (workload["metadata"]["labels"], pod["metadata"]["labels"]):
+                assert not any("datadoghq" in key for key in labels)
+            annotations = dict(pod["metadata"]["annotations"])
+            annotations.pop("checksum/config", None)
+            assert annotations == {"a": "b"}
+
+    def test_unified_service_tags(self):
+        objects = render(
+            image={"tag": "1.4.0+abc"},
+            podAnnotations={"a": "b"},
+            datadog={
+                "enabled": True,
+                "env": "prod",
+                "tags": ["team:platform", "url:https://x.example.com"],
+            },
+        )
+        for workload, pod in pods(objects).values():
+            for labels in (workload["metadata"]["labels"], pod["metadata"]["labels"]):
+                assert labels["tags.datadoghq.com/env"] == "prod"
+                assert labels["tags.datadoghq.com/service"] == "tfworker-console"
+                assert labels["tags.datadoghq.com/version"] == "1.4.0_abc"
+            annotations = pod["metadata"]["annotations"]
+            assert json.loads(annotations["ad.datadoghq.com/tags"]) == {
+                "team": "platform",
+                "url": "https://x.example.com",
+            }
+            assert annotations["a"] == "b"
+            assert "ad.datadoghq.com/console.checks" not in annotations
+
+    def test_defaults_and_overrides(self):
+        objects = render(datadog={"enabled": True})
+        _, pod = pods(objects)["web"]
+        labels = pod["metadata"]["labels"]
+        assert "tags.datadoghq.com/env" not in labels
+        assert labels["tags.datadoghq.com/version"] == "0.0.0-dev"
+        assert "ad.datadoghq.com/tags" not in pod["metadata"]["annotations"]
+        _, job = pods(objects)["migrate"]
+        assert "annotations" not in job["metadata"]
+
+        objects = render(
+            datadog={"enabled": True, "service": "console", "version": "2"}
+        )
+        _, pod = pods(objects)["reconcile"]
+        assert pod["metadata"]["labels"]["tags.datadoghq.com/service"] == "console"
+        assert pod["metadata"]["labels"]["tags.datadoghq.com/version"] == "2"
+
+    def test_scrape_in_port_mode(self):
+        objects = render(
+            metrics={"mode": "port", "port": 19090},
+            datadog={
+                "enabled": True,
+                "metrics": {
+                    "enabled": True,
+                    "extraConfig": {"min_collection_interval": 60},
+                },
+            },
+        )
+        _, pod = pods(objects)["web"]
+        assert check(pod) == {
+            "openmetrics_endpoint": "http://%%host%%:19090/metrics",
+            "namespace": "tfworker",
+            "metrics": ["tfworker_console_.*"],
+            "min_collection_interval": 60,
+        }
+        # the Agent's Prometheus autodiscovery would scrape them a second time
+        assert "prometheus.io/scrape" not in pod["metadata"]["annotations"]
+        for name in ("reconcile", "migrate"):
+            _, other = pods(objects)[name]
+            assert "ad.datadoghq.com/console.checks" not in other["metadata"].get(
+                "annotations", {}
+            )
+
+    def test_scrape_in_token_mode(self):
+        result = helm(
+            merge(
+                OIDC,
+                {
+                    "metrics": {"mode": "token"},
+                    "datadog": {
+                        "enabled": True,
+                        "metrics": {
+                            "enabled": True,
+                            "tokenSecret": {"name": "console-metrics"},
+                        },
+                    },
+                },
+            ),
+            "--namespace",
+            "tools",
+        )
+        assert result.returncode == 0, result.stderr
+        (deployment,) = [
+            doc
+            for doc in yaml.safe_load_all(result.stdout)
+            if doc and doc["kind"] == "Deployment"
+        ]
+        instance = check(deployment["spec"]["template"])
+        assert instance["openmetrics_endpoint"] == "http://%%host%%:8000/metrics"
+        assert instance["headers"] == {
+            "Authorization": "Bearer ENC[k8s_secret@tools/console-metrics/token]"
+        }
+
+
 class TestRefused:
     @pytest.mark.parametrize(
         "values, message",
@@ -427,6 +551,32 @@ class TestRefused:
             (
                 {"metrics": {"mode": "token", "serviceMonitor": {"enabled": True}}},
                 "tokenSecret.name",
+            ),
+            (
+                {
+                    "metrics": {"mode": "port"},
+                    "datadog": {"metrics": {"enabled": True}},
+                },
+                "datadog.metrics needs datadog.enabled",
+            ),
+            (
+                {"datadog": {"enabled": True, "metrics": {"enabled": True}}},
+                "datadog.metrics needs metrics.mode token or port",
+            ),
+            (
+                {
+                    "metrics": {"mode": "token"},
+                    "datadog": {"enabled": True, "metrics": {"enabled": True}},
+                },
+                "datadog.metrics.tokenSecret.name",
+            ),
+            (
+                {"datadog": {"enabled": True, "tags": ["platform"]}},
+                "datadog.tags entries are key:value",
+            ),
+            (
+                {"datadog": {"enabled": True, "tags": [":x"]}},
+                "datadog.tags entries are key:value",
             ),
         ],
     )
