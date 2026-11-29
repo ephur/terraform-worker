@@ -9,11 +9,12 @@
 </div>
 
 {% for d in view.deployments %}{% set key = (d.health.store, d.health.deployment) %}
-<section class="def-row" aria-label="{{ d.health.store }}/{{ d.health.deployment }}">
+{% set row_id = 'dep-' ~ loop.index %}
+<section class="def-row" aria-labelledby="{{ row_id }}">
   <div class="def-left">
   <article class="card">
     <div class="card-head">
-      <span><strong style="font-size: 16px">{{ d.health.deployment }}</strong><br><span class="muted" style="font-size: 12px">{{ d.health.group }} · store {{ d.health.store }}</span></span>
+      <div><h2 class="dep-title" id="{{ row_id }}">{{ d.health.deployment }} <span class="sr-only">in store {{ d.health.store }}</span></h2><span class="muted" style="font-size: 12px">{{ d.health.group }} · store {{ d.health.store }}</span></div>
       <span class="pill h-{{ d.health.health }}">{{ d.health.health }}</span>
     </div>
     <dl class="facts two">
@@ -30,25 +31,25 @@
     </div>
     {% endif %}
   </article>
-    <section class="card" aria-label="Modules in {{ d.health.deployment }}">
-      <h2 class="card-sub">Modules</h2>
+    <div class="card">
+      <h3 class="card-sub">Modules</h3>
       {% set mods = modules_by.get(key, []) %}
       {% for m, v in mods %}
       <div class="mod"><div class="card-head"><span class="mono">{{ m.key }}</span>{% if m.skewed %}<span class="pill h-drifted" title="Other deployments use a different version">skewed</span>{% endif %}</div>
         <div class="mod-v"><code>{{ v.source }}{% if v.ref %}@{{ v.ref }}{% endif %}</code><span class="muted mono">{{ (v.sha or '')[:10] }}</span></div></div>
       {% else %}<p class="muted">No module sources recorded.</p>{% endfor %}
-    </section>
+    </div>
   </div>
-  <section class="card def-activity" aria-label="Activity in {{ d.health.deployment }}">
-    <h2 class="card-sub">Activity</h2>
-    <ol class="timeline">
+  <div class="card def-activity">
+    <h3 class="card-sub">Activity</h3>
+    <ol class="timeline" tabindex="0" aria-label="Activity in {{ d.health.store }}/{{ d.health.deployment }}">
       {% for e in timeline_by.get(key, []) %}
       <li><span class="dot s-{{ e.status }}"></span>
           <span class="muted mono">{{ e.at.strftime('%Y-%m-%d %H:%M') }}</span>
           <span><strong>{{ e.action }}</strong> <span class="hc s-{{ e.status }}">{{ e.status }}</span>{% if e.detail or e.run_id %}<br><span class="muted" style="font-size: 12px">{{ e.detail or '' }}{% if e.run_id %} <span class="mono">{{ e.run_id }}</span>{% endif %}</span>{% endif %}</span></li>
       {% else %}<li style="display: block" class="muted">Nothing recorded yet.</li>{% endfor %}
     </ol>
-  </section>
+  </div>
 </section>
 {% endfor %}
 {% endblock %}
