@@ -367,11 +367,8 @@ class FleetCollector:
                 )
                 .order_by(db.RunDefinition.started_at.desc())
             )
-            keys = session.execute(query).all()
-            for start in range(0, len(keys), SEARCH_BATCH):
-                batch = db.by_key(
-                    session, db.RunDefinition, keys[start : start + SEARCH_BATCH]
-                )
+            for keys in session.execute(query).partitions(SEARCH_BATCH):
+                batch = db.by_key(session, db.RunDefinition, keys)
                 succeeded = next(
                     (
                         part

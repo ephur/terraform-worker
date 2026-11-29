@@ -311,16 +311,20 @@ PROJECTION = (
 
 def by_key(session: Session, model, keys) -> list:
     """
-    The rows of `model` with these primary keys, in the order given.
+    The rows of `model` with these primary keys, in the order given. Each
+    key is a sequence of the primary key's columns, a one-tuple for a
+    single-column key.
 
     Queries that sort select only keys and load rows with this: MySQL's
     filesort holds every selected column, JSON included, and fails with "Out
     of sort memory" on any row larger than its sort buffer.
     """
+    mapper = inspect(model)
     keys = [tuple(key) for key in keys]
     if not keys:
         return []
-    mapper = inspect(model)
+    if any(len(key) != len(mapper.primary_key) for key in keys):
+        raise ValueError(f"{model.__name__} keys have {len(mapper.primary_key)} parts")
     found = {
         tuple(mapper.primary_key_from_instance(row)): row
         for row in session.scalars(

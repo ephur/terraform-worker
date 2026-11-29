@@ -1044,3 +1044,10 @@ class TestLargeRows:
             timeline = queries.timeline(session, scope, "net")
             assert {e.run_id for e in timeline if e.kind == "phase"} >= {"run-R1"}
             assert [e for e in timeline if e.kind == "plan"]
+
+
+def test_by_key_checks_each_key_has_every_part(sessions):
+    with sessions() as session:
+        with pytest.raises(ValueError, match="2 parts"):
+            db.by_key(session, db.Run, [("R1",)])
+        assert db.by_key(session, db.Run, []) == []
