@@ -109,7 +109,7 @@ A queue policy is optional for principals in the queue's own account, whose IAM 
 
 ### Cross-account queues
 
-For a queue in another account, both sides must allow the send: the worker's IAM policy (as above, naming the queue's ARN in its account), and the queue policy, naming the worker's role from the worker's account:
+For a queue in another account, both sides must allow the send: the worker's IAM policy (as above, naming the queue's ARN), and the queue policy, naming the worker's role. In this example the worker runs in account `210987654321` and the queue lives in account `123456789012`, in `eu-west-1`:
 
 ``` json
 {
@@ -161,7 +161,7 @@ The rule's target queue needs a policy statement that lets EventBridge send for 
 }
 ```
 
-The bus can be in another account, such as a central events account: set `event_bus` to its ARN, and give the bus a resource policy that allows `events:PutEvents` from the worker's role, with `events:PutEvents` on the bus ARN in the worker's IAM policy too. The startup check then usually just warns that it could not describe the bus.
+The bus can be in another account, such as a central events account: set `event_bus` to its ARN (here a bus in account `123456789012`, published to by a worker in `210987654321`), and give the bus a resource policy that allows `events:PutEvents` from the worker's role, with `events:PutEvents` on the bus ARN in the worker's IAM policy too. The startup check then usually just warns that it could not describe the bus.
 
 ``` json
 {
