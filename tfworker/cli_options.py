@@ -64,6 +64,7 @@ class CLIOptionsRoot(FreezableBaseModel):
     )
     backend: Backends = Field(
         Backends.S3.name.lower(),
+        validate_default=True,
         json_schema_extra={"env": "WORKER_BACKEND"},
         description="State/locking provider. One of: s3",
     )
