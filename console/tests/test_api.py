@@ -795,9 +795,15 @@ class TestScreens:
         assert "<code>P2</code>" in page  # a preview
         assert "Manage on Plans" in page
         assert 'aria-label="Run ' in page
-        # same-named deployments in different stores stay apart
-        assert '<span class="muted">· prod/alpha</span>' in page
-        assert '<span class="muted">· dev/sandbox</span>' in page
+        # one row per deployment, each with its own modules and activity
+        rows = page.split('<section class="def-row"')[1:]
+        labels = [row.split('"', 2)[1] for row in rows]
+        assert sorted(labels) == ["dev/sandbox", "prod/alpha", "prod/beta-us"]
+        for row in rows:
+            assert '<h2 class="card-sub">Modules</h2>' in row
+            assert '<h2 class="card-sub">Activity</h2>' in row
+        alpha = rows[labels.index("prod/alpha")]
+        assert "run-R1" in alpha and "run-R1" not in rows[labels.index("dev/sandbox")]
 
     def test_fleet_pages_long_lists(self, client, monkeypatch):
         monkeypatch.setattr(web, "FLEET_PAGE_SIZE", 2)

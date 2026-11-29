@@ -8,8 +8,9 @@
   </div>
 </div>
 
-<section class="cards cards-wide" aria-label="Deployments">
-  {% for d in view.deployments %}
+{% for d in view.deployments %}{% set key = (d.health.store, d.health.deployment) %}
+<section class="def-row" aria-label="{{ d.health.store }}/{{ d.health.deployment }}">
+  <div class="def-left">
   <article class="card">
     <div class="card-head">
       <span><strong style="font-size: 16px">{{ d.health.deployment }}</strong><br><span class="muted" style="font-size: 12px">{{ d.health.group }} · store {{ d.health.store }}</span></span>
@@ -29,29 +30,25 @@
     </div>
     {% endif %}
   </article>
-  {% endfor %}
-</section>
-
-<div class="split">
-  <section class="card" aria-labelledby="modules-title">
-    <h2 id="modules-title">Modules</h2>
-    {% for m in view.modules %}
-    <div style="margin-top: 12px; padding: 12px; border-radius: 10px; background: var(--bg-deep)">
-      <div class="card-head"><span class="mono">{{ m.key }}</span>{% if m.skewed %}<span class="pill h-drifted">skewed</span>{% endif %}</div>
-      {% for v in m.versions %}<div style="display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 12px"><span class="muted" style="min-width: 110px">{{ v.store }}/{{ v.deployment }}</span><code>{{ v.source }}{% if v.ref %}@{{ v.ref }}{% endif %}</code><span class="muted mono">{{ (v.sha or '')[:10] }}</span></div>{% endfor %}
-    </div>
-    {% else %}<p class="muted">No module sources recorded.</p>{% endfor %}
-  </section>
-
-  <section class="card" aria-labelledby="timeline-title">
-    <h2 id="timeline-title">Timeline</h2>
+    <section class="card" aria-label="Modules in {{ d.health.deployment }}">
+      <h2 class="card-sub">Modules</h2>
+      {% set mods = modules_by.get(key, []) %}
+      {% for m, v in mods %}
+      <div class="mod"><div class="card-head"><span class="mono">{{ m.key }}</span>{% if m.skewed %}<span class="pill h-drifted" title="Other deployments use a different version">skewed</span>{% endif %}</div>
+        <div class="mod-v"><code>{{ v.source }}{% if v.ref %}@{{ v.ref }}{% endif %}</code><span class="muted mono">{{ (v.sha or '')[:10] }}</span></div></div>
+      {% else %}<p class="muted">No module sources recorded.</p>{% endfor %}
+    </section>
+  </div>
+  <section class="card def-activity" aria-label="Activity in {{ d.health.deployment }}">
+    <h2 class="card-sub">Activity</h2>
     <ol class="timeline">
-      {% for e in timeline %}
+      {% for e in timeline_by.get(key, []) %}
       <li><span class="dot s-{{ e.status }}"></span>
           <span class="muted mono">{{ e.at.strftime('%Y-%m-%d %H:%M') }}</span>
-          <span><strong>{{ e.action }}</strong> <span class="hc s-{{ e.status }}">{{ e.status }}</span> <span class="muted">· {{ e.store }}/{{ e.deployment }}</span>{% if e.detail or e.run_id %}<br><span class="muted" style="font-size: 12px">{{ e.detail or '' }}{% if e.run_id %} <span class="mono">{{ e.run_id }}</span>{% endif %}</span>{% endif %}</span></li>
+          <span><strong>{{ e.action }}</strong> <span class="hc s-{{ e.status }}">{{ e.status }}</span>{% if e.detail or e.run_id %}<br><span class="muted" style="font-size: 12px">{{ e.detail or '' }}{% if e.run_id %} <span class="mono">{{ e.run_id }}</span>{% endif %}</span>{% endif %}</span></li>
       {% else %}<li style="display: block" class="muted">Nothing recorded yet.</li>{% endfor %}
     </ol>
   </section>
-</div>
+</section>
+{% endfor %}
 {% endblock %}
