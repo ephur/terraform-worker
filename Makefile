@@ -15,7 +15,7 @@ format: init-dev
 	uv run isort tfworker tests
 
 test: init-dev
-	uv run pytest -p no:warnings --disable-socket
+	uv run pytest --disable-socket
 	uv run coverage report
 
 ci-test: init-dev
