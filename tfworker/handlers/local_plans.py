@@ -95,12 +95,6 @@ class LocalPlanHandler(BaseHandler):
         """Whether this run keeps its plans on disk, where they get manifests."""
         return bool(getattr(self.app_state.terraform_options, "plan_file_path", None))
 
-    def _preview(self) -> bool:
-        return getattr(self.app_state.terraform_options, "intent", None) in (
-            "preview",
-            "drift",
-        )
-
     def execute(
         self,
         action: TerraformAction,
@@ -157,7 +151,7 @@ class LocalPlanHandler(BaseHandler):
             definition=definition.name,
             planfile=planfile,
             plan_key=str(planfile),
-            storage="preview" if self._preview() else "local",
+            storage="local",
             now=self._now(),
             ttl_seconds=parse_duration(getattr(options, "plan_ttl", None) or 0),
             destroy=bool(getattr(options, "destroy", False))

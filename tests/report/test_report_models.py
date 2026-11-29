@@ -92,7 +92,7 @@ class TestChangeSummary:
         assert bare.identity == "s3////k"
 
 
-def _run(run_id="r1", at=T0, intent=None, storage="backend", **phases):
+def _run(run_id="r1", at=T0, storage="backend", **phases):
     result = DefinitionResult(
         definition="def1",
         state=LOC,
@@ -119,7 +119,7 @@ def _run(run_id="r1", at=T0, intent=None, storage="backend", **phases):
         started_at=at,
         finished_at=at + timedelta(minutes=10),
         status="failed" if result.failed else "succeeded",
-        provenance=Provenance(intent=intent, plan_storage=storage, labels={"o": "ci"}),
+        provenance=Provenance(plan_storage=storage, labels={"o": "ci"}),
         definitions=[result],
     )
     return run, result
@@ -140,29 +140,23 @@ class TestMergeStatus:
         assert status.last_apply is None
         assert status.last_failure is None
 
-    @pytest.mark.parametrize(
-        "intent,storage", [("preview", "backend"), (None, "local"), (None, "run")]
-    )
-    def test_not_pending(self, intent, storage):
-        run, result = _run(
-            intent=intent, storage=storage, plan="succeeded", changes=CHANGES
-        )
+    @pytest.mark.parametrize("storage", ["local", "run"])
+    def test_not_pending(self, storage):
+        run, result = _run(storage=storage, plan="succeeded", changes=CHANGES)
         assert merge_status(None, run, result, T0).pending_plan is None
 
     def test_no_changes_not_pending(self):
         run, result = _run(plan="succeeded", changes=ChangeSummary())
         assert merge_status(None, run, result, T0).pending_plan is None
 
-    def test_apply_clears_pending_and_drift(self):
+    def test_apply_clears_pending(self):
         run, result = _run(plan="succeeded", changes=CHANGES)
         status = merge_status(None, run, result, T0)
-        status.drift = status.pending_plan
         run2, result2 = _run(
             "r2", T0 + timedelta(hours=1), apply="succeeded", applied_serial=5
         )
         status = merge_status(status, run2, result2, T0 + timedelta(hours=1))
         assert status.pending_plan is None
-        assert status.drift is None
         assert status.last_apply.applied_serial == 5
         assert status.last_apply.changes is None
         assert status.last_plan.run_id == "r1"
@@ -201,20 +195,6 @@ class TestMergeStatus:
         status = merge_status(None, run, result, T0)
         assert status.last_plan is None
 
-    def test_drift(self):
-        run, result = _run(intent="drift", plan="succeeded", changes=CHANGES)
-        status = merge_status(None, run, result, T0)
-        assert status.drift.run_id == "r1"
-        assert status.pending_plan is None
-        run2, result2 = _run(
-            "r2",
-            T0 + timedelta(hours=1),
-            intent="drift",
-            plan="succeeded",
-            changes=ChangeSummary(),
-        )
-        assert merge_status(status, run2, result2, T0).drift is None
-
     def test_late_plan_does_not_return_after_apply(self):
         """A run that planned before another run applied finishes last."""
         applied, applied_result = _run(
@@ -225,12 +205,9 @@ class TestMergeStatus:
             changes=CHANGES,
         )
         status = merge_status(None, applied, applied_result, T0)
-        late, late_result = _run(
-            "a", T0, intent="drift", plan="succeeded", changes=CHANGES
-        )
+        late, late_result = _run("a", T0, plan="succeeded", changes=CHANGES)
         status = merge_status(status, late, late_result, T0 + timedelta(hours=2))
         assert status.pending_plan is None
-        assert status.drift is None
         late, late_result = _run("a2", T0, plan="succeeded", changes=CHANGES)
         assert merge_status(status, late, late_result, T0).pending_plan is None
 
@@ -240,25 +217,23 @@ class TestMergeStatus:
         later, later_result = _run(
             "r2",
             T0 + timedelta(hours=1),
-            intent="preview",
             storage="local",
             plan="succeeded",
             changes=ChangeSummary(),
         )
         assert merge_status(status, later, later_result, T0).pending_plan is None
 
-    def test_unknown_changes_leave_pending_and_drift(self):
-        run, result = _run(intent="drift", plan="succeeded", changes=CHANGES)
+    def test_unknown_changes_leave_pending(self):
+        run, result = _run(plan="succeeded", changes=CHANGES)
         status = merge_status(None, run, result, T0)
         later, later_result = _run(
             "r2",
             T0 + timedelta(hours=1),
-            intent="drift",
             plan="succeeded",
             changes=None,
         )
         status = merge_status(status, later, later_result, T0)
-        assert status.drift.run_id == "r1"
+        assert status.pending_plan.run_id == "r1"
         assert status.last_plan.run_id == "r2"
 
     def test_unknown_fields_survive(self):

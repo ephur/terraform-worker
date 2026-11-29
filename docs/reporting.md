@@ -12,6 +12,15 @@ terraform:
 
 Reporting is part of the worker, configured by a `reporting` block under `terraform:` (beside `worker_options` and `definitions`, like `locking`), and off when the block is absent. A `reporting` key at the root of the file, outside `terraform:`, belongs to whatever else shares the file and is ignored (see [Configuration](configuration.md)). All fields are optional; `reporting: {}` under `terraform:` turns it on with the defaults. It needs a backend that can store reports (S3); with another backend the worker warns and runs without it. Handlers are not involved, and a failure to record never changes the outcome of a run.
 
+To leave some runs out of reporting, such as a scheduled check or a local experiment, gate the block in the config template instead of the worker deciding what a run is for:
+
+``` yaml
+terraform:
+  {% if env.TFWORKER_REPORT is defined %}
+  reporting: {}
+  {% endif %}
+```
+
 ## Where records live
 
 Each run writes beside its own state, using its own credentials, under the rendered backend prefix:
@@ -25,7 +34,7 @@ Nothing assumes a single bucket. Fleets often keep state in many accounts and bu
 
 The run record is written at teardown, which runs whether the run succeeded or failed, and is never replaced. Each invocation gets its own `record_id`, so a plan job and its apply job that share one `--run-id` each leave a record. A phase that started but never finished (the run stopped under it) is recorded as failed. A run that stops before any definition starts writes no record.
 
-Each status file is updated with a conditional write; when two runs update the same definition at once, the one that loses re-reads, merges and retries with backoff, so neither update is lost. A status field never moves back to an older event, and a plan made before the last recorded apply never comes back as pending or as drift. A status written by a newer schema version is left alone, and fields this worker does not know are kept.
+Each status file is updated with a conditional write; when two runs update the same definition at once, the one that loses re-reads, merges and retries with backoff, so neither update is lost. A status field never moves back to an older event, and a plan made before the last recorded apply never comes back as pending. A status written by a newer schema version is left alone, and fields this worker does not know are kept.
 
 ## What is recorded
 
@@ -45,12 +54,11 @@ The run id (`--run-id`, or a generated ULID), deployment, start and finish, over
 
 The latest plan, apply or destroy, and failure for a definition, plus:
 
-- `pending_plan`: a successful plan with changes, stored in the backend (`--backend-plans`), from a run not marked `--intent preview` or `drift`. A later successful apply or destroy, or a later plan with no changes, clears it. A plan whose changes could not be read leaves it alone.
-- `drift`: set by a plan with changes from a run marked `--intent drift`, and cleared by a drift check with no changes or by a successful apply.
+- `pending_plan`: a successful plan with changes, stored in the backend (`--backend-plans`). A later successful apply or destroy, or a later plan with no changes, clears it. A plan whose changes could not be read leaves it alone.
 
 ## Provenance
 
-The worker can't reliably know why a plan was made: people validate locally with module sources pointing at local paths, and then open pull requests from that same work. Runs therefore record observable facts instead of intent:
+The worker can't reliably know why a plan was made: people validate locally with module sources pointing at local paths, and then open pull requests from that same work. Runs therefore record observable facts instead of a purpose:
 
 - labels from `--run-label key=value` (repeatable or comma separated; `WORKER_RUN_LABELS`), such as `origin=ci` or `origin=laptop`
 - where plans are kept: `backend`, a `local` plan file path, or only for the `run`
@@ -58,7 +66,7 @@ The worker can't reliably know why a plan was made: people validate locally with
 - each module's source: `git` (with the ref asked for and the commit fetched), `registry` (with version), `bundled` (a path inside the definition or inside a fetched module), or `local` (a path outside the definition, such as a mounted module checkout)
 - the worker and terraform versions, host and user
 
-`--intent deploy|preview|drift` (`WORKER_INTENT`) is an optional override. A definition applied while any of its modules came from a `local` path is tagged `local-module-paths`. The tag is meant for tracking a trend over time, not for alerting.
+A definition applied while any of its modules came from a `local` path is tagged `local-module-paths`. The tag is meant for tracking a trend over time, not for alerting.
 
 ## JSON Schema
 
@@ -92,23 +100,6 @@ After a successful apply or destroy, every other pending backend plan for that d
 Plans on disk are never pending fleet wide, since only the holder of the file can apply them, but they are gated and taken the same way, and applying one still marks the definition's pending backend plans stale.
 
 A saved plan with no manifest, made by an older worker, is still applied with a warning. `--require-plan-manifest` (`WORKER_REQUIRE_PLAN_MANIFEST`) refuses it instead.
-
-### Previews
-
-A run with `--intent preview` or `--intent drift` saves its backend plans under `<prefix>/_tfworker/previews/<run_id>/`. They are never offered to a later apply run and do not count as pending, and such a run cannot apply or destroy. Expire them with a bucket lifecycle rule, for example:
-
-``` json
-{
-  "Rules": [
-    {
-      "ID": "expire-tfworker-previews",
-      "Filter": {"Prefix": "<prefix>/_tfworker/previews/"},
-      "Status": "Enabled",
-      "Expiration": {"Days": 14}
-    }
-  ]
-}
-```
 
 ## Streaming events
 

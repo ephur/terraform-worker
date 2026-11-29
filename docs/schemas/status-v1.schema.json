@@ -287,17 +287,6 @@
       "title": "Deployment",
       "type": "string"
     },
-    "drift": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/RunEvent"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null
-    },
     "last_apply": {
       "anyOf": [
         {

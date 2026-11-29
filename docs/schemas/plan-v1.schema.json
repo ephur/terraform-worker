@@ -149,7 +149,7 @@
     },
     "Provenance": {
       "additionalProperties": true,
-      "description": "Observable facts about where a run came from, recorded in place of intent.",
+      "description": "Observable facts about where a run came from.",
       "properties": {
         "host": {
           "anyOf": [
@@ -162,23 +162,6 @@
           ],
           "default": null,
           "title": "Host"
-        },
-        "intent": {
-          "anyOf": [
-            {
-              "enum": [
-                "deploy",
-                "preview",
-                "drift"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Intent"
         },
         "labels": {
           "additionalProperties": {

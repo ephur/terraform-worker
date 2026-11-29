@@ -185,7 +185,6 @@ def run_provenance(app_state) -> Provenance:
     from tfworker.cli_options import parse_labels
 
     root = app_state.root_options
-    tf = app_state.terraform_options
     config_files = getattr(root, "config_file", None) or []
     if isinstance(config_files, str):
         config_files = [config_files]
@@ -197,7 +196,6 @@ def run_provenance(app_state) -> Provenance:
         version = ".".join(str(part) for part in version)
     return Provenance(
         labels=parse_labels(getattr(root, "run_label", None)),
-        intent=getattr(tf, "intent", None),
         plan_storage=plan_storage(app_state),
         repository=repo,
         worker_version=_worker_version(),

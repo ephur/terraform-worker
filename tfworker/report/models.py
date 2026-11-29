@@ -16,7 +16,6 @@ STATUS_SCHEMA = "tfworker.status/v1"
 
 PhaseName = Literal["init", "plan", "apply", "destroy"]
 PhaseStatus = Literal["succeeded", "failed", "skipped"]
-Intent = Literal["deploy", "preview", "drift"]
 PlanStorage = Literal["backend", "local", "run"]
 
 # set on a result whose definition was applied while a module came from a
@@ -144,10 +143,9 @@ class RepositoryState(_Model):
 
 
 class Provenance(_Model):
-    """Observable facts about where a run came from, recorded in place of intent."""
+    """Observable facts about where a run came from."""
 
     labels: Dict[str, str] = Field(default_factory=dict)
-    intent: Optional[Intent] = None
     plan_storage: PlanStorage = "run"
     repository: Optional[RepositoryState] = None
     worker_version: Optional[str] = None
@@ -231,7 +229,6 @@ class DefinitionStatus(_Model):
     last_apply: Optional[RunEvent] = None
     last_failure: Optional[RunEvent] = None
     pending_plan: Optional[RunEvent] = None
-    drift: Optional[RunEvent] = None
 
     @field_validator("updated_at")
     @classmethod

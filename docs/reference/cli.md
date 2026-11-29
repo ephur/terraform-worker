@@ -167,7 +167,6 @@ worker terraform [OPTIONS] DEPLOYMENT
 | `--fail-on-plan-error` / `--no-fail-on-plan-error` | `WORKER_FAIL_ON_PLAN_ERROR` | `--fail-on-plan-error` | Exit non-zero at end of planning if any definition had a plan error |
 | `--force-plan` / `--no-force-plan` | `WORKER_FORCE_PLAN` | `--no-force-plan` | Plan even when a saved plan is available, replacing the saved plan |
 | `--init-failures` / `--no-init-failures` | `WORKER_INIT_FAILURES` | `--init-failures` | Stop initializing remaining definitions when a definition fails to prepare or init |
-| `--intent` | `WORKER_INTENT` |  | Optional: what the run's plans are for (deploy, preview or drift), recorded by run reporting |
 | `--limit` (repeatable) | `WORKER_LIMIT` |  | Limit operations to a single definition |
 | `--lock-timeout` | `WORKER_LOCK_TIMEOUT` |  | How long terraform retries a held state lock, such as 90s or 10m (passed as -lock-timeout to plan, apply and destroy) |
 | `--plan` / `--no-plan` | `WORKER_PLAN` | `--no-plan` | Create a terraform plan |

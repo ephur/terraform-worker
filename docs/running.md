@@ -37,8 +37,6 @@ When saved plans are on, a definition that already has a saved plan is not plann
 
 Each saved plan gets a `tfworker.plan/v1` manifest, and a plan is only applied while it is pending, unexpired, unaltered and still matches the state; see [Saved plans and the apply gate](reporting.md#saved-plans-and-the-apply-gate). `--plan-ttl` (`WORKER_PLAN_TTL`, default `7d`) sets how long a saved plan may be applied after it was made, and `--require-plan-manifest` (`WORKER_REQUIRE_PLAN_MANIFEST`) refuses plans saved by older workers without a manifest, which are otherwise applied with a warning.
 
-`--intent deploy|preview|drift` (`WORKER_INTENT`) says what a run's plans are for. [Run reporting](reporting.md) records it, and a `preview` or `drift` plan never becomes a pending plan. With `--backend-plans`, such plans are saved apart under `<prefix>/_tfworker/previews/` and never applied by a later run.
-
 ## Choosing definitions
 
 `--limit NAME` restricts the run to the named definitions. It can be repeated or given a comma-separated list. A definition with `always_include: true` is planned and applied even when it is not in the list, but a destroy only touches the listed definitions.
@@ -93,7 +91,7 @@ Retires the pending plans that can no longer be applied. It is meant to run as a
 - **Orphaned.** The plan was made against a state that no longer exists, or its definition is missing from the configuration and has no state. The plan is marked `discarded`. A definition that is missing from the configuration but still has state is only treated as orphaned with `--discard-unconfigured`, so a job run with the wrong configuration does not throw away good plans.
 - **Stale.** The state moved since the plan was made. When the bucket is versioned and the state's version id still matches the one recorded at plan time, nothing more is read; otherwise the state's lineage and serial are compared. A stale plan is marked `stale`. The reason names the run that moved the state when the definition's last recorded apply succeeded and left the state at its current serial, and otherwise says the state changed outside a recorded run.
 
-Pending plans are found through the pending index. `--all-records` reads every plan record instead, which also finds preview plans and any plan whose index entry was lost, at the cost of reading the whole history.
+Pending plans are found through the pending index. `--all-records` reads every plan record instead, which also finds any plan whose index entry was lost, at the cost of reading the whole history.
 
 `--applying-timeout` (for example `6h`, and more than zero) also marks plans that have been `applying` for longer than that `failed`, which recovers plans left behind by a worker that was killed mid apply. This pass reads every plan record that has not changed for that long.
 

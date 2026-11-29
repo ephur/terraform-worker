@@ -30,7 +30,6 @@ from tfworker.report.plans import PlanManifest
 
 MANIFEST_SUFFIX = ".manifest.json"
 PLAN_NAME = "terraform.tfplan"
-PREVIEW_DIR = "_tfworker/previews"
 PENDING_DIR = "_tfworker/pending"
 RECORD_DIR = "_tfworker/plans"
 CONFLICT_CODES = ("PreconditionFailed", "ConditionalRequestConflict", "412", "409")

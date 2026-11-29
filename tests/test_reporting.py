@@ -61,7 +61,7 @@ def make_handler(backend, tmp_path, run_id=None, plan=True, apply=False, **opts)
             config_file=[str(tmp_path / "worker.yaml")],
         ),
         terraform_options=SimpleNamespace(
-            plan=plan, apply=apply, destroy=False, intent=None, plan_file_path=None
+            plan=plan, apply=apply, destroy=False, plan_file_path=None
         ),
         terraform_version=(1, 13, 0),
     )

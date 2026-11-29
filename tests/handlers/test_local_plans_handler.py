@@ -249,22 +249,19 @@ class TestApplyGate:
         run(h, TerraformAction.APPLY, TerraformStage.POST, planned, result(0))
         assert manifest_of(planned).status == "applied"
 
-    @pytest.mark.parametrize("intent", ["preview", "drift"])
-    def test_preview_plans_are_only_applied_by_their_own_run(
-        self, app_state, tmp_path, intent
+    def test_older_preview_plans_are_only_applied_by_their_own_run(
+        self, app_state, planned
     ):
-        app_state.terraform_options.intent = intent
-        d = MagicMock()
-        d.name = "net"
-        d.plan_file = str(make_plan(tmp_path / "net.tfplan"))
-        run(handler(app_state), TerraformAction.PLAN, TerraformStage.POST, d, result())
-        assert manifest_of(d).storage == "preview"
+        key = manifest_key(planned.plan_file)
+        LocalManifestStore().write(
+            key, manifest_of(planned).model_copy(update={"storage": "preview"})
+        )
         app_state.root_options.run_id = "run-later"
         with pytest.raises(PlanRefusedError, match="preview plans are never applied"):
-            run(handler(app_state), TerraformAction.APPLY, TerraformStage.PRE, d)
+            run(handler(app_state), TerraformAction.APPLY, TerraformStage.PRE, planned)
         app_state.root_options.run_id = "run-a"
-        run(handler(app_state), TerraformAction.APPLY, TerraformStage.PRE, d)
-        assert manifest_of(d).status == "applying"
+        run(handler(app_state), TerraformAction.APPLY, TerraformStage.PRE, planned)
+        assert manifest_of(planned).status == "applying"
 
     def test_teardown_fails_unfinished_applies(self, app_state, planned):
         h = handler(app_state)
