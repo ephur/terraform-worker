@@ -42,7 +42,7 @@ from prometheus_client import (
 )
 from prometheus_client.core import GaugeMetricFamily, Metric
 from sqlalchemy import select
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import defer, sessionmaker
 from tfworker.report.events import EVENT_TYPES
 
 from . import db, queries
@@ -206,7 +206,11 @@ class FleetCollector:
             healths = queries._healths(session, scope, now)
             locks = queries.locks(session, scope, now, self.stale_after)
             plans = list(
-                session.scalars(select(db.Plan).where(db.Plan.status == "pending"))
+                session.scalars(
+                    select(db.Plan)
+                    .options(defer(db.Plan.body))
+                    .where(db.Plan.status == "pending")
+                )
             )
             stores = list(session.scalars(select(db.Store)))
             applies = self._applies(session, now)
@@ -238,7 +242,7 @@ class FleetCollector:
             place: [] for place in deployments
         }
         for row in plans:
-            if row.body.get("storage") == "preview" or queries._plan_expired(row, now):
+            if row.storage == "preview" or queries._plan_expired(row, now):
                 continue
             labels = (
                 row.store,

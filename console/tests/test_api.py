@@ -17,7 +17,7 @@ from tfworker.report import (
 from tfworker.report.models import LOCAL_MODULE_TAG
 from tfworker.report.status import merge_status
 
-from tfworker_console import db, queries, web
+from tfworker_console import db, plans, queries, web
 from tfworker_console.app import create_app
 from tfworker_console.migrate import upgrade
 from tfworker_console.queries import Scope
@@ -232,15 +232,7 @@ def _plan(store, deployment, plan_id, status="pending", storage="backend", at=NO
     )
     if status != "pending":
         body = body.moved(status, at=at + HOUR, run_id="run-R9", reason="done")
-    return db.Plan(
-        store=store,
-        plan_id=plan_id,
-        deployment=deployment,
-        definition="net",
-        status=body.status,
-        created_at=at,
-        body=_json(body),
-    )
+    return db.Plan(store=store, plan_id=plan_id, **plans.columns(body))
 
 
 def _lock(store, deployment, definition, who, created, lease=None):
@@ -802,9 +794,9 @@ class TestScreens:
 
     def test_definition_page_shows_the_pending_plan_and_runs(self, client):
         page = client.get("/definitions/net").text
-        assert "Pending plan <code>P1</code>" in page
+        assert "1 pending plan<" in page
+        assert 'href="/plans/prod/P1"' in page
         assert "<code>P2</code>" in page  # a preview
-        assert "Manage on Plans" in page
         assert 'aria-label="Run ' in page
 
     def test_fleet_pages_long_lists(self, client, monkeypatch):

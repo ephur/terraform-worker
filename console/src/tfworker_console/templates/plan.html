@@ -1,0 +1,112 @@
+{% extends "base.html" %}{% from "_event.html" import changes %}{% from "_plan.html" import resource, symbol, label, siblings_badge %}
+{% block title %}{{ view.plan.definition }} plan {{ view.plan.plan_id }} · tfworker console{% endblock %}
+{% block content %}{% set p = view.plan %}
+<div class="page-head">
+  <div>
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="{{ link('/plans') }}">Plans</a> / {{ p.deployment }} / <a href="/definitions/{{ p.definition | urlencode }}{% if scope_query %}?{{ scope_query }}{% endif %}">{{ p.definition }}</a></nav>
+    <h1 class="mono" style="font-size: 22px; font-weight: 600">{{ p.definition }} <span class="muted" style="font-weight: 400">· {{ p.plan_id }}</span></h1>
+  </div>
+  <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center">
+    <span class="pill s-{{ p.status }}">{{ p.status }}</span>
+    {% if p.destroy %}<span class="pill h-failing">destroy</span>{% endif %}
+    {% if p.storage == 'preview' %}<span class="pill s-preview">preview</span>{% endif %}
+    {% if p.expired %}<span class="pill h-failing">expired</span>{% elif p.over_ttl %}<span class="pill h-drifted">over TTL</span>{% endif %}
+    {{ siblings_badge(p) }}
+  </div>
+</div>
+{% include "_notice.html" %}
+
+<div class="split">
+  <section class="card" aria-labelledby="changes-title">
+    <div class="card-head">
+      <h2 id="changes-title">{% if view.apply and view.apply.status == 'applied' %}What it changed{% else %}What it changes{% endif %}</h2>
+      {{ changes(p.add, p.change, p.destroy_count) }}
+    </div>
+    {% if view.apply %}
+    <div class="verdict">
+      <span class="pill s-{{ view.apply.status }}">{{ 'apply failed' if view.apply.status == 'failed' else 'applied' }}</span>
+      <span>{{ view.apply.at.strftime('%Y-%m-%d %H:%M') }}{% if view.apply.run_id %} · run <span class="mono">{{ view.apply.run_id }}</span>{% endif %}
+        {% if view.apply.error %}<br><span class="hc h-failing mono" style="font-size: 12px">{{ view.apply.error }}</span>{% elif view.apply.reason %}<br><span class="muted">{{ view.apply.reason }}</span>{% endif %}
+        {% if view.apply.status == 'failed' %}<br><span class="muted" style="font-size: 12px">Which of these changes were made before it failed isn't recorded; the run's log has the detail.</span>{% endif %}</span>
+    </div>
+    {% endif %}
+    {% if view.changes %}
+    <div class="toolbar" style="margin-top: 12px">
+      <label class="field" style="flex: 1 1 220px"><input id="res-filter" type="search" placeholder="Filter addresses" aria-label="Filter resource addresses"
+        oninput="var q=this.value.toLowerCase();document.querySelectorAll('#res-groups .res li').forEach(function(li){li.hidden=q&&li.textContent.toLowerCase().indexOf(q)<0})"></label>
+    </div>
+    <div id="res-groups">
+      {% for g in view.changes %}
+      <div class="res-group">
+        <h3><span class="a-{{ g.action }}">{{ symbol(g.action) }}</span> {{ label(g.action) }} · {{ g.total }}</h3>
+        <ul class="res">{% for c in g.resources %}{{ resource(c) }}{% endfor %}</ul>
+        {% if g.resources | length < g.total %}<p class="muted" style="font-size: 12px; margin: 6px 8px 0">{{ g.total - g.resources | length }} more not shown. <a href="{{ link(request.url.path, show='all') }}">Show all</a></p>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% elif p.resource_count == 0 and (p.add or p.change or p.destroy_count) %}
+    <p class="muted">This plan's manifest has counts but no resource addresses; the worker that made it had resource reporting off.</p>
+    {% else %}
+    <p class="muted">The plan changes no resources.</p>
+    {% endif %}
+    <p class="muted" style="font-size: 12px; margin: 14px 0 0">Addresses and actions only; attribute values are not recorded.</p>
+  </section>
+
+  <div style="display: grid; gap: 16px; align-content: start; min-width: 0">
+    <section class="card" aria-labelledby="apply-title">
+      <h2 id="apply-title">Can it still be applied?</h2>
+      {% if p.status != 'pending' %}
+      <div class="verdict"><span class="pill s-{{ p.status }}">{{ p.status }}</span><span>Only a pending plan can be applied.</span></div>
+      {% else %}
+      <div class="verdict">
+        {% if p.expired %}<span class="pill h-failing">expired</span><span>The worker refuses plans past their expiry.</span>
+        {% elif view.last_check and view.last_check.outcome == 'unchanged' %}<span class="pill h-ok">current</span><span>Made against serial <b class="mono">{{ p.base_serial if p.base_serial is not none else '?' }}</b>. A re-check by {{ view.last_check.actor }} at {{ view.last_check.at.strftime('%Y-%m-%d %H:%M') }} found the state unchanged.</span>
+        {% else %}<span class="pill h-pending">not checked</span><span>Made against serial <b class="mono">{{ p.base_serial if p.base_serial is not none else '?' }}</b>{% if view.base_lineage %} of lineage <code>{{ view.base_lineage[:8] }}…</code>{% endif %}. Re-check compares it with the state now; the worker checks again before applying.</span>{% endif %}
+      </div>
+      {% endif %}
+      <dl class="facts two">
+        <div><dt>Saved</dt><dd>{{ p.created_at.strftime('%Y-%m-%d %H:%M') }}</dd></div>
+        <div><dt>Expires</dt><dd>{{ p.expires_at.strftime('%Y-%m-%d %H:%M') if p.expires_at else '-' }}</dd></div>
+        <div><dt>Run</dt><dd>{% if view.run %}<a class="mono" href="/api/v1/runs/{{ view.run.store | urlencode }}/{{ view.run.record_id | urlencode }}">{{ p.run_id }}</a>{% else %}<span class="mono">{{ p.run_id }}</span>{% endif %}</dd></div>
+        <div><dt>Stored</dt><dd>{{ p.storage }}</dd></div>
+        <div><dt>Deployment</dt><dd>{{ p.deployment }} <span class="muted">· {{ p.group }}</span></dd></div>
+        <div><dt>Origin</dt><dd>{{ view.provenance.get('user') or '-' }}{% if view.provenance.get('host') %} <span class="muted">@ {{ view.provenance.host }}</span>{% endif %}</dd></div>
+        <div><dt>Modules</dt><dd>{% if view.local_modules %}<span class="pill h-drifted">local paths</span>{% elif view.module_sources %}{% for m in view.module_sources[:3] %}<span class="mono" style="font-size: 12px">{{ m.key }}{% if m.sha %} {{ m.sha[:7] }}{% endif %}</span><br>{% endfor %}{% else %}<span class="muted">not recorded</span>{% endif %}</dd></div>
+        <div><dt>Size</dt><dd>{{ (view.size / 1024) | round(1) }} KiB</dd></div>
+      </dl>
+      {% if actions_enabled and p.status == 'pending' and p.storage != 'preview' and principal and principal.allows('operator', p.group) %}
+      {% set base = '/plans/' ~ (p.store | urlencode) ~ '/' ~ (p.plan_id | urlencode) %}
+      {% set q = ('?' ~ scope_query) if scope_query else '' %}
+      <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px">
+        <form class="act" method="post" action="{{ base }}/recheck{{ q }}"><input type="hidden" name="back" value="plan"><button class="btn" type="submit" title="Compare the plan with its state now">Re-check</button></form>
+        {% if p.expired or p.over_ttl %}<form class="act" method="post" action="{{ base }}/expire{{ q }}"><input type="hidden" name="back" value="plan"><button class="btn" type="submit">Expire</button></form>{% endif %}
+        <form class="act" method="post" action="{{ base }}/discard{{ q }}"><input type="hidden" name="back" value="plan"><input name="reason" required maxlength="1000" placeholder="Reason" aria-label="Reason for discarding {{ p.plan_id }}"><button class="btn btn-danger" type="submit">Discard</button></form>
+      </div>
+      {% endif %}
+    </section>
+
+    <section class="card" aria-labelledby="siblings-title">
+      <h2 id="siblings-title">Other pending plans for {{ p.definition }}</h2>
+      {% if view.siblings %}
+      <div class="sib">
+        {% for s in view.siblings %}
+        <div class="sib-row"><span><a class="mono" href="{{ link('/plans/' ~ (s.store | urlencode) ~ '/' ~ (s.plan_id | urlencode)) }}">{{ s.plan_id }}</a><br><span class="muted" style="font-size: 12px">{{ s.created_at.strftime('%Y-%m-%d %H:%M') }} · run <span class="mono">{{ s.run_id }}</span> · base serial {{ s.base_serial if s.base_serial is not none else '?' }}</span></span>{{ changes(s.add, s.change, s.destroy_count) }}</div>
+        {% endfor %}
+      </div>
+      {% set same = view.siblings | selectattr('base_serial', 'equalto', p.base_serial) | list %}
+      <p class="note">{% if p.status == 'pending' %}{% if same | length == view.siblings | length and p.base_serial is not none %}All of these were made against serial {{ p.base_serial }}. {% endif %}Applying any one of them makes the others stale.{% else %}These can still be applied; this plan can't.{% endif %}</p>
+      {% else %}<p class="muted" style="margin: 8px 0 0">None.</p>{% endif %}
+    </section>
+
+    <section class="card" aria-labelledby="history-title">
+      <h2 id="history-title">History</h2>
+      <ol class="timeline">
+        <li><span class="dot s-pending"></span><span class="muted mono">{{ p.created_at.strftime('%Y-%m-%d %H:%M') }}</span><span><strong>saved</strong> <span class="muted">· run <span class="mono">{{ p.run_id }}</span></span></span></li>
+        {% for h in view.history %}
+        <li><span class="dot s-{{ h.status }}"></span><span class="muted mono">{{ h.at[:16] | replace('T', ' ') }}</span><span><strong>{{ h.status }}</strong>{% if h.run_id %} <span class="muted">· run <span class="mono">{{ h.run_id }}</span></span>{% endif %}{% if h.reason %}<br><span class="muted" style="font-size: 12px">{{ h.reason }}</span>{% endif %}</span></li>
+        {% endfor %}
+      </ol>
+    </section>
+  </div>
+</div>
+{% endblock %}

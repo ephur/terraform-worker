@@ -38,7 +38,7 @@ from tfworker.backends.lock import LockInfo, WorkerLease
 from tfworker.report import DefinitionStatus, PlanManifest, RunRecord
 from tfworker.report.models import LOCAL_MODULE_TAG
 
-from . import db
+from . import db, plans
 from .groups import Groups
 from .stores import StoreConfig, list_keys, list_segments
 
@@ -56,6 +56,7 @@ PROJECTED = (
     db.RunDefinition,
     db.Run,
     db.Status,
+    db.PlanResource,
     db.Plan,
     db.SeenObject,
 )
@@ -441,17 +442,7 @@ class Reconciler:
             self._definition(session, store, deployment, status.definition, None, now)
             return status.definition
         manifest = PlanManifest.model_validate_json(text)
-        session.merge(
-            db.Plan(
-                store=store,
-                plan_id=manifest.plan_id,
-                deployment=deployment,
-                definition=manifest.definition,
-                status=manifest.status,
-                created_at=manifest.created_at,
-                body=manifest.model_dump(mode="json", by_alias=True),
-            )
-        )
+        plans.project(session, store, deployment, manifest)
         return manifest.plan_id
 
     def _remove(self, session: Session, seen: db.SeenObject) -> None:
@@ -460,6 +451,13 @@ class Reconciler:
             "status": (db.Status, (seen.store, seen.deployment, seen.ref)),
             "plan": (db.Plan, (seen.store, seen.ref)),
         }[seen.kind]
+        if seen.kind == "plan":
+            session.execute(
+                delete(db.PlanResource).where(
+                    db.PlanResource.store == seen.store,
+                    db.PlanResource.plan_id == seen.ref,
+                )
+            )
         if seen.kind == "run":
             session.execute(
                 delete(db.RunDefinition).where(

@@ -424,8 +424,16 @@ screen sets them, and htmx swaps the content in place.
 |---|---|---|
 | `/` | `GET /api/v1/fleet` | health counts, then every definition that is failing, drifted, pending or locked; unreported ones are counted, and listed too with `?unreported=true` |
 | `/deployments` | `GET /api/v1/deployments` | each deployment, its record name and its health counts |
-| `/definitions/{name}` | `GET /api/v1/definitions/{name}` and `.../timeline` | one definition across deployments: health, pending plan, previews, lock, recent runs, module versions and skew, and a timeline of phases and plan changes |
-| `/plans` | `GET /api/v1/plans` | plan manifests, filtered by `status` and `definition` |
+| `/definitions/{name}` | `GET /api/v1/definitions/{name}` and `.../timeline` | one definition across deployments: health, every pending plan with the newest one's riskiest changes, previews, lock, recent runs, module versions and skew, and a timeline of phases and plan changes |
+| `/plans` | `GET /api/v1/plans` | plan manifests grouped by deployment, pending ones by default, 50 to a page; filtered by `status`, `definition`, `q` (a definition name, or part of a resource address a pending plan changes), `siblings`, `deletes`, `over_ttl` and `local_modules` |
+| `/plans/{store}/{plan_id}` | `GET /api/v1/plans/{store}/{plan_id}` | one plan: the resources it changes grouped by action (replace, delete, update, create, import), its base serial and last re-check, how its apply ended, provenance, history, and its sibling plans |
+
+Several runs can each leave a pending plan for the same definition against
+the same state. These are siblings: any one of them can be applied, and
+applying it makes the worker mark the rest stale. The screens badge each
+plan with its sibling count, and list a definition's pending plans together.
+Plans show resource addresses and actions only; the worker records no
+attribute values.
 | `/locks` | `GET /api/v1/locks` | held locks; `live` when the holder's lease is fresh, `stale` when it stopped or, without a lease, after `TFWORKER_CONSOLE_LOCK_STALE_AFTER` seconds (7200) |
 | `/runs` | `GET /api/v1/runs`, `GET /api/v1/runs/{store}/{record_id}` | run records, and the full record |
 | `/tracking/local-modules` | `GET /api/v1/tracking/local-modules` | the weekly share of applies that used a module from a local path |
@@ -601,7 +609,7 @@ Rebuilding the projection keeps accounts and tokens.
 
 ## Plan and lock actions
 
-Operators curate saved plans from `/plans`, or with the API. Each action
+Operators curate saved plans from `/plans` and each plan's page, or with the API. Each action
 reads the plan's manifest again from the store and moves it with the same
 conditional write the worker uses, so a run taking the plan at the same
 moment either wins or makes the action fail cleanly. The move is recorded in
@@ -648,7 +656,7 @@ The console writes only plan manifests and their index entries under
 console's role needs `s3:GetObject` on the state files for re-checks, and
 `s3:PutObject` and `s3:DeleteObject` on those keys. The read-only reconciler
 needs none of these. Actions are refused while the console shows the demo. On the screens, each
-action sends the browser back to `/plans` or `/locks` with the outcome, so
+action sends the browser back to the screen it came from with the outcome, so
 reloading doesn't repeat it.
 
 ## Releasing

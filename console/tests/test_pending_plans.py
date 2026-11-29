@@ -1,0 +1,430 @@
+import pytest
+from sqlalchemy import func, select, text
+from test_actions import client  # noqa: F401
+from test_actions import world  # noqa: F401
+from test_actions import ADMIN, HOUR, NOW, manifest
+from test_reconcile import aws  # noqa: F401
+from test_reconcile import engine  # noqa: F401
+from test_reconcile import sessions  # noqa: F401
+from tfworker.report import ChangeSummary, DefinitionResult, PhaseResult, RunRecord
+from tfworker.report.models import LOCAL_MODULE_TAG, BackendLocation, ResourceChange
+
+from tfworker_console import db, plans, queries
+from tfworker_console.migrate import upgrade
+from tfworker_console.queries import Scope
+
+RESOURCES = [
+    ("aws_nat_gateway.b", ["delete", "create"], False),
+    ("aws_route.legacy", ["delete"], False),
+    ("aws_route_table.private", ["update"], False),
+    ("aws_flow_log.vpc", ["create"], False),
+    ("aws_route53_zone.internal", ["no-op"], True),
+    ("aws_s3_bucket.logs", ["update"], True),
+]
+
+
+def changes(resources=RESOURCES) -> ChangeSummary:
+    summary = ChangeSummary(
+        resources=[
+            ResourceChange(address=a, actions=actions, importing=importing)
+            for a, actions, importing in resources
+        ]
+    )
+    for rc in summary.resources:
+        summary.add += "create" in rc.actions
+        summary.change += "update" in rc.actions
+        summary.destroy += "delete" in rc.actions
+        summary.import_ += rc.importing
+    return summary
+
+
+def planned(plan_id="plan-1", created=NOW - HOUR, resources=RESOURCES, **fields):
+    return manifest(
+        plan_id=plan_id,
+        run_id=f"run-{plan_id}",
+        created=created,
+        changes=changes(resources),
+        **fields,
+    )
+
+
+def resource_rows(sessions, plan_id=None):  # noqa: F811
+    with sessions() as session:
+        query = select(db.PlanResource).order_by(
+            db.PlanResource.plan_id, db.PlanResource.position
+        )
+        if plan_id:
+            query = query.where(db.PlanResource.plan_id == plan_id)
+        return [(r.plan_id, r.address, r.action) for r in session.scalars(query)]
+
+
+def record(run_id, definition="network", local=False, apply=None):
+    phases = {"plan": PhaseResult(action="plan", status="succeeded")}
+    if apply:
+        phases["apply"] = PhaseResult(action="apply", status=apply[0], reason=apply[1])
+    return RunRecord(
+        record_id=f"rec-{run_id}",
+        run_id=run_id,
+        deployment="east",
+        status="succeeded",
+        started_at=NOW - 2 * HOUR,
+        finished_at=NOW - HOUR,
+        actions=["plan"],
+        definitions=[
+            DefinitionResult(
+                definition=definition,
+                state=BackendLocation(
+                    backend="s3", state_key=f"tf/east/{definition}/terraform.tfstate"
+                ),
+                phases=phases,
+                tags=[LOCAL_MODULE_TAG] if local else [],
+            )
+        ],
+    )
+
+
+def put_record(world, run):  # noqa: F811
+    from test_reconcile import put
+
+    put(
+        world.s3,
+        "state",
+        f"tf/east/_tfworker/runs/{run.record_id}.json",
+        run.model_dump_json(by_alias=True),
+    )
+
+
+@pytest.mark.parametrize(
+    "actions, importing, expected",
+    [
+        (["delete", "create"], False, "replace"),
+        (["create", "delete"], False, "replace"),
+        (["delete"], False, "delete"),
+        (["update"], True, "update"),
+        (["create"], False, "create"),
+        (["no-op"], True, "import"),
+        (["read"], False, "read"),
+        ([], False, "no-op"),
+    ],
+)
+def test_action_of(actions, importing, expected):
+    assert plans.action_of(actions, importing) == expected
+
+
+class TestProjection:
+    def test_columns_come_from_the_manifest(self, world):  # noqa: F811
+        world.add_plan(planned(destroy=True))
+        world.reconcile()
+        row = world.row()
+        assert (row.run_id, row.storage, row.destroy, row.base_serial) == (
+            "run-plan-1",
+            "backend",
+            True,
+            3,
+        )
+        assert (row.add_count, row.change_count, row.destroy_count) == (2, 2, 2)
+        assert (row.import_count, row.resource_count) == (2, 6)
+        assert row.expires_at == NOW + 7 * 24 * HOUR
+
+    def test_only_pending_plans_keep_resource_rows(self, world, sessions):  # noqa: F811
+        world.add_plan(planned())
+        world.add_plan(planned("plan-2", plan_key="tf/east/network/b.tfplan"))
+        world.reconcile()
+        rows = resource_rows(sessions, "plan-1")
+        assert rows[0] == ("plan-1", "aws_nat_gateway.b", "replace")
+        assert [action for _, _, action in rows] == [
+            "replace",
+            "delete",
+            "update",
+            "create",
+            "import",
+            "update",
+        ]
+        world.actions().plan(ADMIN, "prod", "plan-1", "discard", NOW, "no")
+        assert resource_rows(sessions, "plan-1") == []
+        assert len(resource_rows(sessions, "plan-2")) == 6
+
+    def test_previews_keep_no_resource_rows(self, world, sessions):  # noqa: F811
+        world.add_plan(planned(storage="preview"))
+        world.reconcile()
+        assert resource_rows(sessions) == []
+
+    def test_a_vanished_plan_takes_its_resources(self, world, sessions):  # noqa: F811
+        key = world.add_plan(planned())
+        world.reconcile()
+        assert resource_rows(sessions)
+        world.s3.delete_object(Bucket="state", Key=key)
+        world.reconcile()
+        assert world.row() is None
+        assert resource_rows(sessions) == []
+
+    def test_rebuild_and_forgetting_a_deployment(self, world, sessions):  # noqa: F811
+        from test_actions import GROUPS, STORE
+
+        from tfworker_console.reconcile import Reconciler
+
+        world.add_plan(planned())
+        world.reconcile()
+        Reconciler([STORE], sessions, lambda: NOW, GROUPS).rebuild()
+        assert len(resource_rows(sessions)) == 6
+        Reconciler([], sessions, lambda: NOW, GROUPS).reconcile_all()
+        assert resource_rows(sessions) == []
+
+
+def test_the_migration_fills_existing_plans(tmp_path):
+    engine = db.engine_for(f"sqlite:///{tmp_path}/old.db")  # noqa: F811
+    upgrade(engine, "0006")
+    pending = planned()
+    applied = planned("plan-2").moved("applying").moved("applied")
+    with engine.begin() as connection:
+        for m in (pending, applied):
+            connection.execute(
+                text(
+                    "INSERT INTO plans (store, plan_id, deployment, definition, "
+                    "status, created_at, body) VALUES (:s, :p, 'east', 'network', "
+                    ":st, :c, :b)"
+                ),
+                {
+                    "s": "prod",
+                    "p": m.plan_id,
+                    "st": m.status,
+                    "c": m.created_at.isoformat(),
+                    "b": m.model_dump_json(by_alias=True),
+                },
+            )
+    upgrade(engine)
+    sessions = db.session_factory(engine)  # noqa: F811
+    with sessions() as session:
+        row = session.get(db.Plan, ("prod", "plan-1"))
+        assert (row.run_id, row.add_count, row.resource_count) == ("run-plan-1", 2, 6)
+        assert row.expires_at == NOW + 7 * 24 * HOUR
+        assert session.get(db.Plan, ("prod", "plan-2")).destroy_count == 2
+        counts = dict(
+            session.execute(
+                select(db.PlanResource.plan_id, func.count()).group_by(
+                    db.PlanResource.plan_id
+                )
+            ).all()
+        )
+    assert counts == {"plan-1": 6}
+
+
+@pytest.fixture
+def three(world):  # noqa: F811
+    """Two sibling plans for network in east, one for dns, and an applied one."""
+    world.add_plan(planned("plan-1", created=NOW - 2 * HOUR))
+    world.add_plan(
+        planned(
+            "plan-2",
+            created=NOW - HOUR,
+            plan_key="tf/east/network/b.tfplan",
+            resources=RESOURCES[2:4],
+            base_serial=3,
+        )
+    )
+    world.add_plan(
+        planned(
+            "plan-3",
+            definition="dns",
+            plan_key="tf/east/dns/terraform.tfplan",
+            resources=[("aws_route53_record.www", ["update"], False)],
+        )
+    )
+    world.add_plan(
+        planned("plan-0", created=NOW - 9 * HOUR, plan_key="tf/east/network/c.tfplan")
+        .moved("applying", run_id="run-apply")
+        .moved("failed", run_id="run-apply", reason="terraform failed")
+    )
+    put_record(world, record("run-plan-2", local=True))
+    put_record(world, record("run-apply", apply=("failed", "Error: limit exceeded")))
+    world.reconcile()
+    return world
+
+
+def page(sessions, **kwargs):  # noqa: F811
+    with sessions() as session:
+        return queries.plan_page(session, Scope(), NOW, **kwargs)
+
+
+class TestQueries:
+    def test_siblings_are_counted(self, three, sessions):  # noqa: F811
+        shown = page(sessions)
+        by_id = {p.plan_id: p for p in shown.plans}
+        assert set(by_id) == {"plan-1", "plan-2", "plan-3"}
+        assert (by_id["plan-1"].siblings, by_id["plan-2"].siblings) == (1, 1)
+        assert by_id["plan-3"].siblings == 0
+        assert (shown.pending, shown.with_siblings, shown.with_deletes) == (3, 2, 1)
+        assert shown.by_deployment == {"prod/east": 3}
+        # grouped by definition, newest first within one
+        assert [p.plan_id for p in shown.plans] == ["plan-3", "plan-2", "plan-1"]
+
+    def test_filters(self, three, sessions):  # noqa: F811
+        def ids(**kwargs):
+            return sorted(p.plan_id for p in page(sessions, **kwargs).plans)
+
+        assert ids(siblings=True) == ["plan-1", "plan-2"]
+        assert ids(deletes=True) == ["plan-1"]
+        assert ids(local_modules=True) == ["plan-2"]
+        assert ids(over_ttl=True) == []
+        assert ids(status=None) == ["plan-0", "plan-1", "plan-2", "plan-3"]
+        assert ids(status="failed") == ["plan-0"]
+
+    def test_search_by_address_or_definition(self, three, sessions):  # noqa: F811
+        shown = page(sessions, q="ROUTE_TABLE")
+        assert sorted(p.plan_id for p in shown.plans) == ["plan-1", "plan-2"]
+        assert shown.plans[0].matched == ["aws_route_table.private"]
+        assert [p.plan_id for p in page(sessions, q="dns").plans] == ["plan-3"]
+        # a like wildcard is a literal
+        assert page(sessions, q="%").plans == []
+
+    def test_paging(self, three, sessions):  # noqa: F811
+        shown = page(sessions, offset=1, limit=1)
+        assert shown.total == 3 and [p.plan_id for p in shown.plans] == ["plan-2"]
+
+    def test_plan_detail(self, three, sessions):  # noqa: F811
+        with sessions() as session:
+            view = queries.plan(session, Scope(), "prod", "plan-1", NOW, cap=1)
+        assert [(g.action, g.total, len(g.resources)) for g in view.changes] == [
+            ("replace", 1, 1),
+            ("delete", 1, 1),
+            ("update", 2, 1),
+            ("create", 1, 1),
+            ("import", 1, 1),
+        ]
+        assert view.truncated
+        assert [s.plan_id for s in view.siblings] == ["plan-2"]
+        assert view.plan.siblings == 1 and view.apply is None
+        assert view.base_lineage == "lineage-1"
+
+    def test_a_failed_apply_shows_the_runs_error(self, three, sessions):  # noqa: F811
+        with sessions() as session:
+            view = queries.plan(session, Scope(), "prod", "plan-0", NOW)
+        assert view.apply.status == "failed"
+        assert view.apply.run_id == "run-apply"
+        assert view.apply.error == "Error: limit exceeded"
+        assert view.plan.siblings == 0
+        assert len(view.siblings) == 2
+
+    def test_local_modules_and_run(self, three, sessions):  # noqa: F811
+        with sessions() as session:
+            view = queries.plan(session, Scope(), "prod", "plan-2", NOW)
+            assert queries.plan(session, Scope(), "prod", "nope", NOW) is None
+            assert queries.plan_changes(session, Scope(), "prod", "nope") is None
+            assert queries._plan_run(session, "prod", None, "network") == (None, None)
+            riskiest = queries.plan_changes(session, Scope(), "prod", "plan-1", 2)
+        assert view.local_modules and view.run.run_id == "run-plan-2"
+        assert [c.address for c in riskiest] == [
+            "aws_nat_gateway.b",
+            "aws_route.legacy",
+        ]
+
+    def test_scope_hides_plans(self, three, sessions):  # noqa: F811
+        with sessions() as session:
+            assert (
+                queries.plan(session, Scope(stores=["dev"]), "prod", "plan-1", NOW)
+                is None
+            )
+
+    def test_definition_lists_every_pending_plan(self, three, sessions):  # noqa: F811
+        world = three  # noqa: F811
+        world.state()
+        world.reconcile()
+        with sessions() as session:
+            view = queries.definition(session, Scope(), "network", NOW, 3600.0)
+            fleet = queries.definition_healths(session, Scope(), NOW)
+        (here,) = view.deployments
+        assert [p.plan_id for p in here.pending_plans] == ["plan-2", "plan-1"]
+        assert here.pending_plan.plan_id == "plan-2"
+        assert [c.address for c in here.preview] == [
+            "aws_route_table.private",
+            "aws_flow_log.vpc",
+        ]
+        (network,) = [h for h in fleet if h.definition == "network"]
+        assert network.pending_count == 2
+
+
+class TestScreens:
+    def test_plans_page(self, three, client):  # noqa: F811
+        page = client.get("/plans").text
+        assert "+1 sibling" in page
+        assert "with siblings" in page
+        assert 'href="/plans/prod/plan-1"' in page
+        assert 'hx-get="/plans/prod/plan-1/changes"' in page
+        assert "plan-0" not in page
+        assert "plan-0" in client.get("/plans?status=all").text
+        searched = client.get("/plans?q=route_table").text
+        assert "aws_route_table.private" in searched and "plan-3" not in searched
+        assert 'href="/plans?siblings=true"' in page
+        assert "plan-3" not in client.get("/plans?siblings=true").text
+
+    def test_paging(self, three, client, monkeypatch):  # noqa: F811
+        monkeypatch.setattr("tfworker_console.web.PLANS_PAGE_SIZE", 2)
+        first = client.get("/plans").text
+        assert "Showing 1–2 of 3" in first and 'href="/plans?page=2"' in first
+        last = client.get("/plans?page=9").text
+        assert "Showing 3–3 of 3" in last
+
+    def test_changes_fragment(self, three, client):  # noqa: F811
+        fragment = client.get("/plans/prod/plan-1/changes").text
+        assert "aws_nat_gateway.b" in fragment and "<html" not in fragment
+        assert client.get("/plans/prod/nope/changes").status_code == 404
+
+    def test_plan_page(self, three, client, monkeypatch):  # noqa: F811
+        monkeypatch.setattr("tfworker_console.web.PLAN_GROUP_ROWS", 1)
+        page = client.get("/plans/prod/plan-1").text
+        assert "What it changes" in page
+        assert "aws_nat_gateway.b" in page
+        assert "1 more not shown" in page
+        assert "aws_s3_bucket.logs" not in page
+        assert "aws_s3_bucket.logs" in client.get("/plans/prod/plan-1?show=all").text
+        assert "Applying any one of them makes the others stale" in page
+        assert 'name="back" value="plan"' in page
+        assert client.get("/plans/prod/nope").status_code == 404
+
+    def test_failed_apply_on_the_plan_page(self, three, client):  # noqa: F811
+        page = client.get("/plans/prod/plan-0").text
+        assert "apply failed" in page and "Error: limit exceeded" in page
+        assert "Only a pending plan can be applied" in page
+
+    def test_an_action_returns_to_the_plan(self, three, client):  # noqa: F811
+        three.state()
+        done = client.post("/plans/prod/plan-1/recheck", data={"back": "plan"})
+        assert done.url.path == "/plans/prod/plan-1"
+        page = done.text
+        assert "still matches its state" in page
+        assert "found the state unchanged" in page
+        back = client.post("/plans/prod/plan-1/recheck")
+        assert back.url.path == "/plans"
+
+    def test_definition_and_fleet(self, three, client):  # noqa: F811
+        three.state()
+        three.reconcile()
+        page = client.get("/definitions/network").text
+        assert "2 pending plans" in page
+        assert "All were made against serial 3" in page
+        assert "Riskiest changes in the newest plan" in page
+        assert "+1 sibling" in client.get("/?health=pending").text
+
+
+class TestApi:
+    def test_plan(self, three, client):  # noqa: F811
+        body = client.get("/api/v1/plans/prod/plan-1").json()
+        assert body["plan"]["siblings"] == 1
+        assert [g["action"] for g in body["changes"]] == [
+            "replace",
+            "delete",
+            "update",
+            "create",
+            "import",
+        ]
+        assert not body["truncated"]
+        assert client.get("/api/v1/plans/prod/nope").status_code == 404
+
+    def test_list_filters(self, three, client):  # noqa: F811
+        rows = client.get("/api/v1/plans?q=nat_gateway&status=pending").json()
+        assert [r["plan_id"] for r in rows] == ["plan-1"]
+        assert rows[0]["matched"] == ["aws_nat_gateway.b"]
+        rows = client.get("/api/v1/plans?siblings=true&deletes=true").json()
+        assert [r["plan_id"] for r in rows] == ["plan-1"]
+        rows = client.get("/api/v1/plans?local_modules=true&over_ttl=true").json()
+        assert rows == []

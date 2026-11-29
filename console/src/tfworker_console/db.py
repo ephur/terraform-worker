@@ -138,6 +138,34 @@ class Plan(Base):
     status: Mapped[str] = mapped_column(String(16), index=True)
     created_at: Mapped[datetime]
     body: Mapped[dict]
+    # copied from the manifest so lists filter and count without reading body
+    run_id: Mapped[Optional[str]] = mapped_column(String(255), index=True)
+    storage: Mapped[Optional[str]] = mapped_column(String(16))
+    destroy: Mapped[bool] = mapped_column(default=False)
+    expires_at: Mapped[Optional[datetime]]
+    base_serial: Mapped[Optional[int]] = mapped_column(BigInteger)
+    add_count: Mapped[int] = mapped_column(default=0)
+    change_count: Mapped[int] = mapped_column(default=0)
+    destroy_count: Mapped[int] = mapped_column(default=0)
+    import_count: Mapped[int] = mapped_column(default=0)
+    resource_count: Mapped[int] = mapped_column(default=0)
+
+
+class PlanResource(Base):
+    """
+    One resource a pending plan changes, so plans can be found by address.
+    Only pending plans keep rows; the manifest's body holds the full list.
+    """
+
+    __tablename__ = "plan_resources"
+
+    store: Mapped[str] = mapped_column(String(128), primary_key=True)
+    plan_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    position: Mapped[int] = mapped_column(primary_key=True)
+    deployment: Mapped[str] = mapped_column(String(255))
+    address: Mapped[str] = mapped_column(String(1024))
+    # replace, delete, update, create or import
+    action: Mapped[str] = mapped_column(String(16))
 
 
 class Lock(Base):
@@ -268,6 +296,7 @@ PROJECTION = (
     "run_definitions",
     "statuses",
     "plans",
+    "plan_resources",
     "locks",
     "seen_objects",
 )
