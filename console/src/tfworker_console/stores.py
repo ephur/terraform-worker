@@ -40,10 +40,18 @@ class Credentials(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    role_arn: Optional[str] = None
-    external_id: Optional[str] = None
-    session_name: str = "tfworker-console"
-    profile: Optional[str] = None
+    role_arn: Optional[str] = Field(
+        None, description="Role to assume, from the ambient credentials."
+    )
+    external_id: Optional[str] = Field(
+        None, description="External id for the assumed role; needs `role_arn`."
+    )
+    session_name: str = Field(
+        "tfworker-console", description="Session name for the assumed role."
+    )
+    profile: Optional[str] = Field(
+        None, description="Named AWS profile; not with `role_arn`."
+    )
 
     @model_validator(mode="after")
     def _one_source(self) -> "Credentials":
@@ -83,16 +91,21 @@ class Credentials(BaseModel):
 class StoreConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(pattern=r"^[A-Za-z0-9_.-]+$")
-    region: str
-    bucket: str
-    # the worker's --backend-prefix; the same default, so a store for a worker
-    # run without one needs no prefix either
+    name: str = Field(
+        pattern=r"^[A-Za-z0-9_.-]+$",
+        description="The store's name in the console; letters, digits, `_`, `.` and `-`.",
+    )
+    region: str = Field(description="The bucket's region.")
+    bucket: str = Field(description="The worker's `--backend-bucket`.")
     prefix: str = Field(
         default=DEFAULT_BACKEND_PREFIX,
-        description="The backend prefix, with {deployment} in it",
+        description="The worker's `--backend-prefix`, with `{deployment}` as one whole "
+        "path segment. The default is the worker's own.",
     )
-    credentials: Credentials = Field(default_factory=Credentials)
+    credentials: Credentials = Field(
+        default_factory=Credentials,
+        description="How to reach the bucket; boto3's usual chain when left out.",
+    )
 
     @field_validator("prefix")
     @classmethod
@@ -131,7 +144,9 @@ class StoreConfig(BaseModel):
 class StoresFile(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    stores: List[StoreConfig] = Field(default_factory=list)
+    stores: List[StoreConfig] = Field(
+        default_factory=list, description="The stores; names must be unique."
+    )
 
     @field_validator("stores")
     @classmethod

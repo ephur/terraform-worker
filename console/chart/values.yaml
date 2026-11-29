@@ -1,4 +1,4 @@
-# Values for the tfworker-console chart. See console/README.md#helm-chart.
+# Values for the tfworker-console chart. See docs/console/install.md#helm-chart.
 
 image:
   # No image is published yet: build console/Dockerfile and push it to your
@@ -48,12 +48,13 @@ auth:
     scopes: "openid profile email groups"
     groupsClaim: groups
     usernameClaim: preferred_username
-  # the roles file mapping SSO groups to roles (see console/README.md), as
-  # YAML here or in an existing ConfigMap under roles.yaml
+  # the roles file mapping SSO groups to roles (see
+  # docs/console/access.md#single-sign-on), as YAML here or in an existing
+  # ConfigMap under roles.yaml
   roles: {}
   rolesConfigMap: ""
 
-# The backend stores to read (see console/README.md#stores-and-the-projection),
+# The backend stores to read (see docs/console/stores.md),
 # as YAML here or in an existing ConfigMap under stores.yaml.
 stores: {}
 storesConfigMap: ""
@@ -91,7 +92,7 @@ migrations:
   enabled: true
   resources: {}
 
-# Event ingest from the sqs handler's CloudEvents (console/README.md#events).
+# Event ingest from the sqs handler's CloudEvents (docs/console/events.md).
 events:
   enabled: false
   queueUrl: ""

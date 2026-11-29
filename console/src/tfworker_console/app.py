@@ -2,7 +2,6 @@ import ipaddress
 import logging
 import secrets
 import time
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlencode, urlsplit
@@ -12,12 +11,13 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import api, demo, login, metrics, probes, version, web
+from . import api, demo, errors, login, metrics, probes, version, web
 from .actions import Actions
 from .auth import OIDCClient, load_roles
 from .db import engine_for, session_factory
 from .groups import load_groups
 from .ingest import EventConsumer, EventIngest
+from .logs import describe
 from .metrics import Metrics, MetricsListener
 from .migrate import upgrade
 from .reconcile import Reconciler
@@ -35,7 +35,7 @@ def _assign_groups(sessions, groups) -> None:
         with sessions() as session:
             groups.assign(session)
     except SQLAlchemyError as e:
-        log.warning(f"unable to assign deployment groups (run db upgrade?): {e}")
+        log.warning(f"unable to assign deployment groups: {describe(e)}")
 
 
 def _seed_demo(sessions) -> None:
@@ -54,8 +54,10 @@ def _forget_demo(sessions) -> None:
     try:
         with sessions() as session:
             gone = demo.forget(session)
-    except SQLAlchemyError:
-        return  # no schema yet; nothing to forget
+    except SQLAlchemyError as e:
+        # no schema yet, or no database: assigning groups next reports it
+        log.debug(f"unable to look for demo data: {describe(e)}")
+        return
     if gone:
         log.warning(f"removed the demo data left in the database: {', '.join(gone)}")
 
@@ -156,21 +158,7 @@ def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
             "authentication is off: everyone who can reach the console is an admin"
         )
     app_state = {}
-
-    @asynccontextmanager
-    async def lifespan(app: FastAPI):
-        workers = [
-            app_state[name]
-            for name in ("scheduler", "events", "metrics")
-            if name in app_state
-        ]
-        for worker in workers:
-            worker.start()
-        yield
-        for worker in workers:
-            worker.stop()
-
-    app = FastAPI(title="tfworker console", version=version(), lifespan=lifespan)
+    app = FastAPI(title="tfworker console", version=version())
     app.state.settings = settings
     app.state.sessions = None
     app.state.reconciler = None
@@ -305,6 +293,17 @@ def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
         if settings.auth == "oidc"
         else None
     )
+    # added first, so it sits inside the middleware below: a 500 it answers
+    # still gets the security headers and is measured
+    app.add_middleware(
+        errors.Guard,
+        workers=lambda: [
+            app_state[name]
+            for name in ("scheduler", "events", "metrics")
+            if name in app_state
+        ],
+    )
+    app.add_exception_handler(SQLAlchemyError, errors.database_error)
     app.add_middleware(
         SessionMiddleware,
         secret_key=settings.secret_key or secrets.token_urlsafe(32),

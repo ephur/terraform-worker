@@ -369,7 +369,7 @@ def test_unknown_stores_are_reported(tmp_path, caplog):
     )
     assert "names stores that are not configured: dev, prod" in caplog.text
     # the empty database has no tables yet, which is only a warning
-    assert "run db upgrade?" in caplog.text
+    assert "run `tfworker-console db upgrade` first" in caplog.text
 
 
 def test_reconcile_stores_each_deployments_group(tmp_path):

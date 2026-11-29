@@ -40,6 +40,7 @@ from tfworker.report.models import LOCAL_MODULE_TAG
 
 from . import db
 from .groups import Groups
+from .logs import describe, failure
 from .stores import StoreConfig, list_keys, list_segments
 
 log = logging.getLogger(__name__)
@@ -132,8 +133,13 @@ class Reconciler:
             try:
                 summaries.append(self.reconcile(name))
             except Exception as e:  # the next store still reconciles
-                log.exception(f"unable to record the reconcile of store {name}: {e}")
-                summaries.append(StoreSummary(store=name, errors=[str(e)]))
+                failure(
+                    log,
+                    f"unable to record the reconcile of store {name}",
+                    e,
+                    store=name,
+                )
+                summaries.append(StoreSummary(store=name, errors=[describe(e)]))
         return summaries
 
     @contextmanager
@@ -165,7 +171,7 @@ class Reconciler:
             try:
                 summary = self._reconcile(name)
             except Exception as e:
-                self._observe(StoreSummary(store=name, errors=[str(e)]), started)
+                self._observe(StoreSummary(store=name, errors=[describe(e)]), started)
                 raise
         self._observe(summary, started)
         return summary
@@ -198,9 +204,9 @@ class Reconciler:
                 row.reconciled_at = self.now()
                 session.commit()
             except Exception as e:  # the next store still reconciles
-                log.exception(f"unable to reconcile store {name}: {e}")
+                failure(log, f"unable to reconcile store {name}", e, store=name)
                 session.rollback()
-                error = f"{e.__class__.__name__}: {e}"
+                error = f"{e.__class__.__name__}: {describe(e)}"
                 summary.errors.append(error)
                 row = session.get(db.Store, name)
                 row.last_error = error[:2048]
@@ -256,7 +262,9 @@ class Reconciler:
                 summary.errors.append(
                     f"{store.render(segment)}: {e.__class__.__name__}"
                 )
-                log.warning(f"unable to reconcile {store.render(segment)}: {e}")
+                log.warning(
+                    f"unable to reconcile {store.render(segment)}: {describe(e)}"
+                )
         for name in session.scalars(
             select(db.Deployment.name).where(
                 db.Deployment.store == store.name, db.Deployment.name.not_in(kept)
@@ -358,7 +366,7 @@ class Reconciler:
                     )
             except Exception as e:  # one bad object never stops the rest
                 summary.errors.append(f"{key}: {e.__class__.__name__}")
-                log.warning(f"unable to project {key}: {e}")
+                log.warning(f"unable to project {key}: {describe(e)}")
                 continue
             summary.fetched += 1
         for key, row in seen.items():
@@ -497,7 +505,7 @@ class Reconciler:
                 lock = LockInfo.model_validate_json(_get(client, store.bucket, key))
             except Exception as e:
                 summary.errors.append(f"{key}: {e.__class__.__name__}")
-                log.warning(f"unable to read lock {key}: {e}")
+                log.warning(f"unable to read lock {key}: {describe(e)}")
                 continue
             held.add(definition)
             session.merge(
