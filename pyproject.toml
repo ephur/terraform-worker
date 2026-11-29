@@ -101,6 +101,10 @@ addopts = "--capture=sys --cov=tfworker --cov-report= -m 'not performance'"
 markers = [
     "performance: mark a test as a performance test"
 ]
+filterwarnings = [
+    "error::DeprecationWarning:tfworker(\\.|$)",
+    "error::PendingDeprecationWarning:tfworker(\\.|$)",
+]
 
 [tool.coverage.report]
 fail_under = 94

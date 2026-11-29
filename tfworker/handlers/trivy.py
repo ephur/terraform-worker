@@ -76,7 +76,7 @@ class TrivyHandler(BaseHandler):
 
     def __init__(self, config: BaseModel) -> None:
         # configure the handler
-        for k in config.model_fields:
+        for k in type(config).model_fields:
             setattr(self, f"_{k}", getattr(config, k))
 
         # ensure trivy is runnable
