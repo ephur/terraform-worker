@@ -323,7 +323,7 @@ class TestGitCopier:
             subprocess.run(git + ["add", "-A"], check=True)
             subprocess.run(git + ["commit", "-q", "-m", str(n)], check=True)
             subprocess.run(git + ["tag", "-a", f"v{n}", "-m", str(n)], check=True)
-        url = f"file://{repo}"
+        url = repo.as_uri()
 
         GitCopier(url, destination=str(tmp_path / "tag")).copy(
             branch="v0", sub_path="mod"
