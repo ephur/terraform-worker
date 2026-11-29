@@ -431,7 +431,7 @@ class S3Handler(BaseHandler):
 
     def _post_plan(
         self,
-        definition: str,
+        definition: "Definition",
         result: "TerraformResult",
         working_dir: Optional[str] = None,
         **kwargs,
