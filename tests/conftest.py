@@ -113,6 +113,7 @@ def mock_cli_options_terraform():
     mock_terraform.force_plan = False
     mock_terraform.plan_ttl = "7d"
     mock_terraform.require_plan_manifest = False
+    mock_terraform.module_mirror = False
     return mock_terraform
 
 
@@ -249,6 +250,16 @@ def reset_log_globals():
     log.log_level, log.log_format, log.log_to_stderr = level, fmt, err
     log.clear_context()
     log.set_context(**context)
+
+
+@pytest.fixture(autouse=True)
+def reset_git_remotes():
+    """GitCopier remembers remotes and clones for the life of the process."""
+    from tfworker.copier import GitCopier
+
+    yield
+    GitCopier._remotes.clear()
+    GitCopier.configure_cache(None)
 
 
 @pytest.fixture(autouse=True)

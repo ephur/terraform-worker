@@ -1,5 +1,6 @@
 from tfworker.cli_options import CLIOptionsRoot
 from tfworker.commands.root import RootCommand
+from tfworker.copier import GitCopier
 
 
 class TestRootHelpers:
@@ -64,6 +65,7 @@ class TestRootCommandInit:
             "repository_path": str(repo),
         }
         assert mock_app_state.loaded_config == load.return_value
+        assert GitCopier._cache_parent == work
 
     def test_sources_leave_working_dir_empty(
         self, mocker, tmp_path, mock_app_state, definitions_source, work_dir

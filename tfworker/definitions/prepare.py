@@ -15,6 +15,7 @@ from tfworker.constants import (
     WORKER_TFVARS_FILENAME,
 )
 from tfworker.copier import Copier, CopyFactory
+from tfworker.copier.module_mirror import mirror_env
 from tfworker.exceptions import ReservedFileError, TFWorkerException
 from tfworker.util.system import pipe_exec_logged, strip_ansi
 from tfworker.util.terraform import generate_terraform_lockfile
@@ -209,6 +210,10 @@ class DefinitionPrepare:
         from tfworker.commands.terraform import TerraformResult, terraform_env
 
         definition = self._app_state.definitions[name]
+        target_path = definition.get_target_path(self._app_state.working_dir)
+        env = terraform_env(self._app_state)
+        if self._app_state.terraform_options.module_mirror:
+            env = mirror_env(str(target_path), env)
         log.trace(f"downloading modules for definition {name}")
         log.debug(
             {
@@ -222,10 +227,10 @@ class DefinitionPrepare:
             *pipe_exec_logged(
                 f"{self._app_state.terraform_options.terraform_bin} get",
                 label="terraform get",
-                cwd=definition.get_target_path(self._app_state.working_dir),
+                cwd=target_path,
                 # same binary and environment as init/plan/apply, so module
                 # sources that need authenticator credentials resolve the same
-                env=terraform_env(self._app_state),
+                env=env,
                 stream_output=stream_output,
                 stream_log_level=log.LogLevel.DEBUG,
                 success_level=log.LogLevel.DEBUG,

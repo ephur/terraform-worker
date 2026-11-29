@@ -1,15 +1,25 @@
+import atexit
 import os
 import re
 import shutil
 import tempfile
+import threading
+from pathlib import Path
+from typing import Callable, List, Optional, Set, Tuple, Union
 
 from tfworker.util.system import pipe_exec
 
 from .factory import Copier
+from .once import KeyedOnce
 
 
 class GitCopier(Copier):
     _register_name = "git"
+    _remotes = KeyedOnce()
+    _clones = KeyedOnce()
+    _cache_guard = threading.Lock()
+    _cache_parent: Union[str, Path, None] = None
+    _cache_dir: Optional[str] = None
 
     def copy(self, **kwargs) -> None:
         """copy clones a remote git repo, and puts the requested files into the destination"""
@@ -32,34 +42,74 @@ class GitCopier(Copier):
         if "reset_repo" in kwargs and kwargs["reset_repo"]:
             reset_repo = kwargs["reset_repo"]
 
-        self.make_temp()
-        temp_path = f"{self._temp_dir}/{sub_path}"
-        exitcode, stdout, stderr = pipe_exec(
-            re.sub(
-                r"\s+",
-                " ",
-                f"{git_cmd} {git_args} clone {self._source} --branch {branch} --single-branch ./",
-            ),
-            cwd=self._temp_dir,
+        # .git reaches the definition only when the repository root is copied
+        # without reset_repo, and hooks there may read its history
+        shallow = os.path.normpath(sub_path or ".") != "." or bool(reset_repo)
+        clone = self._clone(git_cmd, git_args, branch, shallow)
+        source_path = f"{clone}/{sub_path}"
+        self.check_conflicts(source_path)
+        shutil.copytree(
+            source_path,
+            dest,
+            dirs_exist_ok=True,
+            ignore=_skip_repo_files(source_path) if reset_repo else None,
         )
 
-        if exitcode != 0:
-            self.clean_temp()
-            raise RuntimeError(
-                f"unable to clone {self._source}, {stderr.decode('utf-8')}"
-            )
+    def _clone(self, git_cmd: str, git_args: str, branch: str, shallow: bool) -> str:
+        """_clone returns this run's clone of the source branch, cloning it on first use"""
+        key = (self._source, branch, git_cmd, git_args, shallow)
+        path, error = GitCopier._clones.get(key, lambda: GitCopier._make_clone(*key))
+        if error is not None:
+            raise RuntimeError(error)
+        return path
 
+    @classmethod
+    def _make_clone(
+        cls, source: str, branch: str, git_cmd: str, git_args: str, shallow: bool
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """_make_clone clones source into the cache, returning its path or the clone error"""
+        path = tempfile.mkdtemp(dir=cls._cache_root())
         try:
-            self.check_conflicts(temp_path)
-        except FileExistsError as e:
-            self.clean_temp()
-            raise e
+            exitcode, _, stderr = pipe_exec(
+                re.sub(
+                    r"\s+",
+                    " ",
+                    f"{git_cmd} {git_args} clone {source} --branch {branch} --single-branch {'--depth 1 ' if shallow else ''}./",
+                ),
+                cwd=path,
+            )
+        except Exception:
+            shutil.rmtree(path, ignore_errors=True)
+            raise
+        if exitcode != 0:
+            shutil.rmtree(path, ignore_errors=True)
+            if shallow:
+                return cls._make_clone(source, branch, git_cmd, git_args, False)
+            return None, f"unable to clone {source}, {stderr.decode('utf-8')}"
+        return path, None
 
-        if reset_repo:
-            self.repo_clean(f"{temp_path}")
+    @classmethod
+    def configure_cache(cls, parent: Union[str, Path, None]) -> None:
+        """configure_cache starts a new clone cache under parent, removing the previous one"""
+        with cls._cache_guard:
+            if cls._cache_dir is not None:
+                shutil.rmtree(cls._cache_dir, ignore_errors=True)
+            cls._clones.clear()
+            cls._cache_parent = parent
+            cls._cache_dir = None
 
-        shutil.copytree(temp_path, dest, dirs_exist_ok=True)
-        self.clean_temp()
+    @classmethod
+    def _cache_root(cls) -> str:
+        """_cache_root returns the clone cache directory, removed when the process exits"""
+        with cls._cache_guard:
+            if cls._cache_dir is None:
+                if cls._cache_parent is not None:
+                    Path(cls._cache_parent).mkdir(parents=True, exist_ok=True)
+                cls._cache_dir = tempfile.mkdtemp(
+                    prefix="tfworker-git-", dir=cls._cache_parent
+                )
+                atexit.register(shutil.rmtree, cls._cache_dir, ignore_errors=True)
+            return cls._cache_dir
 
     @staticmethod
     def type_match(source: str, **kwargs) -> bool:
@@ -76,32 +126,27 @@ class GitCopier(Copier):
         if "git_args" in kwargs:
             git_args = kwargs["git_args"]
 
-        try:
-            return_code, _, _ = pipe_exec(f"{git_cmd} {git_args} ls-remote {source}")
-
-        except (PermissionError, FileNotFoundError):
-            return False
-        if return_code == 0:
-            return True
-        return False
-
-    def make_temp(self) -> None:
-        if hasattr(self, "_temp_dir"):
-            pass
-        else:
-            self._temp_dir = tempfile.mkdtemp()
-
-    def clean_temp(self) -> None:
-        """clean_temp removes the temporary path used by this copier"""
-        if hasattr(self, "_temp_dir"):
-            shutil.rmtree(self._temp_dir, ignore_errors=True)
-            del self._temp_dir
+        return GitCopier._remotes.get(
+            (git_cmd, git_args, source),
+            lambda: GitCopier._ls_remote(git_cmd, git_args, source),
+        )
 
     @staticmethod
-    def repo_clean(p: str) -> None:
-        """repo_clean removes git and github files from a clone before doing the copy"""
-        for f in [".git", ".github"]:
-            try:
-                shutil.rmtree(f"{p}/{f}")
-            except FileNotFoundError:
-                pass
+    def _ls_remote(git_cmd: str, git_args: str, source: str) -> bool:
+        """_ls_remote reports whether git can reach source as a remote"""
+        try:
+            return_code, _, _ = pipe_exec(f"{git_cmd} {git_args} ls-remote {source}")
+        except (PermissionError, FileNotFoundError):
+            return False
+        return return_code == 0
+
+
+def _skip_repo_files(root: str) -> Callable[[str, List[str]], Set[str]]:
+    """_skip_repo_files returns a copytree ignore that leaves out git and github files at root"""
+
+    def ignore(directory: str, names: List[str]) -> Set[str]:
+        if os.path.normpath(directory) != os.path.normpath(root):
+            return set()
+        return {".git", ".github"}.intersection(names)
+
+    return ignore

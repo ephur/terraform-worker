@@ -8,6 +8,7 @@ import click
 
 import tfworker.util.log as log
 from tfworker.cli_options import CLIOptionsRoot
+from tfworker.copier import GitCopier
 
 from .config import load_config, resolve_model_with_cli_options
 
@@ -32,6 +33,7 @@ class RootCommand:
         options = app_state.root_options
         app_state.working_dir = self._resolve_working_dir(options.working_dir)
         log.debug(f"working directory: {app_state.working_dir}")
+        GitCopier.configure_cache(app_state.working_dir)
         log.debug(f"loading config file(s): {options.config_file}")
         app_state.loaded_config = load_config(
             options.config_file,
