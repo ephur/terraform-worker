@@ -18,9 +18,9 @@ serviceAccount:
   # for IRSA, eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/console
   annotations: {}
 
-# The console keeps its projection in Postgres. The chart bundles none; give
-# it a Secret holding the SQLAlchemy URL, such as
-# postgresql+psycopg://console:password@db:5432/console
+# The console keeps its projection in MySQL (or Postgres). The chart bundles
+# no database; give it a Secret holding the SQLAlchemy URL, such as
+# mysql+pymysql://console:password@db:3306/console
 database:
   existingSecret: ""
   key: database-url

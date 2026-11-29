@@ -14,7 +14,7 @@ from `values.yaml`; `extraEnv` sets the rest.
 | --- | --- | --- | --- |
 | `TFWORKER_CONSOLE_HOST` | string | `127.0.0.1` | Interface to listen on. |
 | `TFWORKER_CONSOLE_PORT` | integer | `8000` | Port to listen on. |
-| `TFWORKER_CONSOLE_DATABASE_URL` | string |  | SQLAlchemy URL of the projection database, such as `postgresql+psycopg://console@db/console` or `sqlite:////data/console.db`. |
+| `TFWORKER_CONSOLE_DATABASE_URL` | string |  | SQLAlchemy URL of the projection database, such as `mysql+pymysql://console@db/console`, `postgresql+psycopg://console@db/console` or `sqlite:////data/console.db`. |
 | `TFWORKER_CONSOLE_STORES_FILE` | string |  | YAML file listing the backend stores to read. |
 | `TFWORKER_CONSOLE_GROUPS_FILE` | string |  | YAML file defining deployment groups. |
 | `TFWORKER_CONSOLE_AUTO_MIGRATE` | boolean | `false` | Apply pending database migrations at startup. The image turns this on. |

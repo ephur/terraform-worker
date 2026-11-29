@@ -24,7 +24,7 @@ from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from .settings import ConfigError
-from .sqltypes import Timestamp
+from .sqltypes import KeyString, Timestamp
 
 
 class Base(DeclarativeBase):
@@ -193,7 +193,7 @@ class SeenObject(Base):
     __tablename__ = "seen_objects"
 
     store: Mapped[str] = mapped_column(String(128), primary_key=True)
-    key: Mapped[str] = mapped_column(String(1024), primary_key=True)
+    key: Mapped[str] = mapped_column(KeyString(1024), primary_key=True)
     etag: Mapped[str] = mapped_column(String(128))
     kind: Mapped[str] = mapped_column(String(16))
     deployment: Mapped[str] = mapped_column(String(255))
@@ -220,7 +220,7 @@ class User(Base):
     created_at: Mapped[datetime]
     last_login: Mapped[Optional[datetime]]
     # SSO users: "<issuer>#<sub>", the identity the row belongs to
-    subject: Mapped[Optional[str]] = mapped_column(String(1024), unique=True)
+    subject: Mapped[Optional[str]] = mapped_column(KeyString(1024), unique=True)
     # sessions carry this; bumping it signs the account out everywhere
     session_version: Mapped[int] = mapped_column(default=0)
     failed_logins: Mapped[int] = mapped_column(default=0)

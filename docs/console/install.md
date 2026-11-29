@@ -1,6 +1,6 @@
 # Installing the console
 
-In production the console needs a database (Postgres for anything shared), a [stores file](stores.md) naming the state buckets to read, and read access to those buckets. The demo below needs none of them. Settings come from `TFWORKER_CONSOLE_*` environment variables; see the [reference](../reference/console.md#settings).
+In production the console needs a database (MySQL or Postgres for anything shared), a [stores file](stores.md) naming the state buckets to read, and read access to those buckets. The demo below needs none of them. Settings come from `TFWORKER_CONSOLE_*` environment variables; see the [reference](../reference/console.md#settings).
 
 ## Local development
 
@@ -43,7 +43,9 @@ Stores with a `role_arn` assume it from those credentials. Temporary credentials
 
 ## The database
 
-For anything shared, turn sign-in on and point `TFWORKER_CONSOLE_DATABASE_URL` at Postgres, for example `postgresql+psycopg://console@db/console`. With `TFWORKER_CONSOLE_AUTO_MIGRATE=true` (the image's default) each replica migrates at startup, taking turns on a Postgres advisory lock. To migrate as a separate rollout step, set it to `false` and run `tfworker-console db upgrade` first.
+For anything shared, turn sign-in on and point `TFWORKER_CONSOLE_DATABASE_URL` at MySQL 8 (Aurora MySQL included), for example `mysql+pymysql://console@db/console`. Postgres works the same way, with `postgresql+psycopg://console@db/console`. The image ships both drivers. With `TFWORKER_CONSOLE_AUTO_MIGRATE=true` (the image's default) each replica migrates at startup, taking turns on a database lock (`GET_LOCK` on MySQL, an advisory lock on Postgres). To migrate as a separate rollout step, set it to `false` and run `tfworker-console db upgrade` first.
+
+On MySQL, the console creates its tables with `utf8mb4` and the `utf8mb4_bin` collation, whatever the database's default is, so names that differ only in case stay distinct.
 
 There are no down-migrations. Once an upgrade has migrated, the previous release's pods can't turn ready again (see [Probes](#probes)), so `helm rollback`, or a failed `helm upgrade --atomic` rolling itself back, leaves the console unready across a migration. Back up the database before an upgrade that migrates, and recover by rolling forward or restoring the backup.
 
@@ -54,10 +56,10 @@ There are no down-migrations. Once an upgrade has migrated, the previous release
     helm install console oci://ghcr.io/<owner>/charts/tfworker-console \
       --version 0.3.0 -f values.yaml
 
-The chart bundles no database. Give it Postgres through a Secret holding the SQLAlchemy URL, and a Secret for the session key:
+The chart bundles no database. Give it MySQL (or Postgres) through a Secret holding the SQLAlchemy URL, and a Secret for the session key:
 
     kubectl create secret generic console-db \
-      --from-literal=database-url='postgresql+psycopg://console:password@db:5432/console'
+      --from-literal=database-url='mysql+pymysql://console:password@db:3306/console'
     kubectl create secret generic console-session \
       --from-literal=secret-key="$(openssl rand -base64 48)"
     helm install console console/chart -f values.yaml
