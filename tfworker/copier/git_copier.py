@@ -44,7 +44,7 @@ class GitCopier(Copier):
 
         # .git reaches the definition only when the repository root is copied
         # without reset_repo, and hooks there may read its history
-        shallow = bool(sub_path) or bool(reset_repo)
+        shallow = os.path.normpath(sub_path or ".") != "." or bool(reset_repo)
         clone = self._clone(git_cmd, git_args, branch, shallow)
         source_path = f"{clone}/{sub_path}"
         self.check_conflicts(source_path)
@@ -83,6 +83,8 @@ class GitCopier(Copier):
             raise
         if exitcode != 0:
             shutil.rmtree(path, ignore_errors=True)
+            if shallow:
+                return cls._make_clone(source, branch, git_cmd, git_args, False)
             return None, f"unable to clone {source}, {stderr.decode('utf-8')}"
         return path, None
 
