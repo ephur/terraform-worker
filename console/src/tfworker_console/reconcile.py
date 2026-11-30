@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 from urllib.parse import quote
 
+import botocore.exceptions
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 from tfworker.backends.lock import LockInfo, WorkerLease
@@ -48,6 +49,7 @@ log = logging.getLogger(__name__)
 STATE_FILE = "terraform.tfstate"
 LOCK_SUFFIX = ".tflock"
 LEASE_SUFFIX = ".tfworker-lease."
+MISSING = ("NoSuchKey", "404", "NotFound")
 REPORT_DIR = "_tfworker/"
 KINDS = {"runs": "run", "status": "status", "plans": "plan"}
 # every table keyed by store and deployment, children before parents
@@ -383,6 +385,8 @@ class Reconciler:
                         )
                     )
             except Exception as e:  # one bad object never stops the rest
+                if _gone(e):
+                    continue
                 summary.errors.append(f"{key}: {e.__class__.__name__}")
                 log.warning(f"unable to project {key}: {describe(e)}")
                 continue
@@ -519,6 +523,8 @@ class Reconciler:
             try:
                 lock = LockInfo.model_validate_json(_get(client, store.bucket, key))
             except Exception as e:
+                if _gone(e):
+                    continue
                 summary.errors.append(f"{key}: {e.__class__.__name__}")
                 log.warning(f"unable to read lock {key}: {describe(e)}")
                 continue
@@ -559,6 +565,14 @@ class Reconciler:
             log.warning(f"unable to read lease {key}: {e}")
             return None
         return lease.model_dump(mode="json")
+
+
+def _gone(error: Exception) -> bool:
+    """Whether a read failed because the object was deleted after listing."""
+    return (
+        isinstance(error, botocore.exceptions.ClientError)
+        and str(error.response.get("Error", {}).get("Code", "")) in MISSING
+    )
 
 
 def _get(client, bucket: str, key: str) -> str:
