@@ -688,6 +688,10 @@ class TestFailures:
         with sessions() as session:
             assert session.get(db.Lock, ("dev", "sandbox", "net")) is None
             assert session.get(db.Store, "dev").last_error is None
+        mocker.stopall()
+        assert reconciler.reconcile("dev").removed == 1
+        with sessions() as session:
+            assert session.get(db.Status, ("dev", "sandbox", "net")) is None
 
     def test_a_database_error_in_one_deployment_keeps_the_others(
         self, two_stores, sessions, mocker

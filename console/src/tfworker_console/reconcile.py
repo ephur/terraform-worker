@@ -571,8 +571,12 @@ def _gone(error: Exception) -> bool:
     """Whether a read failed because the object was deleted after listing."""
     return (
         isinstance(error, botocore.exceptions.ClientError)
-        and str(error.response.get("Error", {}).get("Code", "")) in MISSING
+        and client_error_code(error) in MISSING
     )
+
+
+def client_error_code(error: botocore.exceptions.ClientError) -> str:
+    return str(error.response.get("Error", {}).get("Code", ""))
 
 
 def _get(client, bucket: str, key: str) -> str:
