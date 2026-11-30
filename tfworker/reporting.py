@@ -22,7 +22,7 @@ when it is absent::
     reporting:
       resources: true        # record changed resource addresses in run records
       state_serials: true    # read state lineage and serial around plan and apply
-      backend_plans_only: false  # skip runs that do not keep plans in the backend
+      backend_plans_only: true   # skip runs that do not keep plans in the backend
 """
 
 import json

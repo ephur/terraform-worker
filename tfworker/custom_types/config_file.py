@@ -119,7 +119,7 @@ class ReportingOptions(FreezableBaseModel):
         5, ge=1, description="Attempts at a status update another run raced"
     )
     backend_plans_only: bool = Field(
-        False,
+        True,
         description="Record only runs that keep their plans in the backend (--backend-plans)",
     )
 

@@ -496,6 +496,7 @@ class TestReadiness:
         state = SimpleNamespace(
             loaded_config=SimpleNamespace(reporting=ReportingOptions()),
             backend=backend,
+            root_options=SimpleNamespace(backend_plans=True),
         )
         recorder = RunRecorder.from_app_state(state)
         assert recorder.app_state is state
@@ -504,9 +505,7 @@ class TestReadiness:
     def test_backend_plans_only(self, backend, mocker):
         info = mocker.patch("tfworker.reporting.log.info")
         state = SimpleNamespace(
-            loaded_config=SimpleNamespace(
-                reporting=ReportingOptions(backend_plans_only=True)
-            ),
+            loaded_config=SimpleNamespace(reporting=ReportingOptions()),
             backend=backend,
             root_options=SimpleNamespace(backend_plans=False),
         )
@@ -515,9 +514,11 @@ class TestReadiness:
         state.root_options.backend_plans = True
         assert RunRecorder.from_app_state(state) is not None
 
-    def test_backend_plans_not_required_by_default(self, backend):
+    def test_every_run_when_not_limited_to_backend_plans(self, backend):
         state = SimpleNamespace(
-            loaded_config=SimpleNamespace(reporting=ReportingOptions()),
+            loaded_config=SimpleNamespace(
+                reporting=ReportingOptions(backend_plans_only=False)
+            ),
             backend=backend,
             root_options=SimpleNamespace(backend_plans=False),
         )

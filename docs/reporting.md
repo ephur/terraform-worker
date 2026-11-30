@@ -8,12 +8,12 @@ terraform:
     resources: true           # record changed resource addresses in run records
     state_serials: true       # read state lineage and serial around plan and apply
     status_retries: 5
-    backend_plans_only: false # record only runs with --backend-plans
+    backend_plans_only: true  # record only runs with --backend-plans
 ```
 
 Reporting is part of the worker, configured by a `reporting` block under `terraform:` (beside `worker_options` and `definitions`, like `locking`), and off when the block is absent. A `reporting` key at the root of the file, outside `terraform:`, belongs to whatever else shares the file and is ignored (see [Configuration](configuration.md)). All fields are optional; `reporting: {}` under `terraform:` turns it on with the defaults. It needs a backend that can store reports (S3); with another backend the worker warns and runs without it. Handlers are not involved, and a failure to record never changes the outcome of a run.
 
-Fleet runs usually keep their plans in the backend (`--backend-plans`), while local runs keep them in a `--plan-file-path` directory or don't save them at all. Set `backend_plans_only: true` to record only runs with `--backend-plans`; any other run writes no run record, status update or run and status events, and logs that it is not being recorded. Saved plan manifests and the apply gate work the same either way. Because such a run leaves the status untouched, an apply or destroy made from a local run doesn't clear the definition's `pending_plan` or update its last apply; the status catches up at the next recorded plan, apply or destroy, and `worker plans gc` reports the state as changed outside a recorded run.
+Fleet runs usually keep their plans in the backend (`--backend-plans`), while local runs keep them in a `--plan-file-path` directory or don't save them at all. By default only runs with `--backend-plans` are recorded (`backend_plans_only: true`), so a local run doesn't leave records in the bucket; any other run writes no run record, status update or run and status events, and logs that it is not being recorded. Saved plan manifests and the apply gate work the same either way. Set `backend_plans_only: false` to record every run. Because a run that isn't recorded leaves the status untouched, an apply or destroy made from a local run doesn't clear the definition's `pending_plan` or update its last apply; the status catches up at the next recorded plan, apply or destroy, and `worker plans gc` reports the state as changed outside a recorded run.
 
 To leave out other runs, such as a scheduled check, gate the block in the config template instead of the worker deciding what a run is for:
 
