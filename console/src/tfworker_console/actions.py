@@ -41,13 +41,13 @@ from .auth import Principal
 from .groups import Groups
 from .logs import describe, failure
 from .plans import project as project_plan
-from .reconcile import LEASE_SUFFIX, LOCK_SUFFIX, STATE_FILE
+from .reconcile import LEASE_SUFFIX, LOCK_SUFFIX, MISSING, STATE_FILE
+from .reconcile import client_error_code as _code
 from .stores import StoreConfig
 
 log = logging.getLogger(__name__)
 
 PLAN_ACTIONS = ("recheck", "expire", "discard")
-MISSING = ("NoSuchKey", "404", "NotFound")
 CONFLICT = ("PreconditionFailed", "412", "ConditionalRequestConflict", "409")
 CLIENT_ERRORS = (
     BackendError,
@@ -493,7 +493,3 @@ def _describe(error: Exception) -> str:
     if isinstance(error, botocore.exceptions.ClientError):
         return f"{_code(error)}: {error}"
     return str(error)
-
-
-def _code(error: botocore.exceptions.ClientError) -> str:
-    return str(error.response.get("Error", {}).get("Code", ""))

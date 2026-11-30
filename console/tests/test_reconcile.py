@@ -658,6 +658,41 @@ class TestFailures:
             assert session.get(db.Plan, ("dev", "P1")) is not None
             assert session.get(db.Status, ("dev", "sandbox", "net")) is None
 
+    def test_objects_deleted_after_listing_are_skipped(
+        self, two_stores, sessions, mocker
+    ):
+        from tfworker_console import reconcile
+
+        s3 = boto3.client("s3", region_name="us-west-2")
+        lock_key = "tf/sandbox/net/terraform.tfstate.tflock"
+        put(s3, "dev-state", lock_key, lock_body())
+        reconciler = Reconciler(two_stores, sessions)
+        assert reconciler.reconcile("dev").locks == 1
+        put(s3, "dev-state", lock_key, lock_body(lock_id="lock-2"))
+        status_key = "tf/sandbox/_tfworker/status/net.json"
+        body = json.loads(
+            s3.get_object(Bucket="dev-state", Key=status_key)["Body"].read()
+        )
+        put(s3, "dev-state", status_key, json.dumps(body, indent=1))
+        real_get = reconcile._get
+
+        def get(client, bucket_name, key):
+            if key in (lock_key, status_key):
+                client.delete_object(Bucket=bucket_name, Key=key)
+            return real_get(client, bucket_name, key)
+
+        mocker.patch.object(reconcile, "_get", side_effect=get)
+        summary = reconciler.reconcile("dev")
+        assert summary.errors == []
+        assert (summary.locks, summary.fetched) == (0, 0)
+        with sessions() as session:
+            assert session.get(db.Lock, ("dev", "sandbox", "net")) is None
+            assert session.get(db.Store, "dev").last_error is None
+        mocker.stopall()
+        assert reconciler.reconcile("dev").removed == 1
+        with sessions() as session:
+            assert session.get(db.Status, ("dev", "sandbox", "net")) is None
+
     def test_a_database_error_in_one_deployment_keeps_the_others(
         self, two_stores, sessions, mocker
     ):
@@ -907,6 +942,23 @@ class TestCli:
             .exit_code
             == 2
         )
+
+    def test_a_lock_released_mid_reconcile_exits_zero(self, env, mocker):
+        from tfworker_console import reconcile
+
+        s3 = boto3.client("s3", region_name="us-west-2")
+        lock_key = "tf/sandbox/net/terraform.tfstate.tflock"
+        put(s3, "dev-state", lock_key, lock_body())
+        real_get = reconcile._get
+
+        def get(client, bucket_name, key):
+            if key == lock_key:
+                client.delete_object(Bucket=bucket_name, Key=key)
+            return real_get(client, bucket_name, key)
+
+        mocker.patch.object(reconcile, "_get", side_effect=get)
+        result = CliRunner().invoke(main, ["reconcile", "--store", "dev"])
+        assert result.exit_code == 0, result.output
 
     def test_errors_exit_nonzero(self, env, two_stores):
         boto3.client("s3", region_name="us-west-2").put_object(
