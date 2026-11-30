@@ -54,6 +54,10 @@ class TestReporting:
         reporting = ConfigFile(reporting={}).reporting
         assert reporting.resources and reporting.state_serials
         assert reporting.status_retries == 5
+        assert reporting.backend_plans_only is False
+        assert ConfigFile(
+            reporting={"backend_plans_only": True}
+        ).reporting.backend_plans_only
 
     def test_rejects_unknown_key_and_bad_retries(self):
         with pytest.raises(ValidationError):

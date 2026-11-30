@@ -2598,6 +2598,17 @@ class TestPhaseDispatch:
         (listener,) = cmd.phases.listeners
         assert isinstance(listener, RunRecorder)
 
+    def test_no_recorder_for_local_plans_when_limited_to_backend_plans(self, tmp_path):
+        from tfworker.custom_types.config_file import ReportingOptions
+
+        cmd = make_command(tmp_path)
+        cmd.app_state.loaded_config.reporting = ReportingOptions(
+            backend_plans_only=True
+        )
+        cmd.app_state.backend = SimpleNamespace(report_storage=True)
+        cmd.app_state.root_options.backend_plans = False
+        assert cmd.phases.listeners == []
+
     def test_action_pre_and_post(self, tmp_path, mocker):
         cmd = make_command(tmp_path)
         phases = mocker.patch.object(cmd, "_phases", create=True)
