@@ -140,6 +140,7 @@ Writes run records and per-definition status beside each state; off when the blo
 | `resources` | boolean | `true` | Record changed resource addresses, not only counts |
 | `state_serials` | boolean | `true` | Read state lineage and serial around plan and apply |
 | `status_retries` | integer | `5` | Attempts at a status update another run raced |
+| `backend_plans_only` | boolean | `false` | Record only runs that keep their plans in the backend (--backend-plans) |
 
 ## Handlers
 

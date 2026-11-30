@@ -501,6 +501,28 @@ class TestReadiness:
         assert recorder.app_state is state
         assert recorder.options.resources
 
+    def test_backend_plans_only(self, backend, mocker):
+        info = mocker.patch("tfworker.reporting.log.info")
+        state = SimpleNamespace(
+            loaded_config=SimpleNamespace(
+                reporting=ReportingOptions(backend_plans_only=True)
+            ),
+            backend=backend,
+            root_options=SimpleNamespace(backend_plans=False),
+        )
+        assert RunRecorder.from_app_state(state) is None
+        assert "limited to backend plans" in info.call_args.args[0]
+        state.root_options.backend_plans = True
+        assert RunRecorder.from_app_state(state) is not None
+
+    def test_backend_plans_not_required_by_default(self, backend):
+        state = SimpleNamespace(
+            loaded_config=SimpleNamespace(reporting=ReportingOptions()),
+            backend=backend,
+            root_options=SimpleNamespace(backend_plans=False),
+        )
+        assert RunRecorder.from_app_state(state) is not None
+
     def test_off_without_report_storage(self, mocker):
         warn = mocker.patch("tfworker.reporting.log.warn")
         state = SimpleNamespace(
