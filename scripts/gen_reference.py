@@ -377,7 +377,8 @@ def render_config() -> str:
         "reporting",
         ReportingOptions,
         "Writes run records and per-definition status beside each state; off when "
-        "the block is absent. See [Run reporting](../reporting.md).",
+        "the block is absent, and by default limited to runs with `--backend-plans`. "
+        "See [Run reporting](../reporting.md).",
     )
     lines += [
         "## Handlers",

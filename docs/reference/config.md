@@ -133,7 +133,7 @@ Waits for held state locks; off when the block is absent. Durations are seconds 
 
 ### reporting
 
-Writes run records and per-definition status beside each state; off when the block is absent. See [Run reporting](../reporting.md).
+Writes run records and per-definition status beside each state; off when the block is absent, and by default limited to runs with `--backend-plans`. See [Run reporting](../reporting.md).
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |

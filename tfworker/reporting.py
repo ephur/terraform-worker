@@ -16,8 +16,9 @@ Two kinds of object are written under ``<prefix>/_tfworker/``:
 Records hold resource addresses, actions, counts and timings. They never hold
 attribute values from plans or state.
 
-Reporting is core, configured by the top-level ``reporting`` block and off
-when it is absent::
+Reporting is core, configured by the ``reporting`` block under ``terraform:``
+and off when it is absent. By default only runs with ``--backend-plans`` are
+recorded::
 
     reporting:
       resources: true        # record changed resource addresses in run records

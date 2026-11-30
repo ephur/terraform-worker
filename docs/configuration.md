@@ -8,7 +8,7 @@ squall_repo: &squallRepo git@github.com:example/squall.git   # an anchor, ignore
 terraform:
   worker_options:
     backend: s3
-  reporting: {}        # turns on run reporting
+  reporting: {}        # turns on run reporting (runs with --backend-plans)
   locking: {}          # turns on state lock waiting
   definitions:
     network:

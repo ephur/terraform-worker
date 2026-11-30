@@ -25,7 +25,7 @@ A definition's health is the worst that applies:
 - **failing**: its newest failure is newer than its newest successful plan or apply.
 - **changes**: a saved plan is pending and unexpired, or its newest successful plan found changes that no successful apply has made since.
 - **locked**: its state lock is held.
-- **unreported**: it has a state file but no status snapshot from the worker, because run reporting is off for it or no configuration runs it any more.
+- **unreported**: it has a state file but no status snapshot from the worker, because run reporting is off for it, its runs don't keep plans in the backend (`backend_plans_only`), or no configuration runs it any more.
 - **ok**: none of the above.
 
 A lock is `live` while its holder's [lease](../locking.md) is fresh, and `stale` once the lease stops beating or, for a lock with no lease, once it is older than `TFWORKER_CONSOLE_LOCK_STALE_AFTER` (two hours). Lock state is judged as of the reconcile that saw it, and each lock shows how long ago that was.
