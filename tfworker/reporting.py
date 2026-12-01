@@ -16,12 +16,14 @@ Two kinds of object are written under ``<prefix>/_tfworker/``:
 Records hold resource addresses, actions, counts and timings. They never hold
 attribute values from plans or state.
 
-Reporting is core, configured by the top-level ``reporting`` block and off
-when it is absent::
+Reporting is core, configured by the ``reporting`` block under ``terraform:``
+and off when it is absent. By default only runs with ``--backend-plans`` are
+recorded::
 
     reporting:
       resources: true        # record changed resource addresses in run records
       state_serials: true    # read state lineage and serial around plan and apply
+      backend_plans_only: true   # skip runs that do not keep plans in the backend
 """
 
 import json
@@ -92,6 +94,11 @@ class RunRecorder(PhaseListener):
             return None
         if not getattr(app_state.backend, "report_storage", False):
             log.warn("reporting is configured but the backend cannot store reports")
+            return None
+        if options.backend_plans_only and not getattr(
+            app_state.root_options, "backend_plans", False
+        ):
+            log.info("not recording this run: reporting is limited to backend plans")
             return None
         return cls(options, app_state)
 

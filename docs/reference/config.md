@@ -133,13 +133,14 @@ Waits for held state locks; off when the block is absent. Durations are seconds 
 
 ### reporting
 
-Writes run records and per-definition status beside each state; off when the block is absent. See [Run reporting](../reporting.md).
+Writes run records and per-definition status beside each state; off when the block is absent, and by default limited to runs with `--backend-plans`. See [Run reporting](../reporting.md).
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `resources` | boolean | `true` | Record changed resource addresses, not only counts |
 | `state_serials` | boolean | `true` | Read state lineage and serial around plan and apply |
 | `status_retries` | integer | `5` | Attempts at a status update another run raced |
+| `backend_plans_only` | boolean | `true` | Record only runs that keep their plans in the backend (--backend-plans) |
 
 ## Handlers
 

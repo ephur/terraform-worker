@@ -79,7 +79,7 @@
 
 {% if not health and counts.unreported %}
 <div class="calm quiet">
-  <span><strong class="hc h-unreported">{{ counts.unreported }} unreported</strong> <span class="muted">{{ counts.unreported }} definition{{ 's' if counts.unreported != 1 }} {{ 'have' if counts.unreported != 1 else 'has' }} a state file but no status from the worker: run reporting is off for {{ 'them' if counts.unreported != 1 else 'it' }}, or no configuration runs {{ 'them' if counts.unreported != 1 else 'it' }} any more. {% if unreported %}They are listed with the rest.{% else %}They are counted, not listed.{% endif %}</span></span>
+  <span><strong class="hc h-unreported">{{ counts.unreported }} unreported</strong> <span class="muted">{{ counts.unreported }} definition{{ 's' if counts.unreported != 1 }} {{ 'have' if counts.unreported != 1 else 'has' }} a state file but no status from the worker: run reporting is off for {{ 'them' if counts.unreported != 1 else 'it' }}, {{ 'their' if counts.unreported != 1 else 'its' }} runs don't keep plans in the backend, or no configuration runs {{ 'them' if counts.unreported != 1 else 'it' }} any more. {% if unreported %}They are listed with the rest.{% else %}They are counted, not listed.{% endif %}</span></span>
   {% if unreported %}<a class="btn" href="{{ link('/', q=q) }}">Hide them</a>{% else %}<a class="btn" href="{{ link('/', unreported='true', q=q) }}">List them</a>{% endif %}
 </div>
 {% endif %}
