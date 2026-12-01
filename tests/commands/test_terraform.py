@@ -11,7 +11,7 @@ from tfworker.commands.terraform import (
     TerraformCommandConfig,
     TerraformResult,
 )
-from tfworker.constants import PINNED_PROVIDERS_DIRNAME
+from tfworker.constants import PINNED_PROVIDERS_DIRNAME, PLUGIN_CACHE_DIRNAME
 from tfworker.custom_types.terraform import TerraformAction, TerraformStage
 from tfworker.definitions.model import Definition
 from tfworker.exceptions import (
@@ -48,9 +48,31 @@ class TestTerraformEnv:
         from tfworker.commands.terraform import terraform_env
 
         monkeypatch.setenv("FROM_OS", "1")
-        env = terraform_env(SimpleNamespace(authenticators=None))
+        env = terraform_env(SimpleNamespace(authenticators=None, working_dir="/work"))
         assert env["FROM_OS"] == "1"
         assert env["TF_IN_AUTOMATION"] == "1"
+
+    def test_terraform_env_sets_plugin_cache(self, monkeypatch):
+        from tfworker.commands.terraform import terraform_env
+
+        monkeypatch.delenv("TF_PLUGIN_CACHE_DIR", raising=False)
+        env = terraform_env(SimpleNamespace(authenticators=None, working_dir="/work"))
+        assert env["TF_PLUGIN_CACHE_DIR"] == f"/work/{PLUGIN_CACHE_DIRNAME}"
+
+    def test_terraform_env_keeps_plugin_cache_from_env(self, monkeypatch):
+        from tfworker.commands.terraform import terraform_env
+
+        monkeypatch.setenv("TF_PLUGIN_CACHE_DIR", "/shared/plugins")
+        env = terraform_env(SimpleNamespace(authenticators=None, working_dir="/work"))
+        assert env["TF_PLUGIN_CACHE_DIR"] == "/shared/plugins"
+
+    def test_empty_plugin_cache_env_is_ignored(self, monkeypatch):
+        from tfworker.commands.terraform import plugin_cache_dir
+
+        monkeypatch.setenv("TF_PLUGIN_CACHE_DIR", "")
+        assert plugin_cache_dir(SimpleNamespace(working_dir="/work")) == (
+            f"/work/{PLUGIN_CACHE_DIRNAME}"
+        )
 
 
 class TestTerraformCommandConfig:
@@ -199,6 +221,7 @@ class TestTerraformCommandMethods:
         cmd = make_command(tmp_path)
         mprov = mocker.patch("tfworker.util.terraform.mirror_providers")
         mocker.patch("tfworker.util.terraform.link_pinned_providers")
+        mocker.patch("tfworker.util.terraform.fill_plugin_cache")
         cmd.prep_providers()
         assert cmd.app_state.terraform_options.provider_cache
         mprov.assert_called_once()
@@ -207,6 +230,7 @@ class TestTerraformCommandMethods:
         cmd = make_command(tmp_path, provider_cache=str(tmp_path / "cache"))
         mprov = mocker.patch("tfworker.util.terraform.mirror_providers")
         mocker.patch("tfworker.util.terraform.link_pinned_providers")
+        mocker.patch("tfworker.util.terraform.fill_plugin_cache")
         cmd.prep_providers()
         assert cmd.app_state.terraform_options.provider_cache.endswith("cache")
         mprov.assert_called_once()
@@ -216,6 +240,7 @@ class TestTerraformCommandMethods:
         cmd = make_command(tmp_path, working_dir=None)
         mprov = mocker.patch("tfworker.util.terraform.mirror_providers")
         mocker.patch("tfworker.util.terraform.link_pinned_providers")
+        mocker.patch("tfworker.util.terraform.fill_plugin_cache")
         cmd.prep_providers()
         assert mprov.call_args.args[2] == str(tmp_path)
 
@@ -223,6 +248,7 @@ class TestTerraformCommandMethods:
         cmd = make_command(tmp_path, provider_cache=str(tmp_path / "cache"))
         mocker.patch("tfworker.util.terraform.mirror_providers")
         link = mocker.patch("tfworker.util.terraform.link_pinned_providers")
+        mocker.patch("tfworker.util.terraform.fill_plugin_cache")
         cmd.prep_providers()
         link.assert_called_once_with(
             "providers",
@@ -237,6 +263,49 @@ class TestTerraformCommandMethods:
         link = mocker.patch("tfworker.util.terraform.link_pinned_providers")
         cmd.prep_providers()
         link.assert_not_called()
+
+    def test_prep_providers_fills_plugin_cache(self, tmp_path, mocker, monkeypatch):
+        monkeypatch.delenv("TF_PLUGIN_CACHE_DIR", raising=False)
+        cmd = make_command(tmp_path)
+        mocker.patch("tfworker.util.terraform.mirror_providers")
+        mocker.patch("tfworker.util.terraform.link_pinned_providers")
+        fill = mocker.patch("tfworker.util.terraform.fill_plugin_cache")
+        cmd.prep_providers()
+        assert (tmp_path / PLUGIN_CACHE_DIRNAME).is_dir()
+        args = fill.call_args.args
+        assert args[:4] == (
+            "providers",
+            cmd.app_state.terraform_options.terraform_bin,
+            str(tmp_path),
+            str(tmp_path / PINNED_PROVIDERS_DIRNAME),
+        )
+        assert args[4]["TF_PLUGIN_CACHE_DIR"] == str(tmp_path / PLUGIN_CACHE_DIRNAME)
+
+    def test_prep_providers_creates_plugin_cache_from_env(
+        self, tmp_path, mocker, monkeypatch
+    ):
+        cache = tmp_path / "shared" / "plugins"
+        monkeypatch.setenv("TF_PLUGIN_CACHE_DIR", str(cache))
+        cmd = make_command(tmp_path)
+        cmd.app_state.providers = None
+        mocker.patch("tfworker.util.terraform.mirror_providers")
+        fill = mocker.patch("tfworker.util.terraform.fill_plugin_cache")
+        cmd.prep_providers()
+        assert cache.is_dir()
+        assert not (tmp_path / PLUGIN_CACHE_DIRNAME).exists()
+        fill.assert_not_called()
+
+    def test_prep_providers_plugin_cache_error_exits(self, tmp_path, mocker):
+        cmd = make_command(tmp_path)
+        mocker.patch("tfworker.util.terraform.mirror_providers")
+        mocker.patch("tfworker.util.terraform.link_pinned_providers")
+        mocker.patch(
+            "tfworker.util.terraform.fill_plugin_cache",
+            side_effect=TFWorkerException("could not fill the plugin cache"),
+        )
+        with pytest.raises(SystemExit):
+            cmd.prep_providers()
+        cmd.ctx.exit.assert_called_with(1)
 
     def test_prep_providers_pinning_error_exits(self, tmp_path, mocker):
         cmd = make_command(tmp_path)

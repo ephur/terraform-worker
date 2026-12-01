@@ -1,6 +1,7 @@
 """Tests for tfworker.util.terraform's subprocess-driving functions."""
 
 from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -225,4 +226,58 @@ class TestLockProviders:
         with pytest.raises(TFWorkerException, match="could not lock providers"):
             tf_util.lock_providers(
                 "/bin/terraform", str(tmp_path), "/pinned", {}, "def1"
+            )
+
+
+class TestFillPluginCache:
+    def test_runs_one_init_requiring_the_pinned_providers(
+        self, tmp_path, mocker, pinned_providers
+    ):
+        seen = {}
+
+        def fake_run(command, **kwargs):
+            seen["command"] = command
+            seen["kwargs"] = kwargs
+            seen["config"] = (Path(kwargs["cwd"]) / "terraform.tf").read_text()
+            return (0, b"", b"")
+
+        mocker.patch("tfworker.util.terraform.pipe_exec_logged", side_effect=fake_run)
+        env = {"TF_PLUGIN_CACHE_DIR": "/plugins"}
+
+        tf_util.fill_plugin_cache(
+            pinned_providers, "/bin/terraform", str(tmp_path), "/pinned", env
+        )
+
+        assert seen["command"] == (
+            "/bin/terraform init -input=false -backend=false -plugin-dir=/pinned"
+        )
+        assert seen["kwargs"]["env"] is env
+        assert Path(seen["kwargs"]["cwd"]).parent == tmp_path
+        assert seen["config"].startswith("terraform {\n  required_providers {")
+        assert 'source = "hashicorp/aws"' in seen["config"]
+        assert 'version = "5.1.0"' in seen["config"]
+        assert 'source = "gavinbunney/kubectl"' in seen["config"]
+        assert list(tmp_path.iterdir()) == []
+
+    def test_failure_raises(self, tmp_path, mocker, pinned_providers):
+        mocker.patch(
+            "tfworker.util.terraform.pipe_exec_logged",
+            return_value=(1, b"", b"\x1b[31mError:\x1b[0m bad cache"),
+        )
+
+        with pytest.raises(
+            TFWorkerException, match="could not fill the plugin cache: Error: bad cache"
+        ):
+            tf_util.fill_plugin_cache(
+                pinned_providers, "/bin/terraform", str(tmp_path), "/pinned", {}
+            )
+
+    def test_failure_without_stderr(self, tmp_path, mocker, pinned_providers):
+        mocker.patch(
+            "tfworker.util.terraform.pipe_exec_logged", return_value=(1, b"", None)
+        )
+
+        with pytest.raises(TFWorkerException, match="could not fill the plugin cache"):
+            tf_util.fill_plugin_cache(
+                pinned_providers, "/bin/terraform", str(tmp_path), "/pinned", {}
             )

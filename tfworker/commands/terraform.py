@@ -14,7 +14,7 @@ import tfworker.util.hooks as hooks
 import tfworker.util.log as log
 import tfworker.util.terraform as tf_util
 from tfworker.commands.base import BaseCommand
-from tfworker.constants import PINNED_PROVIDERS_DIRNAME
+from tfworker.constants import PINNED_PROVIDERS_DIRNAME, PLUGIN_CACHE_DIRNAME
 from tfworker.custom_types.terraform import TerraformAction, TerraformStage
 from tfworker.definitions import Definition
 from tfworker.exceptions import (
@@ -155,16 +155,30 @@ class TerraformCommand(BaseCommand):
             log.error(f"error mirroring providers: {e}")
             self.ctx.exit(1)
 
+        Path(plugin_cache_dir(self.app_state)).mkdir(parents=True, exist_ok=True)
         if not self.app_state.providers:
             return
+        pinned = str(self.app_state.working_dir / PINNED_PROVIDERS_DIRNAME)
         try:
             tf_util.link_pinned_providers(
                 self.app_state.providers,
                 self.app_state.terraform_options.provider_cache,
-                str(self.app_state.working_dir / PINNED_PROVIDERS_DIRNAME),
+                pinned,
             )
         except TFWorkerException as e:
             log.error(f"error pinning providers: {e}")
+            self.ctx.exit(1)
+
+        try:
+            tf_util.fill_plugin_cache(
+                self.app_state.providers,
+                self.app_state.terraform_options.terraform_bin,
+                str(self.app_state.working_dir),
+                pinned,
+                terraform_env(self.app_state),
+            )
+        except TFWorkerException as e:
+            log.error(f"error filling the plugin cache: {e}")
             self.ctx.exit(1)
 
     def _get_definitions_needing_init(self) -> list[str]:
@@ -1680,6 +1694,25 @@ class TerraformCommandConfig:
         return terraform_env(self._app_state)
 
 
+def plugin_cache_dir(app_state: "AppState") -> str:
+    """
+    The plugin cache terraform installs providers into.
+
+    TF_PLUGIN_CACHE_DIR from the environment when it is set, so a cache that
+    outlives the run can be shared; otherwise a directory in the working
+    directory.
+
+    Args:
+        app_state (AppState): The application state.
+
+    Returns:
+        str: The plugin cache directory.
+    """
+    return os.environ.get("TF_PLUGIN_CACHE_DIR") or str(
+        Path(app_state.working_dir) / PLUGIN_CACHE_DIRNAME
+    )
+
+
 def terraform_env(app_state: "AppState") -> Dict[str, str]:
     """
     Build the environment every terraform command runs with.
@@ -1695,6 +1728,7 @@ def terraform_env(app_state: "AppState") -> Dict[str, str]:
         Dict[str, str]: The environment for a terraform subprocess.
     """
     env = os.environ.copy()
+    env["TF_PLUGIN_CACHE_DIR"] = plugin_cache_dir(app_state)
     # acknowledge that we are using a plugin cache; and compute the lockfile each run
     env["TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE"] = "1"
     # reduce non essential terraform output

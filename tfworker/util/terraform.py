@@ -4,6 +4,7 @@
 import pathlib
 import re
 from functools import lru_cache
+from tempfile import TemporaryDirectory
 from typing import Dict, List, Tuple, Union
 
 import click
@@ -186,6 +187,51 @@ def lock_providers(
             f"could not lock providers for definition {name}; every provider it uses "
             "must be pinned under providers in the config, at a version its "
             f"constraints allow: {strip_ansi((stderr or b'').decode())}"
+        )
+
+
+def fill_plugin_cache(
+    providers: ProvidersCollection,
+    terraform_bin: str,
+    working_dir: str,
+    mirror_dir: str,
+    env: Dict[str, str],
+) -> None:
+    """
+    Install every pinned provider into the plugin cache with one terraform init.
+
+    Terraform does not support concurrent writes to TF_PLUGIN_CACHE_DIR. Once
+    each pinned provider is in it, the definitions' inits, which run in
+    parallel, only read the cache and link to it.
+
+    Args:
+        providers (ProvidersCollection): The configured providers.
+        terraform_bin (str): The path to the terraform binary.
+        working_dir (str): The working directory, for the temporary configuration.
+        mirror_dir (str): A mirror holding only the pinned providers.
+        env (Dict[str, str]): The environment for terraform, with TF_PLUGIN_CACHE_DIR set.
+
+    Raises:
+        TFWorkerException: If terraform init fails.
+    """
+    with TemporaryDirectory(dir=working_dir) as config_dir:
+        pathlib.Path(config_dir, "terraform.tf").write_text(
+            f"terraform {{\n{providers.required_hcl()}\n}}\n"
+        )
+        return_code, _, stderr = pipe_exec_logged(
+            f"{terraform_bin} init -input=false -backend=false -plugin-dir={mirror_dir}",
+            label="terraform init",
+            cwd=config_dir,
+            env=env,
+            stream_output=False,
+            success_level=log.LogLevel.DEBUG,
+            extra={"plugin_cache_dir": env.get("TF_PLUGIN_CACHE_DIR")},
+            message="terraform init output for the plugin cache",
+            debug_when_not_streaming=True,
+        )
+    if return_code != 0:
+        raise TFWorkerException(
+            f"could not fill the plugin cache: {strip_ansi((stderr or b'').decode())}"
         )
 
 
