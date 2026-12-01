@@ -22,6 +22,11 @@ from tfworker.exceptions import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_external_plugin_cache(monkeypatch):
+    monkeypatch.delenv("TF_PLUGIN_CACHE_DIR", raising=False)
+
+
 class DummyAppState:
     class Opts:
         def __init__(self):
@@ -84,6 +89,17 @@ class TestTerraformEnv:
             SimpleNamespace(authenticators=None, working_dir="/work", providers=None)
         )
         assert "TF_PLUGIN_CACHE_DIR" not in env
+
+    def test_terraform_env_without_providers_keeps_plugin_cache_from_env(
+        self, monkeypatch
+    ):
+        from tfworker.commands.terraform import terraform_env
+
+        monkeypatch.setenv("TF_PLUGIN_CACHE_DIR", "plugins")
+        env = terraform_env(
+            SimpleNamespace(authenticators=None, working_dir="/work", providers=None)
+        )
+        assert env["TF_PLUGIN_CACHE_DIR"] == "plugins"
 
     def test_relative_plugin_cache_env_is_made_absolute(self, tmp_path, monkeypatch):
         from tfworker.commands.terraform import plugin_cache_dir

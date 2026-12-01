@@ -273,7 +273,10 @@ class TestFillPluginCache:
             return (0, b"", b"")
 
         mocker.patch("tfworker.util.terraform.pipe_exec_logged", side_effect=fake_run)
-        env = {"TF_PLUGIN_CACHE_DIR": "/plugins"}
+        env = {
+            "TF_PLUGIN_CACHE_DIR": "/plugins",
+            "TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE": "1",
+        }
 
         tf_util.fill_plugin_cache(
             pinned_providers, "/bin/terraform", str(tmp_path), "/pinned", env
@@ -282,7 +285,8 @@ class TestFillPluginCache:
         assert seen["command"] == (
             "/bin/terraform init -input=false -backend=false -plugin-dir=/pinned"
         )
-        assert seen["kwargs"]["env"] is env
+        assert seen["kwargs"]["env"] == {"TF_PLUGIN_CACHE_DIR": "/plugins"}
+        assert "TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE" in env
         assert Path(seen["kwargs"]["cwd"]).parent == tmp_path
         assert seen["config"].startswith("terraform {\n  required_providers {")
         assert 'source = "hashicorp/aws"' in seen["config"]
@@ -312,3 +316,18 @@ class TestFillPluginCache:
             tf_util.fill_plugin_cache(
                 pinned_providers, "/bin/terraform", str(tmp_path), "/pinned", {}
             )
+
+    def test_config_write_error_raises(self, tmp_path, mocker, pinned_providers):
+        run = mocker.patch("tfworker.util.terraform.pipe_exec_logged")
+
+        with pytest.raises(
+            TFWorkerException, match="could not fill the plugin cache: .*No such file"
+        ):
+            tf_util.fill_plugin_cache(
+                pinned_providers,
+                "/bin/terraform",
+                str(tmp_path / "missing"),
+                "/pinned",
+                {},
+            )
+        run.assert_not_called()

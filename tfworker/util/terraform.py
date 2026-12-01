@@ -211,6 +211,12 @@ def fill_plugin_cache(
     each pinned provider is in it, the definitions' inits, which run in
     parallel, only read the cache and link to it.
 
+    The init runs without TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE and
+    without a lock file, so Terraform cannot verify an existing cache entry and
+    installs each provider from the pinned mirror again, replacing a stale or
+    damaged copy. The definitions' lock files are then hashed from cache entries
+    that match the pinned packages.
+
     Args:
         providers (ProvidersCollection): The configured providers.
         terraform_bin (str): The path to the terraform binary.
@@ -219,8 +225,33 @@ def fill_plugin_cache(
         env (Dict[str, str]): The environment for terraform, with TF_PLUGIN_CACHE_DIR set.
 
     Raises:
-        TFWorkerException: If terraform init fails.
+        TFWorkerException: If terraform init fails, or its configuration cannot
+            be written.
     """
+    fill_env = {
+        k: v
+        for k, v in env.items()
+        if k != "TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE"
+    }
+    try:
+        return_code, stderr = _run_fill_init(
+            providers, terraform_bin, working_dir, mirror_dir, fill_env
+        )
+    except OSError as e:
+        raise TFWorkerException(f"could not fill the plugin cache: {e}") from e
+    if return_code != 0:
+        raise TFWorkerException(
+            f"could not fill the plugin cache: {strip_ansi((stderr or b'').decode(errors='replace'))}"
+        )
+
+
+def _run_fill_init(
+    providers: ProvidersCollection,
+    terraform_bin: str,
+    working_dir: str,
+    mirror_dir: str,
+    env: Dict[str, str],
+) -> Tuple[int, bytes]:
     with TemporaryDirectory(dir=working_dir) as config_dir:
         pathlib.Path(config_dir, "terraform.tf").write_text(
             f"terraform {{\n{providers.required_hcl()}\n}}\n"
@@ -236,10 +267,7 @@ def fill_plugin_cache(
             message="terraform init output for the plugin cache",
             debug_when_not_streaming=True,
         )
-    if return_code != 0:
-        raise TFWorkerException(
-            f"could not fill the plugin cache: {strip_ansi((stderr or b'').decode(errors='replace'))}"
-        )
+    return return_code, stderr
 
 
 @lru_cache
