@@ -224,9 +224,11 @@ def test_create_terraform_lockfile_locks_with_pinned_mirror(def_prepare, mocker)
     def_prepare._app_state.providers = MagicMock()
     def_prepare._app_state.terraform_options.provider_cache = "cache"
     mocker.patch("tfworker.commands.terraform.terraform_env", return_value={"ENV": "1"})
+    def_prepare._app_state.terraform_version = (1, 8)
     m = mocker.patch("tfworker.definitions.prepare.lock_providers")
     def_prepare.create_terraform_lockfile("def1")
     kwargs = m.call_args.kwargs
+    assert kwargs["plugin_cache"] is True
     working_dir = Path(def_prepare._app_state.working_dir)
     assert kwargs["mirror_dir"] == str(working_dir / PINNED_PROVIDERS_DIRNAME)
     assert kwargs["definition_path"] == str(
@@ -240,10 +242,21 @@ def test_create_terraform_lockfile_locks_with_pinned_mirror(def_prepare, mocker)
     )
 
 
+def test_create_terraform_lockfile_without_plugin_cache_before_1_8(def_prepare, mocker):
+    def_prepare._app_state.providers = MagicMock()
+    def_prepare._app_state.terraform_options.provider_cache = "cache"
+    def_prepare._app_state.terraform_version = (1, 7)
+    mocker.patch("tfworker.commands.terraform.terraform_env", return_value={})
+    m = mocker.patch("tfworker.definitions.prepare.lock_providers")
+    def_prepare.create_terraform_lockfile("def1")
+    assert m.call_args.kwargs["plugin_cache"] is False
+
+
 def test_create_terraform_lockfile_propagates_failure(def_prepare, mocker):
     def_prepare._app_state.providers = MagicMock()
     def_prepare._app_state.terraform_options.provider_cache = "cache"
     mocker.patch("tfworker.commands.terraform.terraform_env", return_value={})
+    def_prepare._app_state.terraform_version = (1, 8)
     mocker.patch(
         "tfworker.definitions.prepare.lock_providers",
         side_effect=TFWorkerException("could not lock providers"),
