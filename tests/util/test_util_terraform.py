@@ -109,15 +109,17 @@ class TestLinkPinnedProviders:
             == mirror / "registry.terraform.io" / "gavinbunney" / "kubectl"
         )
 
-    def test_relinks_an_existing_mirror(self, tmp_path, pinned_providers):
+    def test_rebuilds_an_existing_mirror(self, tmp_path, pinned_providers):
         cache = tmp_path / "cache"
         _package(cache, "registry.terraform.io", "hashicorp", "aws", "5.1.0")
         _package(cache, "registry.terraform.io", "gavinbunney", "kubectl", "1.14.0")
         mirror = tmp_path / "pinned"
+        stale = _package(mirror, "registry.terraform.io", "hashicorp", "aws", "5.0.0")
 
         tf_util.link_pinned_providers(pinned_providers, str(cache), str(mirror))
         tf_util.link_pinned_providers(pinned_providers, str(cache), str(mirror))
 
+        assert not stale.exists()
         assert len(list(mirror.rglob("*.zip"))) == 2
 
     def test_relative_cache_links_resolve(
@@ -213,6 +215,17 @@ class TestLockProviders:
             TFWorkerException,
             match="could not lock providers for definition def1; .*: Error: provider hashicorp/null not found",
         ):
+            tf_util.lock_providers(
+                "/bin/terraform", str(tmp_path), "/pinned", {}, "def1"
+            )
+
+    def test_failure_with_undecodable_stderr(self, tmp_path, mocker):
+        mocker.patch(
+            "tfworker.util.terraform.pipe_exec_logged",
+            return_value=(1, b"", b"Error: \xff bad"),
+        )
+
+        with pytest.raises(TFWorkerException, match="Error: \ufffd bad"):
             tf_util.lock_providers(
                 "/bin/terraform", str(tmp_path), "/pinned", {}, "def1"
             )

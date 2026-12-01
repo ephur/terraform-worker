@@ -3,6 +3,7 @@
 # the TerraformCommand class, making it easier to test and maintain
 import pathlib
 import re
+import shutil
 from functools import lru_cache
 from typing import Dict, List, Tuple, Union
 
@@ -106,7 +107,8 @@ def link_pinned_providers(
     """
     Build a filesystem mirror that holds only the pinned version of each provider.
 
-    Each provider's package in the provider cache is linked into mirror_dir, so
+    mirror_dir is rebuilt from scratch, and each provider's package in the
+    provider cache is linked into it, so
     `terraform providers lock -fs-mirror=<mirror_dir>` can only select the
     versions the configuration pins, whatever else the cache holds.
 
@@ -121,6 +123,7 @@ def link_pinned_providers(
     """
     opsys, arch = get_platform()
     cache = pathlib.Path(cache_dir).absolute()
+    shutil.rmtree(mirror_dir, ignore_errors=True)
     for provider in providers.values():
         version = tfhelpers.ensure_concrete_version_for_lockfile(
             provider.config.requirements.version
@@ -135,8 +138,6 @@ def link_pinned_providers(
         target_dir = pathlib.Path(mirror_dir) / gid.hostname / gid.namespace / gid.type
         target_dir.mkdir(parents=True, exist_ok=True)
         link = target_dir / package
-        if link.is_symlink() or link.exists():
-            link.unlink()
         link.symlink_to(source)
         log.trace(f"pinned provider {gid} {version} at {link}")
 
@@ -185,7 +186,7 @@ def lock_providers(
         raise TFWorkerException(
             f"could not lock providers for definition {name}; every provider it uses "
             "must be pinned under providers in the config, at a version its "
-            f"constraints allow: {strip_ansi((stderr or b'').decode())}"
+            f"constraints allow: {strip_ansi((stderr or b'').decode(errors='replace'))}"
         )
 
 
