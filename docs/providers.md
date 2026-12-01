@@ -19,7 +19,7 @@ flowchart TD
         copy["copy files, render templates"]
         workertf["write worker_generated_terraform.tf<br/>provider blocks + required_providers"]
         get["terraform get<br/>fetches modules"]
-        lock["terraform providers lock -fs-mirror=pinned-providers/<br/>writes .terraform.lock.hcl"]
+        lock["terraform providers lock -enable-plugin-cache<br/>-fs-mirror=pinned-providers/<br/>writes .terraform.lock.hcl"]
         init["terraform init -plugin-dir=provider cache<br/>-lockfile=readonly with --strict-locking<br/>links providers from the plugin cache"]
     end
 
@@ -33,7 +33,7 @@ Preparation (copy through lock) runs up to `parallel_options.max_preparation_wor
 
 ## Configuring providers
 
-Providers are configured under `providers` in the config file (see [Configuration](configuration.md#providers)). The `version` must be one exact version, such as `5.31.0`, not a constraint. It is the version every definition gets, so a constraint like `>= 5.0` is refused before any definition is prepared.
+Providers are configured under `providers` in the config file (see [Configuration](configuration.md#providers)). The `version` must be one exact version with all three parts, such as `5.31.0`, not a constraint. It is the version every definition gets, so a constraint like `>= 5.0`, or a partial version like `5.31`, stops the run before anything is downloaded.
 
 A definition's own modules can still carry constraints such as `version = ">= 5.0"` in `required_providers`. Terraform checks the pinned version against them when it writes the lock file.
 
@@ -75,7 +75,9 @@ These are decided before `terraform get`, from the definition's own files only.
 
 ## Lock files
 
-After `terraform get`, the worker deletes any lock file the definition brought with it, then runs `terraform providers lock -fs-mirror=<pinned-providers> -platform=<os>_<arch>` in the definition. Terraform reads the configuration the way `terraform init` will: the root module and every module it loads, provider local names, and providers it infers from resource types. It locks each provider it needs at the version found in the pinned mirror. Providers the definition does not use stay out of its lock file, even when they are configured.
+When `providers` is configured, after `terraform get` the worker deletes any lock file the definition brought with it, then runs `terraform providers lock -fs-mirror=<pinned-providers> -platform=<os>_<arch>` in the definition. Terraform reads the configuration the way `terraform init` will: the root module and every module it loads, provider local names, and providers it infers from resource types. It locks each provider it needs at the version found in the pinned mirror. In a definition that declares its own `required_providers`, configured providers it does not use stay out of its lock file. A definition that declares none gets `required_providers` for every configured provider (see above), so all of them are locked.
+
+The worker passes `-enable-plugin-cache`, so Terraform hashes the copy already unpacked in the plugin cache instead of unpacking each package again for every definition. The plugin cache is trusted: the lock file records the checksum of what is in it.
 
 The lock file records the `h1:` checksums of the cached packages for the current platform.
 
@@ -88,4 +90,4 @@ When Terraform cannot lock a provider, preparation fails for that definition wit
 
 ## Init
 
-`terraform init` runs with `-plugin-dir=<provider cache>`, so it installs only from the cache and never contacts a registry, and it links each provider from the plugin cache. Before using a plugin cache entry, Terraform checks it against the lock file's checksums. With `--strict-locking` (the default) it also passes `-lockfile=readonly`: init fails instead of changing the lock file, so a definition can only run the locked versions. The worker sets `TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=1` for every terraform command.
+`terraform init` runs with `-plugin-dir=<provider cache>`, so it installs only from the cache and never contacts a registry, and it links each provider from the plugin cache. Before using a plugin cache entry, Terraform checks it against the lock file's checksums. With `--strict-locking` (the default) it also passes `-lockfile=readonly`: init fails instead of changing the lock file, so a definition can only run the locked versions. The worker sets `TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=1` and `TF_PLUGIN_CACHE_DIR` for `terraform get`, `providers lock`, `init`, `plan` and `apply`.

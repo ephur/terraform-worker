@@ -18,6 +18,7 @@ from tfworker.util.terraform_helpers import (
     _not_in_cache,
     _parse_required_providers,
     _write_mirror_configuration,
+    ensure_concrete_version_for_lockfile,
     specifier_to_terraform,
 )
 
@@ -380,3 +381,19 @@ class TestSpecifierToTerraform:
 
     def test_specifier_to_terraform_from_string_equality(self):
         assert specifier_to_terraform("==1.0.0") == "=1.0.0"
+
+
+class TestEnsureConcreteVersionForLockfile:
+    @pytest.mark.parametrize(
+        "version", ["1.2.3", "1.2.3-alpha.1", "1.0.0+build.1", " 5.31.0 "]
+    )
+    def test_accepts_a_full_version(self, version):
+        assert ensure_concrete_version_for_lockfile(version) == version.strip()
+
+    @pytest.mark.parametrize(
+        "version",
+        [">= 5.0", "~> 1.14", "5.0, < 6.0", "5.31", "5", "1.2.3 1.2.4", "v1.2.3"],
+    )
+    def test_refuses_anything_else(self, version):
+        with pytest.raises(TFWorkerException):
+            ensure_concrete_version_for_lockfile(version)

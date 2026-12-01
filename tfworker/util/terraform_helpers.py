@@ -33,7 +33,7 @@ def _not_in_cache(gid: "ProviderGID", version: str, cache_dir: str) -> bool:
     Returns:
         bool: True if the provider is not in the cache directory.
     """
-    provider_dir = pathlib.Path(cache_dir) / gid.hostname / gid.namespace / gid.type
+    provider_dir = _get_provider_cache_dir(gid, cache_dir)
     platform = get_platform()
     if not provider_dir.exists():
         return True
@@ -99,7 +99,7 @@ def _create_mirror_configuration(
     return "\n".join(tf_string)
 
 
-def _get_provider_cache_dir(gid: "ProviderGID", cache_dir: str) -> str:
+def _get_provider_cache_dir(gid: "ProviderGID", cache_dir: str) -> pathlib.Path:
     """
     Get the cache directory for a provider.
 
@@ -108,7 +108,7 @@ def _get_provider_cache_dir(gid: "ProviderGID", cache_dir: str) -> str:
         cache_dir (str): The cache directory.
 
     Returns:
-        str: The cache directory for the provider.
+        pathlib.Path: The cache directory for the provider.
     """
     return pathlib.Path(cache_dir) / gid.hostname / gid.namespace / gid.type
 
@@ -326,9 +326,8 @@ def ensure_concrete_version_for_lockfile(version: str) -> str:
             f"Provider version must be a single version for lockfile (no spaces): {version}"
         )
 
-    # Loose semver-ish validation: digits with dot groups, optional pre-release/build
-    # examples: 1.2.3, 1.2.3-alpha.1, 1.0.0+build.1, 1.2
-    pattern = re.compile(r"^\d+(?:\.\d+)*(?:[-+][0-9A-Za-z\.-]+)?$")
+    # provider packages are named by full semver: 1.2.3, 1.2.3-alpha.1, 1.0.0+build.1
+    pattern = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z\.-]+)?$")
     if not pattern.match(s):
         raise TFWorkerException(
             f"Provider version must be a concrete version for lockfile: {version}"

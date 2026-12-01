@@ -3,6 +3,7 @@
 # the TerraformCommand class, making it easier to test and maintain
 import pathlib
 import re
+import shutil
 from functools import lru_cache
 from tempfile import TemporaryDirectory
 from typing import Dict, List, Tuple, Union
@@ -107,7 +108,8 @@ def link_pinned_providers(
     """
     Build a filesystem mirror that holds only the pinned version of each provider.
 
-    Each provider's package in the provider cache is linked into mirror_dir, so
+    mirror_dir is rebuilt from scratch, and each provider's package in the
+    provider cache is linked into it, so
     `terraform providers lock -fs-mirror=<mirror_dir>` can only select the
     versions the configuration pins, whatever else the cache holds.
 
@@ -122,13 +124,14 @@ def link_pinned_providers(
     """
     opsys, arch = get_platform()
     cache = pathlib.Path(cache_dir).absolute()
+    shutil.rmtree(mirror_dir, ignore_errors=True)
     for provider in providers.values():
         version = tfhelpers.ensure_concrete_version_for_lockfile(
             provider.config.requirements.version
         )
         gid = provider.gid
         package = f"terraform-provider-{gid.type}_{version}_{opsys}_{arch}.zip"
-        source = cache / gid.hostname / gid.namespace / gid.type / package
+        source = tfhelpers._get_provider_cache_dir(gid, str(cache)) / package
         if not source.is_file():
             raise TFWorkerException(
                 f"provider {gid} {version} for {opsys}_{arch} is not in the provider cache {cache}"
@@ -136,8 +139,6 @@ def link_pinned_providers(
         target_dir = pathlib.Path(mirror_dir) / gid.hostname / gid.namespace / gid.type
         target_dir.mkdir(parents=True, exist_ok=True)
         link = target_dir / package
-        if link.is_symlink() or link.exists():
-            link.unlink()
         link.symlink_to(source)
         log.trace(f"pinned provider {gid} {version} at {link}")
 
@@ -154,7 +155,9 @@ def lock_providers(
 
     Terraform reads the configuration, including the modules `terraform get`
     fetched, to find every provider it needs, and locks the version it finds in
-    mirror_dir. Any lock file already in the definition is replaced.
+    mirror_dir. It hashes the copy fill_plugin_cache put in the plugin cache
+    instead of unpacking the package again. Any lock file already in the
+    definition is replaced.
 
     Args:
         terraform_bin (str): The path to the terraform binary.
@@ -172,7 +175,8 @@ def lock_providers(
     lockfile.unlink(missing_ok=True)
     opsys, arch = get_platform()
     return_code, _, stderr = pipe_exec_logged(
-        f"{terraform_bin} providers lock -fs-mirror={mirror_dir} -platform={opsys}_{arch}",
+        f"{terraform_bin} providers lock -enable-plugin-cache "
+        f"-fs-mirror={mirror_dir} -platform={opsys}_{arch}",
         label="terraform providers lock",
         cwd=definition_path,
         env=env,
@@ -186,7 +190,7 @@ def lock_providers(
         raise TFWorkerException(
             f"could not lock providers for definition {name}; every provider it uses "
             "must be pinned under providers in the config, at a version its "
-            f"constraints allow: {strip_ansi((stderr or b'').decode())}"
+            f"constraints allow: {strip_ansi((stderr or b'').decode(errors='replace'))}"
         )
 
 
@@ -231,7 +235,7 @@ def fill_plugin_cache(
         )
     if return_code != 0:
         raise TFWorkerException(
-            f"could not fill the plugin cache: {strip_ansi((stderr or b'').decode())}"
+            f"could not fill the plugin cache: {strip_ansi((stderr or b'').decode(errors='replace'))}"
         )
 
 
