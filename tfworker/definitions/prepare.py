@@ -18,7 +18,7 @@ from tfworker.copier import Copier, CopyFactory
 from tfworker.copier.module_mirror import mirror_env
 from tfworker.exceptions import ReservedFileError, TFWorkerException
 from tfworker.util.system import pipe_exec_logged, strip_ansi
-from tfworker.util.terraform import lock_providers
+from tfworker.util.terraform import lock_providers, version_at_least
 
 if TYPE_CHECKING:
     from tfworker.app_state import AppState  # pragma: no cover  # noqa: F401
@@ -207,6 +207,12 @@ class DefinitionPrepare:
             ),
             env=terraform_env(self._app_state),
             name=name,
+            plugin_cache=version_at_least(
+                self._app_state.terraform_version
+                or self._app_state.terraform_options.terraform_bin,
+                1,
+                8,
+            ),
         )
 
     def download_modules(self, name: str, stream_output: bool = True) -> None:
