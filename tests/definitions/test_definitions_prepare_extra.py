@@ -9,8 +9,8 @@ import pytest
 import tfworker.util.log as log
 from tfworker.constants import (
     LEGACY_WORKER_TFVARS_FILENAME,
+    PINNED_PROVIDERS_DIRNAME,
     RESERVED_FILES,
-    TF_PROVIDER_DEFAULT_LOCKFILE,
     WORKER_LOCALS_FILENAME,
     WORKER_TF_FILENAME,
     WORKER_TFVARS_FILENAME,
@@ -207,58 +207,49 @@ def test_create_terraform_vars_removes_legacy_file(mocker, def_prepare, definiti
 def test_create_terraform_lockfile_skip(def_prepare, mocker):
     def_prepare._app_state.providers = None
     def_prepare._app_state.terraform_options.provider_cache = "cache"
-    m = mocker.patch("tfworker.definitions.prepare.generate_terraform_lockfile")
+    m = mocker.patch("tfworker.definitions.prepare.lock_providers")
     def_prepare.create_terraform_lockfile("def1")
     m.assert_not_called()
 
 
-def test_create_terraform_lockfile_none_result(def_prepare, mocker):
+def test_create_terraform_lockfile_skip_without_cache(def_prepare, mocker):
+    def_prepare._app_state.providers = MagicMock()
+    def_prepare._app_state.terraform_options.provider_cache = None
+    m = mocker.patch("tfworker.definitions.prepare.lock_providers")
+    def_prepare.create_terraform_lockfile("def1")
+    m.assert_not_called()
+
+
+def test_create_terraform_lockfile_locks_with_pinned_mirror(def_prepare, mocker):
     def_prepare._app_state.providers = MagicMock()
     def_prepare._app_state.terraform_options.provider_cache = "cache"
+    mocker.patch("tfworker.commands.terraform.terraform_env", return_value={"ENV": "1"})
+    m = mocker.patch("tfworker.definitions.prepare.lock_providers")
+    def_prepare.create_terraform_lockfile("def1")
+    kwargs = m.call_args.kwargs
+    working_dir = Path(def_prepare._app_state.working_dir)
+    assert kwargs["mirror_dir"] == str(working_dir / PINNED_PROVIDERS_DIRNAME)
+    assert kwargs["definition_path"] == str(
+        def_prepare._app_state.definitions["def1"].get_target_path(working_dir)
+    )
+    assert kwargs["env"] == {"ENV": "1"}
+    assert kwargs["name"] == "def1"
+    assert (
+        kwargs["terraform_bin"]
+        == def_prepare._app_state.terraform_options.terraform_bin
+    )
+
+
+def test_create_terraform_lockfile_propagates_failure(def_prepare, mocker):
+    def_prepare._app_state.providers = MagicMock()
+    def_prepare._app_state.terraform_options.provider_cache = "cache"
+    mocker.patch("tfworker.commands.terraform.terraform_env", return_value={})
     mocker.patch(
-        "tfworker.definitions.prepare.generate_terraform_lockfile", return_value=None
+        "tfworker.definitions.prepare.lock_providers",
+        side_effect=TFWorkerException("could not lock providers"),
     )
-    outfile = (
-        Path(
-            def_prepare._app_state.definitions["def1"].get_target_path(
-                def_prepare._app_state.working_dir
-            )
-        )
-        / TF_PROVIDER_DEFAULT_LOCKFILE
-    )
-    def_prepare.create_terraform_lockfile("def1")
-    assert not outfile.exists()
-
-
-def test_create_terraform_lockfile_writes(def_prepare, mocker):
-    def_prepare._app_state.providers = MagicMock()
-    def_prepare._app_state.terraform_options.provider_cache = "cache"
-    mocker.patch(
-        "tfworker.definitions.prepare.generate_terraform_lockfile", return_value="LOCK"
-    )
-    outfile = (
-        Path(
-            def_prepare._app_state.definitions["def1"].get_target_path(
-                def_prepare._app_state.working_dir
-            )
-        )
-        / TF_PROVIDER_DEFAULT_LOCKFILE
-    )
-    def_prepare.create_terraform_lockfile("def1")
-    assert outfile.read_text() == "LOCK"
-
-
-def test_create_terraform_lockfile_locks_loaded_providers(def_prepare, mocker):
-    def_prepare._app_state.providers = MagicMock()
-    def_prepare._app_state.terraform_options.provider_cache = "cache"
-    mocker.patch.object(Definition, "get_loaded_providers", return_value=["aws"])
-    used = mocker.patch.object(Definition, "get_used_providers")
-    m = mocker.patch(
-        "tfworker.definitions.prepare.generate_terraform_lockfile", return_value=None
-    )
-    def_prepare.create_terraform_lockfile("def1")
-    assert m.call_args.kwargs["included_providers"] == ["aws"]
-    used.assert_not_called()
+    with pytest.raises(TFWorkerException, match="could not lock providers"):
+        def_prepare.create_terraform_lockfile("def1")
 
 
 def test_download_modules_success(mocker, def_prepare, definition):

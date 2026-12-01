@@ -1,22 +1,23 @@
 # This file contains functions primarily used by the "TerraformCommand" class
 # the goal of moving these functions here is to reduce the responsibility of
 # the TerraformCommand class, making it easier to test and maintain
+import pathlib
 import re
 from functools import lru_cache
 from typing import Dict, List, Tuple, Union
 
 import click
-from packaging.specifiers import SpecifierSet
 
 import tfworker.util.log as log
 import tfworker.util.terraform_helpers as tfhelpers
 from tfworker.constants import (
     TF_PROVIDER_DEFAULT_HOSTNAME,
+    TF_PROVIDER_DEFAULT_LOCKFILE,
     TF_PROVIDER_DEFAULT_NAMESPACE,
 )
 from tfworker.exceptions import TFWorkerException
-from tfworker.providers import Provider, ProviderGID, ProvidersCollection
-from tfworker.util.system import pipe_exec, pipe_exec_logged
+from tfworker.providers import ProviderGID, ProvidersCollection
+from tfworker.util.system import get_platform, pipe_exec, pipe_exec_logged, strip_ansi
 
 
 @lru_cache
@@ -99,64 +100,93 @@ def mirror_providers(
         log.debug("All providers in cache")
 
 
-def generate_terraform_lockfile(
-    providers: ProvidersCollection,
-    included_providers: Union[None, List[str]],
-    cache_dir: str,
-) -> Union[None, str]:
+def link_pinned_providers(
+    providers: ProvidersCollection, cache_dir: str, mirror_dir: str
+) -> None:
     """
-    Generate the content to put in a .terraform.lock.hcl file to lock providers using the
-    cached versions, if any required providers are not in the cache, return None.
+    Build a filesystem mirror that holds only the pinned version of each provider.
+
+    Each provider's package in the provider cache is linked into mirror_dir, so
+    `terraform providers lock -fs-mirror=<mirror_dir>` can only select the
+    versions the configuration pins, whatever else the cache holds.
 
     Args:
-        providers (ProvidersCollection): The providers to lock.
-        included_providers (List[str] or None): The providers to include in the lockfile; if none
-            is provided, all providers will be included.
-        cache_dir (str): The cache directory.
+        providers (ProvidersCollection): The configured providers.
+        cache_dir (str): The provider cache, already populated by mirror_providers.
+        mirror_dir (str): The directory to build the mirror in.
 
-    Returns:
-        Union[None, str]: The content of the .terraform.lock.hcl file or None if any required providers are not in the cache
+    Raises:
+        TFWorkerException: If a provider version is not a single version, or its
+            package for this platform is not in the provider cache.
     """
-    lockfile = []
-    provider: Provider
-
-    log.trace(
-        f"generating lockfile for providers: {included_providers or [x.name for x in providers.values()]}"
-    )
+    opsys, arch = get_platform()
+    cache = pathlib.Path(cache_dir).absolute()
     for provider in providers.values():
-        log.trace(f"checking provider {provider} / {provider.gid}")
-        # Validate that the provider version is a concrete version for lockfile
-        concrete_version = tfhelpers.ensure_concrete_version_for_lockfile(
+        version = tfhelpers.ensure_concrete_version_for_lockfile(
             provider.config.requirements.version
         )
+        gid = provider.gid
+        package = f"terraform-provider-{gid.type}_{version}_{opsys}_{arch}.zip"
+        source = cache / gid.hostname / gid.namespace / gid.type / package
+        if not source.is_file():
+            raise TFWorkerException(
+                f"provider {gid} {version} for {opsys}_{arch} is not in the provider cache {cache}"
+            )
+        target_dir = pathlib.Path(mirror_dir) / gid.hostname / gid.namespace / gid.type
+        target_dir.mkdir(parents=True, exist_ok=True)
+        link = target_dir / package
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(source)
+        log.trace(f"pinned provider {gid} {version} at {link}")
 
-        if tfhelpers._not_in_cache(provider.gid, concrete_version, cache_dir):
-            log.trace(
-                f"Provider {provider.gid} not in cache, skipping lockfile generation"
-            )
-            return None
-        if included_providers is not None and provider.name not in included_providers:
-            log.trace(
-                f"Provider {provider.gid} not in included_providers, not adding to lockfile"
-            )
-            continue
-        log.trace(f"Provider {provider.gid} is in cache, adding to lockfile")
-        lockfile.append(f'provider "{str(provider.gid)}" {{')
-        lockfile.append(f'  version     = "{concrete_version}"')
-        # Write constraints using Terraform-compatible formatting; this allows
-        # callers to provide either a raw Terraform string or a Python SpecifierSet
-        lockfile.append(
-            f'  constraints = "{tfhelpers.specifier_to_terraform(provider.config.requirements.version)}"'
+
+def lock_providers(
+    terraform_bin: str,
+    definition_path: str,
+    mirror_dir: str,
+    env: Dict[str, str],
+    name: str,
+) -> None:
+    """
+    Write the definition's lock file with `terraform providers lock`.
+
+    Terraform reads the configuration, including the modules `terraform get`
+    fetched, to find every provider it needs, and locks the version it finds in
+    mirror_dir. Any lock file already in the definition is replaced.
+
+    Args:
+        terraform_bin (str): The path to the terraform binary.
+        definition_path (str): The prepared definition directory.
+        mirror_dir (str): A mirror holding only the pinned providers.
+        env (Dict[str, str]): The environment for terraform.
+        name (str): The definition name, for logs and errors.
+
+    Raises:
+        TFWorkerException: If terraform cannot lock the providers, for example
+            when a module needs a provider the configuration does not pin, or a
+            version constraint excludes the pinned version.
+    """
+    lockfile = pathlib.Path(definition_path) / TF_PROVIDER_DEFAULT_LOCKFILE
+    lockfile.unlink(missing_ok=True)
+    opsys, arch = get_platform()
+    return_code, _, stderr = pipe_exec_logged(
+        f"{terraform_bin} providers lock -fs-mirror={mirror_dir} -platform={opsys}_{arch}",
+        label="terraform providers lock",
+        cwd=definition_path,
+        env=env,
+        stream_output=False,
+        success_level=log.LogLevel.DEBUG,
+        extra={"definition": name, "terraform_action": "providers lock"},
+        message=f"terraform providers lock output for {name}",
+        debug_when_not_streaming=True,
+    )
+    if return_code != 0:
+        raise TFWorkerException(
+            f"could not lock providers for definition {name}; every provider it uses "
+            "must be pinned under providers in the config, at a version its "
+            f"constraints allow: {strip_ansi((stderr or b'').decode())}"
         )
-        lockfile.append("  hashes = [")
-        for hash in tfhelpers._get_cached_hash(
-            provider.gid, concrete_version, cache_dir
-        ):
-            lockfile.append(f'    "{hash}",')
-        lockfile.append("  ]")
-        lockfile.append("}")
-        lockfile.append("")
-    return "\n".join(lockfile)
 
 
 @lru_cache
@@ -209,25 +239,6 @@ def find_required_providers(
         as the key and the provider details as the value.
     """
     required_providers = tfhelpers._find_required_providers(search_dir)
-    if len(required_providers) == 0:
-        return None
-    return required_providers
-
-
-def find_loaded_required_providers(
-    search_dir: str,
-) -> Union[None, Dict[str, Dict[str, Union[str, SpecifierSet]]]]:
-    """
-    Find the required providers of only the modules terraform loads.
-
-    Args:
-        search_dir (str): The root module directory, after `terraform get`.
-
-    Returns:
-        Dict[str, Dict[str, Union[str, SpecifierSet]]]: Each provider's "source"
-        and "version", or None if there are none.
-    """
-    required_providers = tfhelpers._find_loaded_required_providers(search_dir)
     if len(required_providers) == 0:
         return None
     return required_providers

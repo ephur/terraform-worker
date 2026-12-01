@@ -8,7 +8,7 @@ terraform:
   providers:
     aws:
       requirements:
-        version: ">= 5.0"
+        version: "5.31.0"
       vars:
         region: {{ aws_region }}
 

@@ -96,7 +96,7 @@ Written to a definition's `required_providers` block when it has none of its own
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `version` | string | required | Version constraint, such as "&gt;= 5.0". |
+| `version` | string | required | Exact provider version, such as "5.31.0"; every definition is locked to it. |
 | `source` | string |  | Provider source address; defaults to hashicorp/&lt;name&gt; on the public registry. |
 
 ### providers.&lt;name&gt;.aliases.&lt;alias&gt;

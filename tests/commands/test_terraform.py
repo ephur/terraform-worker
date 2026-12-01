@@ -11,6 +11,7 @@ from tfworker.commands.terraform import (
     TerraformCommandConfig,
     TerraformResult,
 )
+from tfworker.constants import PINNED_PROVIDERS_DIRNAME
 from tfworker.custom_types.terraform import TerraformAction, TerraformStage
 from tfworker.definitions.model import Definition
 from tfworker.exceptions import (
@@ -197,6 +198,7 @@ class TestTerraformCommandMethods:
     def test_prep_providers_sets_cache(self, tmp_path, mocker):
         cmd = make_command(tmp_path)
         mprov = mocker.patch("tfworker.util.terraform.mirror_providers")
+        mocker.patch("tfworker.util.terraform.link_pinned_providers")
         cmd.prep_providers()
         assert cmd.app_state.terraform_options.provider_cache
         mprov.assert_called_once()
@@ -204,6 +206,7 @@ class TestTerraformCommandMethods:
     def test_prep_providers_existing_cache(self, tmp_path, mocker):
         cmd = make_command(tmp_path, provider_cache=str(tmp_path / "cache"))
         mprov = mocker.patch("tfworker.util.terraform.mirror_providers")
+        mocker.patch("tfworker.util.terraform.link_pinned_providers")
         cmd.prep_providers()
         assert cmd.app_state.terraform_options.provider_cache.endswith("cache")
         mprov.assert_called_once()
@@ -212,8 +215,39 @@ class TestTerraformCommandMethods:
         """Without --working-dir, mirror into app_state.working_dir (#181)."""
         cmd = make_command(tmp_path, working_dir=None)
         mprov = mocker.patch("tfworker.util.terraform.mirror_providers")
+        mocker.patch("tfworker.util.terraform.link_pinned_providers")
         cmd.prep_providers()
         assert mprov.call_args.args[2] == str(tmp_path)
+
+    def test_prep_providers_links_pinned_providers(self, tmp_path, mocker):
+        cmd = make_command(tmp_path, provider_cache=str(tmp_path / "cache"))
+        mocker.patch("tfworker.util.terraform.mirror_providers")
+        link = mocker.patch("tfworker.util.terraform.link_pinned_providers")
+        cmd.prep_providers()
+        link.assert_called_once_with(
+            "providers",
+            str(tmp_path / "cache"),
+            str(tmp_path / PINNED_PROVIDERS_DIRNAME),
+        )
+
+    def test_prep_providers_without_providers_skips_pinning(self, tmp_path, mocker):
+        cmd = make_command(tmp_path)
+        cmd.app_state.providers = None
+        mocker.patch("tfworker.util.terraform.mirror_providers")
+        link = mocker.patch("tfworker.util.terraform.link_pinned_providers")
+        cmd.prep_providers()
+        link.assert_not_called()
+
+    def test_prep_providers_pinning_error_exits(self, tmp_path, mocker):
+        cmd = make_command(tmp_path)
+        mocker.patch("tfworker.util.terraform.mirror_providers")
+        mocker.patch(
+            "tfworker.util.terraform.link_pinned_providers",
+            side_effect=TFWorkerException("not in the provider cache"),
+        )
+        with pytest.raises(SystemExit):
+            cmd.prep_providers()
+        cmd.ctx.exit.assert_called_with(1)
 
     def test_run_uses_resolved_working_dir(self, tmp_path, mocker):
         """Without --working-dir, terraform must run in the real temp dir (#181)."""

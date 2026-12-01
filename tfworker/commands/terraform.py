@@ -14,6 +14,7 @@ import tfworker.util.hooks as hooks
 import tfworker.util.log as log
 import tfworker.util.terraform as tf_util
 from tfworker.commands.base import BaseCommand
+from tfworker.constants import PINNED_PROVIDERS_DIRNAME
 from tfworker.custom_types.terraform import TerraformAction, TerraformStage
 from tfworker.definitions import Definition
 from tfworker.exceptions import (
@@ -152,6 +153,18 @@ class TerraformCommand(BaseCommand):
             )
         except TFWorkerException as e:
             log.error(f"error mirroring providers: {e}")
+            self.ctx.exit(1)
+
+        if not self.app_state.providers:
+            return
+        try:
+            tf_util.link_pinned_providers(
+                self.app_state.providers,
+                self.app_state.terraform_options.provider_cache,
+                str(self.app_state.working_dir / PINNED_PROVIDERS_DIRNAME),
+            )
+        except TFWorkerException as e:
+            log.error(f"error pinning providers: {e}")
             self.ctx.exit(1)
 
     def _get_definitions_needing_init(self) -> list[str]:

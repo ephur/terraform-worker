@@ -1,11 +1,15 @@
 """Tests for tfworker.util.terraform's subprocess-driving functions."""
 
 from contextlib import contextmanager
+from unittest.mock import MagicMock
 
 import pytest
 
 import tfworker.util.terraform as tf_util
+from tfworker.constants import TF_PROVIDER_DEFAULT_LOCKFILE
 from tfworker.exceptions import TFWorkerException
+from tfworker.providers.collection import ProvidersCollection
+from tfworker.util.system import get_platform
 
 
 @contextmanager
@@ -58,3 +62,167 @@ class TestMirrorProviders:
         tf_util.mirror_providers("providers", "/bin/terraform", "/working", "/cache")
 
         run.assert_not_called()
+
+
+@pytest.fixture
+def pinned_providers():
+    providers = ProvidersCollection(
+        providers_odict={
+            "aws": {"requirements": {"version": "5.1.0"}},
+            "kubectl": {
+                "requirements": {"source": "gavinbunney/kubectl", "version": "1.14.0"}
+            },
+        },
+        authenticators=MagicMock(),
+    )
+    yield providers
+    ProvidersCollection.delete_instance()
+
+
+def _package(cache, hostname, namespace, ptype, version):
+    opsys, arch = get_platform()
+    directory = cache / hostname / namespace / ptype
+    directory.mkdir(parents=True, exist_ok=True)
+    package = directory / f"terraform-provider-{ptype}_{version}_{opsys}_{arch}.zip"
+    package.write_text(f"{ptype} {version}")
+    return package
+
+
+class TestLinkPinnedProviders:
+    def test_links_only_the_pinned_versions(self, tmp_path, pinned_providers):
+        cache = tmp_path / "cache"
+        aws = _package(cache, "registry.terraform.io", "hashicorp", "aws", "5.1.0")
+        _package(cache, "registry.terraform.io", "hashicorp", "aws", "5.2.0")
+        kubectl = _package(
+            cache, "registry.terraform.io", "gavinbunney", "kubectl", "1.14.0"
+        )
+        mirror = tmp_path / "pinned"
+
+        tf_util.link_pinned_providers(pinned_providers, str(cache), str(mirror))
+
+        links = sorted(p for p in mirror.rglob("*.zip"))
+        assert [p.name for p in links] == [kubectl.name, aws.name]
+        assert all(p.is_symlink() for p in links)
+        assert {p.resolve() for p in links} == {aws.resolve(), kubectl.resolve()}
+        assert (
+            links[0].parent
+            == mirror / "registry.terraform.io" / "gavinbunney" / "kubectl"
+        )
+
+    def test_relinks_an_existing_mirror(self, tmp_path, pinned_providers):
+        cache = tmp_path / "cache"
+        _package(cache, "registry.terraform.io", "hashicorp", "aws", "5.1.0")
+        _package(cache, "registry.terraform.io", "gavinbunney", "kubectl", "1.14.0")
+        mirror = tmp_path / "pinned"
+
+        tf_util.link_pinned_providers(pinned_providers, str(cache), str(mirror))
+        tf_util.link_pinned_providers(pinned_providers, str(cache), str(mirror))
+
+        assert len(list(mirror.rglob("*.zip"))) == 2
+
+    def test_relative_cache_links_resolve(
+        self, tmp_path, pinned_providers, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        _package(
+            tmp_path / "cache", "registry.terraform.io", "hashicorp", "aws", "5.1.0"
+        )
+        _package(
+            tmp_path / "cache",
+            "registry.terraform.io",
+            "gavinbunney",
+            "kubectl",
+            "1.14.0",
+        )
+
+        tf_util.link_pinned_providers(
+            pinned_providers, "cache", str(tmp_path / "pinned")
+        )
+
+        assert all(p.exists() for p in (tmp_path / "pinned").rglob("*.zip"))
+
+    def test_missing_package_raises(self, tmp_path, pinned_providers):
+        cache = tmp_path / "cache"
+        _package(cache, "registry.terraform.io", "hashicorp", "aws", "5.1.0")
+
+        with pytest.raises(TFWorkerException, match="gavinbunney/kubectl 1.14.0"):
+            tf_util.link_pinned_providers(
+                pinned_providers, str(cache), str(tmp_path / "pinned")
+            )
+
+    def test_version_constraint_raises(self, tmp_path):
+        providers = ProvidersCollection(
+            providers_odict={"aws": {"requirements": {"version": ">= 5.0"}}},
+            authenticators=MagicMock(),
+        )
+        try:
+            with pytest.raises(TFWorkerException, match="single version"):
+                tf_util.link_pinned_providers(
+                    providers, str(tmp_path), str(tmp_path / "pinned")
+                )
+        finally:
+            ProvidersCollection.delete_instance()
+
+
+class TestLockProviders:
+    def test_runs_providers_lock_against_the_mirror(self, tmp_path, mocker):
+        run = mocker.patch(
+            "tfworker.util.terraform.pipe_exec_logged", return_value=(0, b"", b"")
+        )
+        opsys, arch = get_platform()
+
+        tf_util.lock_providers(
+            "/bin/terraform", str(tmp_path), "/pinned", {"ENV": "1"}, "def1"
+        )
+
+        assert run.call_args.args[0] == (
+            f"/bin/terraform providers lock -fs-mirror=/pinned -platform={opsys}_{arch}"
+        )
+        kwargs = run.call_args.kwargs
+        assert kwargs["cwd"] == str(tmp_path)
+        assert kwargs["env"] == {"ENV": "1"}
+        assert kwargs["label"] == "terraform providers lock"
+        assert kwargs["extra"]["definition"] == "def1"
+
+    def test_replaces_an_existing_lockfile(self, tmp_path, mocker):
+        lockfile = tmp_path / TF_PROVIDER_DEFAULT_LOCKFILE
+        lockfile.write_text("stale")
+        seen = {}
+
+        def fake_run(*args, **kwargs):
+            seen["exists"] = lockfile.exists()
+            return (0, b"", b"")
+
+        mocker.patch("tfworker.util.terraform.pipe_exec_logged", side_effect=fake_run)
+
+        tf_util.lock_providers("/bin/terraform", str(tmp_path), "/pinned", {}, "def1")
+
+        assert seen["exists"] is False
+
+    def test_failure_raises_with_terraform_error(self, tmp_path, mocker):
+        mocker.patch(
+            "tfworker.util.terraform.pipe_exec_logged",
+            return_value=(
+                1,
+                b"",
+                b"\x1b[31mError:\x1b[0m provider hashicorp/null not found",
+            ),
+        )
+
+        with pytest.raises(
+            TFWorkerException,
+            match="could not lock providers for definition def1; .*: Error: provider hashicorp/null not found",
+        ):
+            tf_util.lock_providers(
+                "/bin/terraform", str(tmp_path), "/pinned", {}, "def1"
+            )
+
+    def test_failure_without_stderr(self, tmp_path, mocker):
+        mocker.patch(
+            "tfworker.util.terraform.pipe_exec_logged", return_value=(1, b"", None)
+        )
+
+        with pytest.raises(TFWorkerException, match="could not lock providers"):
+            tf_util.lock_providers(
+                "/bin/terraform", str(tmp_path), "/pinned", {}, "def1"
+            )

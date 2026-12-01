@@ -72,7 +72,7 @@ terraform:
   providers:
     aws:
       requirements:
-        version: ">= 5.0"
+        version: "5.31.0"
       vars:
         region: {{ aws_region }}
       config_blocks:
@@ -86,10 +86,10 @@ terraform:
     kubectl:
       requirements:
         source: gavinbunney/kubectl
-        version: "~> 1.14"
+        version: "1.14.0"
 ```
 
-`source` defaults to `hashicorp/<name>` on the public registry. Each alias becomes a second `provider` block with `alias` set, starting from the provider's own `vars` and `config_blocks` and overriding them with the alias's values. The worker downloads each provider once into a provider cache (a directory in the working directory, or `--provider-cache`) and writes a lock file for each definition.
+`source` defaults to `hashicorp/<name>` on the public registry. Each alias becomes a second `provider` block with `alias` set, starting from the provider's own `vars` and `config_blocks` and overriding them with the alias's values. `version` is one exact version, which every definition is locked to. The worker downloads each provider once into a provider cache (a directory in the working directory, or `--provider-cache`) and has Terraform write a lock file for each definition; see [Providers](providers.md).
 
 ## Definitions
 
