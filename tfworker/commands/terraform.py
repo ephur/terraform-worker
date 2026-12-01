@@ -165,9 +165,13 @@ class TerraformCommand(BaseCommand):
             log.error(f"error mirroring providers: {e}")
             self.ctx.exit(1)
 
-        Path(plugin_cache_dir(self.app_state)).mkdir(parents=True, exist_ok=True)
         if not self.app_state.providers:
             return
+        try:
+            Path(plugin_cache_dir(self.app_state)).mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            log.error(f"error creating the plugin cache: {e}")
+            self.ctx.exit(1)
         pinned = str(self.app_state.working_dir / PINNED_PROVIDERS_DIRNAME)
         try:
             tf_util.link_pinned_providers(
@@ -1708,9 +1712,9 @@ def plugin_cache_dir(app_state: "AppState") -> str:
     """
     The plugin cache terraform installs providers into.
 
-    TF_PLUGIN_CACHE_DIR from the environment when it is set, so a cache that
-    outlives the run can be shared; otherwise a directory in the working
-    directory.
+    TF_PLUGIN_CACHE_DIR from the environment when it is set, made absolute
+    because terraform runs from each definition's directory; otherwise a
+    directory in the working directory.
 
     Args:
         app_state (AppState): The application state.
@@ -1718,9 +1722,10 @@ def plugin_cache_dir(app_state: "AppState") -> str:
     Returns:
         str: The plugin cache directory.
     """
-    return os.environ.get("TF_PLUGIN_CACHE_DIR") or str(
-        Path(app_state.working_dir) / PLUGIN_CACHE_DIRNAME
-    )
+    configured = os.environ.get("TF_PLUGIN_CACHE_DIR")
+    if configured:
+        return os.path.abspath(os.path.expanduser(configured))
+    return str(Path(app_state.working_dir) / PLUGIN_CACHE_DIRNAME)
 
 
 def terraform_env(app_state: "AppState") -> Dict[str, str]:
@@ -1738,7 +1743,9 @@ def terraform_env(app_state: "AppState") -> Dict[str, str]:
         Dict[str, str]: The environment for a terraform subprocess.
     """
     env = os.environ.copy()
-    env["TF_PLUGIN_CACHE_DIR"] = plugin_cache_dir(app_state)
+    # prep_providers fills the cache only when providers are configured
+    if getattr(app_state, "providers", None):
+        env["TF_PLUGIN_CACHE_DIR"] = plugin_cache_dir(app_state)
     # acknowledge that we are using a plugin cache; and compute the lockfile each run
     env["TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE"] = "1"
     # reduce non essential terraform output

@@ -149,15 +149,16 @@ def lock_providers(
     mirror_dir: str,
     env: Dict[str, str],
     name: str,
+    plugin_cache: bool = False,
 ) -> None:
     """
     Write the definition's lock file with `terraform providers lock`.
 
     Terraform reads the configuration, including the modules `terraform get`
     fetched, to find every provider it needs, and locks the version it finds in
-    mirror_dir. It hashes the copy fill_plugin_cache put in the plugin cache
-    instead of unpacking the package again. Any lock file already in the
-    definition is replaced.
+    mirror_dir. With plugin_cache, it hashes the copy fill_plugin_cache put in
+    the plugin cache instead of unpacking the package again. Any lock file
+    already in the definition is replaced.
 
     Args:
         terraform_bin (str): The path to the terraform binary.
@@ -165,6 +166,7 @@ def lock_providers(
         mirror_dir (str): A mirror holding only the pinned providers.
         env (Dict[str, str]): The environment for terraform.
         name (str): The definition name, for logs and errors.
+        plugin_cache (bool): Pass -enable-plugin-cache, which needs terraform 1.8.
 
     Raises:
         TFWorkerException: If terraform cannot lock the providers, for example
@@ -174,8 +176,9 @@ def lock_providers(
     lockfile = pathlib.Path(definition_path) / TF_PROVIDER_DEFAULT_LOCKFILE
     lockfile.unlink(missing_ok=True)
     opsys, arch = get_platform()
+    cache_flag = " -enable-plugin-cache" if plugin_cache else ""
     return_code, _, stderr = pipe_exec_logged(
-        f"{terraform_bin} providers lock -enable-plugin-cache "
+        f"{terraform_bin} providers lock{cache_flag} "
         f"-fs-mirror={mirror_dir} -platform={opsys}_{arch}",
         label="terraform providers lock",
         cwd=definition_path,

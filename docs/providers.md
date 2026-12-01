@@ -19,7 +19,7 @@ flowchart TD
         copy["copy files, render templates"]
         workertf["write worker_generated_terraform.tf<br/>provider blocks + required_providers"]
         get["terraform get<br/>fetches modules"]
-        lock["terraform providers lock -enable-plugin-cache<br/>-fs-mirror=pinned-providers/<br/>writes .terraform.lock.hcl"]
+        lock["terraform providers lock -fs-mirror=pinned-providers/<br/>(-enable-plugin-cache on 1.8+)<br/>writes .terraform.lock.hcl"]
         init["terraform init -plugin-dir=provider cache<br/>-lockfile=readonly with --strict-locking<br/>links providers from the plugin cache"]
     end
 
@@ -58,11 +58,11 @@ A provider cache that is kept between runs collects old versions. To make sure T
 
 The provider cache holds zipped packages. Without more, every `terraform init` unpacks each provider into its own definition's `.terraform` directory, and a large provider such as AWS, unpacked once per definition across a hundred definitions, takes more disk than a pod may have. Terraform's plugin cache (`TF_PLUGIN_CACHE_DIR`) holds one unpacked copy of each provider, and init links each definition to it instead.
 
-The worker runs every terraform command with `TF_PLUGIN_CACHE_DIR` set: to the value already in the environment when there is one, and otherwise to `plugin-cache` in the working directory, which is removed with it. The environment variable takes precedence over a `plugin_cache_dir` in a Terraform CLI configuration file.
+When `providers` is configured, the worker runs `terraform get`, `providers lock`, `init`, `plan` and `apply` with `TF_PLUGIN_CACHE_DIR` set: to the value already in the environment when there is one (made absolute), and otherwise to `plugin-cache` in the working directory. That directory goes away with a temporary working directory, and is kept in one given with `--working-dir`. The environment variable takes precedence over a `plugin_cache_dir` in a Terraform CLI configuration file. Without `providers`, the worker leaves `TF_PLUGIN_CACHE_DIR` as it found it.
 
 Terraform does not support several inits writing to the plugin cache at once, and the worker runs inits in parallel. So once the pinned mirror is built, the worker runs a single `terraform init` of a generated configuration that requires each configured provider at its pinned version, with `-plugin-dir=<pinned-providers>`. That one init unpacks every pinned provider into the plugin cache. The definitions' inits that follow find each provider already there, so they only read the cache and link to it. A plugin cache kept between runs through `TF_PLUGIN_CACHE_DIR` already holds the providers, and that init finishes without unpacking anything.
 
-Each worker fills its own plugin cache before its inits start; the worker does not coordinate several workers sharing one plugin cache.
+Each worker fills its own plugin cache before its inits start; the worker does not coordinate several workers sharing one plugin cache. A `TF_PLUGIN_CACHE_DIR` set in the environment of a run without `providers` is written by the parallel inits directly, as before.
 
 ## Generated provider configuration
 
@@ -77,7 +77,7 @@ These are decided before `terraform get`, from the definition's own files only.
 
 When `providers` is configured, after `terraform get` the worker deletes any lock file the definition brought with it, then runs `terraform providers lock -fs-mirror=<pinned-providers> -platform=<os>_<arch>` in the definition. Terraform reads the configuration the way `terraform init` will: the root module and every module it loads, provider local names, and providers it infers from resource types. It locks each provider it needs at the version found in the pinned mirror. In a definition that declares its own `required_providers`, configured providers it does not use stay out of its lock file. A definition that declares none gets `required_providers` for every configured provider (see above), so all of them are locked.
 
-The worker passes `-enable-plugin-cache`, so Terraform hashes the copy already unpacked in the plugin cache instead of unpacking each package again for every definition. The plugin cache is trusted: the lock file records the checksum of what is in it.
+With Terraform 1.8 or later the worker passes `-enable-plugin-cache`, so Terraform hashes the copy already unpacked in the plugin cache instead of unpacking each package into a temporary directory again for every definition. The plugin cache is trusted: the lock file records the checksum of what is in it. Older versions do not have the flag and unpack each package per definition.
 
 The lock file records the `h1:` checksums of the cached packages for the current platform.
 

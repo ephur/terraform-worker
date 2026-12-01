@@ -56,15 +56,52 @@ class TestTerraformEnv:
         from tfworker.commands.terraform import terraform_env
 
         monkeypatch.delenv("TF_PLUGIN_CACHE_DIR", raising=False)
-        env = terraform_env(SimpleNamespace(authenticators=None, working_dir="/work"))
+        env = terraform_env(
+            SimpleNamespace(
+                authenticators=None, working_dir="/work", providers={"a": 1}
+            )
+        )
         assert env["TF_PLUGIN_CACHE_DIR"] == f"/work/{PLUGIN_CACHE_DIRNAME}"
 
     def test_terraform_env_keeps_plugin_cache_from_env(self, monkeypatch):
         from tfworker.commands.terraform import terraform_env
 
         monkeypatch.setenv("TF_PLUGIN_CACHE_DIR", "/shared/plugins")
-        env = terraform_env(SimpleNamespace(authenticators=None, working_dir="/work"))
+        env = terraform_env(
+            SimpleNamespace(
+                authenticators=None, working_dir="/work", providers={"a": 1}
+            )
+        )
         assert env["TF_PLUGIN_CACHE_DIR"] == "/shared/plugins"
+
+    def test_terraform_env_without_providers_leaves_plugin_cache_unset(
+        self, monkeypatch
+    ):
+        from tfworker.commands.terraform import terraform_env
+
+        monkeypatch.delenv("TF_PLUGIN_CACHE_DIR", raising=False)
+        env = terraform_env(
+            SimpleNamespace(authenticators=None, working_dir="/work", providers=None)
+        )
+        assert "TF_PLUGIN_CACHE_DIR" not in env
+
+    def test_relative_plugin_cache_env_is_made_absolute(self, tmp_path, monkeypatch):
+        from tfworker.commands.terraform import plugin_cache_dir
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("TF_PLUGIN_CACHE_DIR", "plugins")
+        assert plugin_cache_dir(SimpleNamespace(working_dir="/work")) == str(
+            tmp_path / "plugins"
+        )
+
+    def test_home_plugin_cache_env_is_expanded(self, monkeypatch, tmp_path):
+        from tfworker.commands.terraform import plugin_cache_dir
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("TF_PLUGIN_CACHE_DIR", "~/plugins")
+        assert plugin_cache_dir(SimpleNamespace(working_dir="/work")) == str(
+            tmp_path / "plugins"
+        )
 
     def test_empty_plugin_cache_env_is_ignored(self, monkeypatch):
         from tfworker.commands.terraform import plugin_cache_dir
@@ -291,12 +328,38 @@ class TestTerraformCommandMethods:
         cache = tmp_path / "shared" / "plugins"
         monkeypatch.setenv("TF_PLUGIN_CACHE_DIR", str(cache))
         cmd = make_command(tmp_path)
-        cmd.app_state.providers = None
         mocker.patch("tfworker.util.terraform.mirror_providers")
+        mocker.patch("tfworker.util.terraform.link_pinned_providers")
         fill = mocker.patch("tfworker.util.terraform.fill_plugin_cache")
         cmd.prep_providers()
         assert cache.is_dir()
         assert not (tmp_path / PLUGIN_CACHE_DIRNAME).exists()
+        assert fill.call_args.args[4]["TF_PLUGIN_CACHE_DIR"] == str(cache)
+
+    def test_prep_providers_without_providers_leaves_plugin_cache_alone(
+        self, tmp_path, mocker, monkeypatch
+    ):
+        monkeypatch.delenv("TF_PLUGIN_CACHE_DIR", raising=False)
+        cmd = make_command(tmp_path)
+        cmd.app_state.providers = None
+        mocker.patch("tfworker.util.terraform.mirror_providers")
+        fill = mocker.patch("tfworker.util.terraform.fill_plugin_cache")
+        cmd.prep_providers()
+        assert not (tmp_path / PLUGIN_CACHE_DIRNAME).exists()
+        fill.assert_not_called()
+
+    def test_prep_providers_plugin_cache_mkdir_error_exits(
+        self, tmp_path, mocker, monkeypatch
+    ):
+        blocker = tmp_path / "a-file"
+        blocker.write_text("")
+        monkeypatch.setenv("TF_PLUGIN_CACHE_DIR", str(blocker / "plugins"))
+        cmd = make_command(tmp_path)
+        mocker.patch("tfworker.util.terraform.mirror_providers")
+        fill = mocker.patch("tfworker.util.terraform.fill_plugin_cache")
+        with pytest.raises(SystemExit):
+            cmd.prep_providers()
+        cmd.ctx.exit.assert_called_with(1)
         fill.assert_not_called()
 
     def test_prep_providers_plugin_cache_error_exits(self, tmp_path, mocker):

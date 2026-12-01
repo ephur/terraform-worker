@@ -168,6 +168,18 @@ class TestLinkPinnedProviders:
 
 
 class TestLockProviders:
+    def test_plugin_cache_flag_is_optional(self, tmp_path, mocker):
+        run = mocker.patch(
+            "tfworker.util.terraform.pipe_exec_logged", return_value=(0, b"", b"")
+        )
+        opsys, arch = get_platform()
+
+        tf_util.lock_providers("/bin/terraform", str(tmp_path), "/pinned", {}, "def1")
+
+        assert run.call_args.args[0] == (
+            f"/bin/terraform providers lock -fs-mirror=/pinned -platform={opsys}_{arch}"
+        )
+
     def test_runs_providers_lock_against_the_mirror(self, tmp_path, mocker):
         run = mocker.patch(
             "tfworker.util.terraform.pipe_exec_logged", return_value=(0, b"", b"")
@@ -175,7 +187,12 @@ class TestLockProviders:
         opsys, arch = get_platform()
 
         tf_util.lock_providers(
-            "/bin/terraform", str(tmp_path), "/pinned", {"ENV": "1"}, "def1"
+            "/bin/terraform",
+            str(tmp_path),
+            "/pinned",
+            {"ENV": "1"},
+            "def1",
+            plugin_cache=True,
         )
 
         assert run.call_args.args[0] == (
