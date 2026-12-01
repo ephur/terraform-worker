@@ -179,7 +179,11 @@ def make_command(tmp_path, **opts_overrides):
             ),
         ),
         authenticators=[SimpleNamespace(env=lambda: {"AUTH_VAR": "1"})],
-        providers="providers",
+        providers={
+            "aws": SimpleNamespace(
+                config=SimpleNamespace(requirements=SimpleNamespace(version="5.31.0"))
+            )
+        },
         backend="backend",
         deployment="dep",
         definitions={"def": Definition(name="def", path="module")},
@@ -225,7 +229,7 @@ class TestTerraformCommandMethods:
         link = mocker.patch("tfworker.util.terraform.link_pinned_providers")
         cmd.prep_providers()
         link.assert_called_once_with(
-            "providers",
+            cmd.app_state.providers,
             str(tmp_path / "cache"),
             str(tmp_path / PINNED_PROVIDERS_DIRNAME),
         )
@@ -237,6 +241,17 @@ class TestTerraformCommandMethods:
         link = mocker.patch("tfworker.util.terraform.link_pinned_providers")
         cmd.prep_providers()
         link.assert_not_called()
+
+    def test_prep_providers_refuses_a_constraint_before_mirroring(
+        self, tmp_path, mocker
+    ):
+        cmd = make_command(tmp_path)
+        cmd.app_state.providers["aws"].config.requirements.version = ">= 5.0"
+        mirror = mocker.patch("tfworker.util.terraform.mirror_providers")
+        with pytest.raises(SystemExit):
+            cmd.prep_providers()
+        cmd.ctx.exit.assert_called_with(1)
+        mirror.assert_not_called()
 
     def test_prep_providers_pinning_error_exits(self, tmp_path, mocker):
         cmd = make_command(tmp_path)

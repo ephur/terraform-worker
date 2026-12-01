@@ -127,7 +127,7 @@ def link_pinned_providers(
         )
         gid = provider.gid
         package = f"terraform-provider-{gid.type}_{version}_{opsys}_{arch}.zip"
-        source = cache / gid.hostname / gid.namespace / gid.type / package
+        source = tfhelpers._get_provider_cache_dir(gid, str(cache)) / package
         if not source.is_file():
             raise TFWorkerException(
                 f"provider {gid} {version} for {opsys}_{arch} is not in the provider cache {cache}"
