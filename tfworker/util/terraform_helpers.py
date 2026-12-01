@@ -1,4 +1,3 @@
-import json
 import os
 import pathlib
 import re
@@ -34,7 +33,7 @@ def _not_in_cache(gid: "ProviderGID", version: str, cache_dir: str) -> bool:
     Returns:
         bool: True if the provider is not in the cache directory.
     """
-    provider_dir = pathlib.Path(cache_dir) / gid.hostname / gid.namespace / gid.type
+    provider_dir = _get_provider_cache_dir(gid, cache_dir)
     platform = get_platform()
     if not provider_dir.exists():
         return True
@@ -48,30 +47,6 @@ def _not_in_cache(gid: "ProviderGID", version: str, cache_dir: str) -> bool:
     if not version_file.exists() or not provider_file.exists():
         return True
     return False
-
-
-def _get_cached_hash(gid: "ProviderGID", version: str, cache_dir: str) -> str:
-    """
-    Get the hash of the cached provider.
-
-    Args:
-        provider (str): The provider to get the hash for.
-        cache_dir (str): The cache directory.
-
-    Returns:
-        str: The hash of the cached provider.
-
-    Raises:
-        ValueError: If the provider hash can not be determined but the file is present
-    """
-    provider_dir = _get_provider_cache_dir(gid, cache_dir)
-    version_file = provider_dir / f"{version}.json"
-    with open(version_file, "r") as f:
-        hash_data = json.load(f)
-
-    platform = get_platform()
-
-    return hash_data["archives"][f"{platform[0]}_{platform[1]}"]["hashes"]
 
 
 def _write_mirror_configuration(
@@ -124,7 +99,7 @@ def _create_mirror_configuration(
     return "\n".join(tf_string)
 
 
-def _get_provider_cache_dir(gid: "ProviderGID", cache_dir: str) -> str:
+def _get_provider_cache_dir(gid: "ProviderGID", cache_dir: str) -> pathlib.Path:
     """
     Get the cache directory for a provider.
 
@@ -133,7 +108,7 @@ def _get_provider_cache_dir(gid: "ProviderGID", cache_dir: str) -> str:
         cache_dir (str): The cache directory.
 
     Returns:
-        str: The cache directory for the provider.
+        pathlib.Path: The cache directory for the provider.
     """
     return pathlib.Path(cache_dir) / gid.hostname / gid.namespace / gid.type
 
@@ -165,79 +140,6 @@ def _find_required_providers(
     return providers
 
 
-def _find_loaded_required_providers(
-    search_dir: str,
-) -> Dict[str, Dict[str, Union[str, SpecifierSet]]]:
-    """
-    Find the providers terraform will require for the configuration in search_dir.
-
-    Terraform reads the root module's own .tf files, and for each module call only
-    the directory modules.json records for it. A git source with a //subdir
-    fetches the whole repository, so walking the tree finds required_providers
-    terraform never loads, and a lockfile naming them fails
-    `terraform init -lockfile=readonly`. Provider blocks count too, since
-    terraform requires a provider for each one it is configured with.
-
-    Falls back to walking search_dir when modules have not been fetched yet.
-
-    Args:
-        search_dir (str): The root module directory, after `terraform get`.
-
-    Returns:
-        Dict[str, Dict[str, Union[str, SpecifierSet]]]: Each provider's "source"
-        and "version"; a provider known only from a provider block has an empty
-        source and no version constraint.
-
-    Raises:
-        TFWorkerException: If modules.json cannot be read or is not the expected shape.
-    """
-    manifest = os.path.join(search_dir, ".terraform", "modules", "modules.json")
-    if not os.path.isfile(manifest):
-        return _find_required_providers(search_dir)
-
-    module_dirs = {"."} | set(_read_module_dirs(manifest))
-
-    providers = {}
-    # added after every required_providers entry is merged, so an empty source
-    # from a provider block is never compared against a declared one
-    configured = set()
-    for module_dir in sorted(module_dirs):
-        path = os.path.normpath(os.path.join(search_dir, module_dir))
-        if not os.path.isdir(path):
-            log.debug(f"module directory {path} from {manifest} does not exist")
-            continue
-        for file in sorted(os.listdir(path)):
-            if not file.endswith(".tf"):
-                continue
-            content = _load_tf_file(os.path.join(path, file))
-            if content is None:
-                continue
-            _update_parsed_providers(providers, _parse_required_providers(content))
-            configured.update(_parse_provider_blocks(content))
-    for name in sorted(configured - providers.keys()):
-        providers[name] = {"source": "", "version": _get_specifier_set("")}
-    log.trace(
-        f"Found loaded required providers: {[x for x in providers.keys()]} in {search_dir}"
-    )
-    return providers
-
-
-def _read_module_dirs(manifest: str) -> List[str]:
-    """The module directories recorded in a modules.json manifest."""
-    try:
-        with open(manifest, "r") as f:
-            data = json.load(f)
-    except (OSError, json.JSONDecodeError) as e:
-        raise TFWorkerException(f"unable to read module manifest {manifest}: {e}")
-
-    modules = data.get("Modules") if isinstance(data, dict) else None
-    if not isinstance(modules, list) or not all(isinstance(m, dict) for m in modules):
-        raise TFWorkerException(
-            f"module manifest {manifest} has no list of modules under 'Modules'"
-        )
-    return [m["Dir"] for m in modules if isinstance(m.get("Dir"), str) and m["Dir"]]
-
-
 def _load_tf_file(path: str) -> Union[dict, None]:
     """Parse a .tf file, or return None if it cannot be parsed."""
     with open(path, "r") as f:
@@ -251,11 +153,6 @@ def _load_tf_file(path: str) -> Union[dict, None]:
                 f"not processing {path} for required providers; HCL parsing error: {e}"
             )
             return None
-
-
-def _parse_provider_blocks(content: dict) -> List[str]:
-    """The names of the providers configured by provider blocks in the content."""
-    return [name for block in content.get("provider", []) for name in block]
 
 
 def _parse_required_providers(content: dict) -> Dict[str, "ProviderRequirements"]:
@@ -429,9 +326,8 @@ def ensure_concrete_version_for_lockfile(version: str) -> str:
             f"Provider version must be a single version for lockfile (no spaces): {version}"
         )
 
-    # Loose semver-ish validation: digits with dot groups, optional pre-release/build
-    # examples: 1.2.3, 1.2.3-alpha.1, 1.0.0+build.1, 1.2
-    pattern = re.compile(r"^\d+(?:\.\d+)*(?:[-+][0-9A-Za-z\.-]+)?$")
+    # provider packages are named by full semver: 1.2.3, 1.2.3-alpha.1, 1.0.0+build.1
+    pattern = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z\.-]+)?$")
     if not pattern.match(s):
         raise TFWorkerException(
             f"Provider version must be a concrete version for lockfile: {version}"

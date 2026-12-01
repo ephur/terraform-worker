@@ -14,6 +14,7 @@ import tfworker.util.hooks as hooks
 import tfworker.util.log as log
 import tfworker.util.terraform as tf_util
 from tfworker.commands.base import BaseCommand
+from tfworker.constants import PINNED_PROVIDERS_DIRNAME
 from tfworker.custom_types.terraform import TerraformAction, TerraformStage
 from tfworker.definitions import Definition
 from tfworker.exceptions import (
@@ -30,6 +31,7 @@ from tfworker.util.duration import parse_duration
 from tfworker.util.provenance import current_run_id
 from tfworker.util.system import pipe_exec, pipe_exec_logged
 from tfworker.util.terraform import quote_index_brackets
+from tfworker.util.terraform_helpers import ensure_concrete_version_for_lockfile
 
 if TYPE_CHECKING:
     from tfworker.app_state import AppState
@@ -144,6 +146,15 @@ class TerraformCommand(BaseCommand):
             f"using provider cache path: {self.app_state.terraform_options.provider_cache}"
         )
         try:
+            for provider in (self.app_state.providers or {}).values():
+                ensure_concrete_version_for_lockfile(
+                    provider.config.requirements.version
+                )
+        except TFWorkerException as e:
+            log.error(f"error pinning providers: {e}")
+            self.ctx.exit(1)
+
+        try:
             tf_util.mirror_providers(
                 self.app_state.providers,
                 self.app_state.terraform_options.terraform_bin,
@@ -152,6 +163,18 @@ class TerraformCommand(BaseCommand):
             )
         except TFWorkerException as e:
             log.error(f"error mirroring providers: {e}")
+            self.ctx.exit(1)
+
+        if not self.app_state.providers:
+            return
+        try:
+            tf_util.link_pinned_providers(
+                self.app_state.providers,
+                self.app_state.terraform_options.provider_cache,
+                str(self.app_state.working_dir / PINNED_PROVIDERS_DIRNAME),
+            )
+        except TFWorkerException as e:
+            log.error(f"error pinning providers: {e}")
             self.ctx.exit(1)
 
     def _get_definitions_needing_init(self) -> list[str]:

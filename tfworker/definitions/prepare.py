@@ -8,8 +8,8 @@ import jinja2
 import tfworker.util.log as log
 from tfworker.constants import (
     LEGACY_WORKER_TFVARS_FILENAME,
+    PINNED_PROVIDERS_DIRNAME,
     RESERVED_FILES,
-    TF_PROVIDER_DEFAULT_LOCKFILE,
     WORKER_LOCALS_FILENAME,
     WORKER_TF_FILENAME,
     WORKER_TFVARS_FILENAME,
@@ -18,7 +18,7 @@ from tfworker.copier import Copier, CopyFactory
 from tfworker.copier.module_mirror import mirror_env
 from tfworker.exceptions import ReservedFileError, TFWorkerException
 from tfworker.util.system import pipe_exec_logged, strip_ansi
-from tfworker.util.terraform import generate_terraform_lockfile
+from tfworker.util.terraform import lock_providers
 
 if TYPE_CHECKING:
     from tfworker.app_state import AppState  # pragma: no cover  # noqa: F401
@@ -178,9 +178,16 @@ class DefinitionPrepare:
             varfile.write("\n")
 
     def create_terraform_lockfile(self, name: str) -> None:
-        """Create the terraform lockfile"""
+        """
+        Lock the definition's providers to the configured versions
+
+        Runs after download_modules, so terraform sees every module the
+        definition loads. prep_providers builds the pinned mirror it reads.
+        """
+        from tfworker.commands.terraform import terraform_env
+
         if (
-            self._app_state.providers is None
+            not self._app_state.providers
             or self._app_state.terraform_options.provider_cache is None
         ):
             log.trace(
@@ -190,20 +197,17 @@ class DefinitionPrepare:
 
         definition = self._app_state.definitions[name]
         log.trace(f"creating terraform lockfile for definition {name}")
-        result = generate_terraform_lockfile(
-            providers=self._app_state.providers,
-            included_providers=definition.get_loaded_providers(
-                self._app_state.working_dir
+        lock_providers(
+            terraform_bin=self._app_state.terraform_options.terraform_bin,
+            definition_path=str(
+                definition.get_target_path(self._app_state.working_dir)
             ),
-            cache_dir=self._app_state.terraform_options.provider_cache,
+            mirror_dir=str(
+                Path(self._app_state.working_dir) / PINNED_PROVIDERS_DIRNAME
+            ),
+            env=terraform_env(self._app_state),
+            name=name,
         )
-
-        if result is not None:
-            with open(
-                f"{definition.get_target_path(self._app_state.working_dir)}/{TF_PROVIDER_DEFAULT_LOCKFILE}",
-                "w",
-            ) as lockfile:
-                lockfile.write(result)
 
     def download_modules(self, name: str, stream_output: bool = True) -> None:
         """Download the modules"""

@@ -15,7 +15,9 @@ class ProviderRequirements(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    version: str = Field(description='Version constraint, such as ">= 5.0".')
+    version: str = Field(
+        description='Exact provider version, such as "5.31.0"; every definition is locked to it.'
+    )
     source: Optional[str] = Field(
         None,
         description="Provider source address; defaults to hashicorp/<name> on the public registry.",

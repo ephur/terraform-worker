@@ -6,6 +6,7 @@ The worker runs a pipeline of terraform root modules ("definitions") from one co
 
 - [Getting started](getting-started.md): install the worker and run a first deployment.
 - [Configuration](configuration.md): templating, providers, definitions, variables and definitions sources.
+- [Providers](providers.md): the provider cache, pinned versions and each definition's lock file.
 - [Running the worker](running.md): the plan, apply and destroy phases, failure handling, limits and saved plans.
 - [Hooks](hooks.md): scripts that run before and after each terraform action.
 - [State locks](locking.md): waiting for held locks and detecting stale ones.
