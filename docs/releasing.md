@@ -23,7 +23,7 @@ pip install terraform-worker==2.0.0
 pip install terraform-worker==2.0.0 -c terraform-worker-2.0.0-constraints.txt
 ```
 
-Each GitHub release attaches `terraform-worker-<version>-constraints.txt`, a pip constraints file exported from `uv.lock`. Use it when installing into a tool container, so the container gets the same dependencies CI tested rather than the newest ones the version ranges allow.
+Each GitHub release attaches `terraform-worker-<version>-constraints.txt`, named with the PyPI version (`2.0.0rc1` for `v2.0.0-rc.1`), a pip constraints file exported from `uv.lock`. Use it when installing into a tool container, so the container gets the same dependencies CI tested rather than the newest ones the version ranges allow.
 
 The worker image holds the worker and a `terraform` binary, and its entrypoint is `bash`:
 
@@ -44,13 +44,13 @@ Every image build has an immutable revision tag, and a few tags follow the newes
 | `2.0` | the newest build of the newest 2.0.x | on a rebuild or a new 2.0 patch |
 | `2` | the newest build of the newest 2.x | on a rebuild or a new 2.x release |
 
-The release itself is `-r1`. A rebuild changes only the operating system layer: it is built from the release's tag, with the same Python dependencies from `uv.lock` and the same Terraform version, on a newer Python base image. A fix in a Python dependency or a new Terraform version needs a new release.
+The release itself is `-r1`. A rebuild is built from the release's tag, with the same Python dependencies from `uv.lock`, the same Terraform and the same uv, on a newer Python base image. What changes is the base: Debian packages, the Python patch release (3.13.x), and the packages the image installs (`git`, `openssh-client`, `ca-certificates`), at their current versions. A fix in a Python dependency or a new Terraform version needs a new release.
 
 A pre-release is tagged only `<version>` (`2.0.0-rc.1`) and is never rebuilt. There is no `latest` tag.
 
-Pin `<version>-rN` to know exactly what runs, and let a bot move the revision; or pin `<version>` to take OS fixes automatically with no code change. Each image's labels record its version and revision (`org.opencontainers.image.version`), the commit it was built from (`org.opencontainers.image.revision`) and its base image (`org.opencontainers.image.base.name` and `base.digest`). Images carry an SBOM and build provenance.
+Pin `<version>-rN` to know exactly what runs, and let a bot move the revision; or pin `<version>` to take rebuilds with no code change. A host that already pulled `<version>` keeps its copy until it pulls again, so on Kubernetes that needs `imagePullPolicy: Always` and a restart; pinning `-rN` and letting a bot move it is more predictable. Each image's labels record its version and revision (`org.opencontainers.image.version`), the commit it was built from (`org.opencontainers.image.revision`) and its base image (`org.opencontainers.image.base.name` and `base.digest`). Images carry an SBOM and build provenance.
 
-`-rN` is a semver pre-release, so tools that follow semver ranges, such as Flux or Argo CD Image Updater, skip revision tags unless told otherwise; follow `<version>` with those, or allow the pattern. Renovate follows revisions with regex versioning:
+`-rN` is a semver pre-release, so tools that follow semver ranges, such as Flux or Argo CD Image Updater, skip revision tags unless told otherwise. Allowing pre-releases doesn't fix that: as semver, `2.0.1-r3` sorts below `2.0.1` and `-r10` below `-r9`. Follow `<version>` with those tools, or use a policy that extracts the revision number. Renovate follows revisions with regex versioning:
 
 ```json
 {
@@ -76,7 +76,7 @@ The `Image rebuild` workflow runs daily. For the worker and the console, it take
 3. reports a Trivy scan of it (HIGH and CRITICAL), without holding it back;
 4. moves `<version>`, and `<major>.<minor>` and `<major>` when the release is the newest final in those lines.
 
-The official Python images are rebuilt when Debian publishes updates, so a moved digest is the signal that OS fixes are available. The runtime stage also runs `apt-get upgrade`, for anything newer than the base. To rebuild by hand, run the workflow from the Actions tab: it can name one final release (including one outside the two newest lines) and force a rebuild when the base hasn't moved.
+The official Python images are rebuilt when Debian publishes updates, so a moved digest is the signal that OS fixes are available. The runtime stage also runs `apt-get upgrade`, for anything newer than the base. To rebuild by hand, run the workflow from the Actions tab. Pick the component (`worker`, `console` or `all`), optionally name one final release (including one outside the two newest lines), and tick force to rebuild when the base hasn't moved. A named release has to be a release of at least one chosen component.
 
 ## Cutting a release
 
@@ -92,15 +92,15 @@ The official Python images are rebuilt when Debian publishes updates, so a moved
 
 The workflow checks that the tag is well formed and on `master`, runs the component's CI, and then builds and publishes. PyPI is published after the image (and the console's chart), so a failed build never leaves an upload behind, and the GitHub release is created last. A final release is the repository's latest GitHub release only when it is the highest final worker release; console releases are never marked latest. A pull request that changes a release workflow, and a manual run, do a dry run that publishes nothing. See [Releasing the console](console/releasing.md) for the console's steps.
 
-Re-running a failed release with "Re-run failed jobs" picks up where it stopped. A re-run never replaces a released image: the `-r1` tag is refused if it exists, so new builds of a release only come from the rebuild workflow.
+Re-running a failed release with "Re-run failed jobs" picks up where it stopped. A re-run never replaces a released image: before building, the release checks its immutable tag (`<version>-r1`, or a pre-release's `<version>`). If that tag was already pushed from the same commit, the image job skips the build and the run carries on; if it holds a build of another commit, the job fails. New builds of a released version only come from the rebuild workflow.
 
 ## Setup
 
 Once, before the first release:
 
 - On PyPI, a trusted publisher for each project: owner `ephur`, repository `terraform-worker`, environment `pypi`, and workflow `worker-release.yml` for `terraform-worker` or `console-release.yml` for `tfworker-console`. For a project that doesn't exist yet, add it as a pending publisher under the account's Publishing settings; the first upload creates it.
-- In the repository, an environment named `pypi`. Limiting its deployment tags to `v*` and `console-v*` keeps anything else from using it.
-- A tag ruleset that restricts creating, updating and deleting `v*` and `console-v*` tags to administrators.
+- In the repository, an environment named `pypi`. Limiting its deployment tags to `v*` and `console-v*` keeps anything else from using it. Adding a required reviewer makes every release wait for approval before PyPI, after the image (and chart) are pushed.
+- A tag ruleset that restricts creating, updating and deleting `v*` and `console-v*` tags, with Repository admin in its bypass list (without a bypass, nobody can create a release tag).
 - After the first push of each image and chart, make the GHCR packages public.
 
 A fork's release workflows publish its images, chart and GitHub releases under the fork's own owner. They skip PyPI unless the fork sets the repository variable `PYPI_PUBLISH` to `true` and has its own trusted publisher.
