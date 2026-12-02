@@ -7,7 +7,7 @@ The console is released from its own tags, `console-v<semver>`, separate from th
 
 The tag runs `.github/workflows/console-release.yml`, which:
 
-1. Checks the tag is `console-v<major>.<minor>.<patch>`, optionally with `-alpha.N`, `-beta.N` or `-rc.N` (`console-v0.3.0`, `console-v0.3.0-rc.1`), and that the tagged commit is on `master`. The image and chart use that version; the Python packages use its PEP 440 form (`0.3.0rc1`). It also checks that PyPI has a `terraform-worker` the console accepts.
+1. Checks the tag is `console-v<major>.<minor>.<patch>`, optionally with `-alpha.N`, `-beta.N` or `-rc.N` (`console-v0.3.0`, `console-v0.3.0-rc.1`), and that the tagged commit is on `master`. The image and chart use that version; the Python packages use its PEP 440 form (`0.3.0rc1`). It also checks that the worker built from the tagged commit, which the image ships, and a worker on PyPI both satisfy the console's `terraform-worker` requirement.
 2. Runs the console's CI: lint, tests on SQLite, MySQL and Postgres, the chart tests and the image smoke test.
 3. Pushes the image, for amd64 and arm64 with SBOM and provenance, to `ghcr.io/<owner>/tfworker-console`. A final release is tagged `<version>-r1`, which never moves, and `<version>`, plus `<major>.<minor>` and `<major>` when it is the newest final release in those lines. A pre-release is tagged only `<version>`. There is no `:latest`.
 4. Packages the chart with `version` and `appVersion` set to the tag's version and `image.repository` set to that image, and pushes it to `oci://ghcr.io/<owner>/charts/tfworker-console`, only after the image is pushed.

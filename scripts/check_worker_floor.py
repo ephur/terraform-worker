@@ -1,9 +1,10 @@
 """Check that PyPI has a terraform-worker release the console accepts.
 
-Usage: check_worker_floor.py <path to console/pyproject.toml>
+Usage: check_worker_floor.py <path to console/pyproject.toml> [--local VERSION]
 
 Exits 0 when a released terraform-worker satisfies the console's requirement,
-and 1 when none does or the requirement is missing.
+and 1 when none does or the requirement is missing. With --local, checks that
+VERSION (the worker built beside the console) satisfies it instead.
 """
 
 import json
@@ -41,6 +42,13 @@ def main() -> int:
     req = worker_requirement(sys.argv[1])
     if req is None or not str(req.specifier):
         print("::error::the console must require a terraform-worker version range")
+        return 1
+    if len(sys.argv) == 4 and sys.argv[2] == "--local":
+        local = sys.argv[3]
+        if req.specifier.contains(local, prereleases=True):
+            print(f"the worker built here, {local}, satisfies {req}")
+            return 0
+        print(f"::error::the worker built here, {local}, does not satisfy {req}")
         return 1
     matches = list(req.specifier.filter(released_versions(), prereleases=True))
     if not matches:
