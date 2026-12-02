@@ -65,17 +65,13 @@ User docs are Markdown under `docs/`. The pages in `docs/reference/` are generat
 
 ## Releasing
 
-The package version comes from git tags (via `hatch-vcs`), so there is no version to bump in `pyproject.toml`. Tag the release commit and push the tag:
+The package version comes from git tags (via `hatch-vcs`), so there is no version to bump in `pyproject.toml`. Move the CHANGELOG's Unreleased section under the new version, merge that, then tag the commit on master and push the tag:
 ```sh
- % git tag v<semver_version_number>
- % git push origin v<semver_version_number>
+ % git tag v<major>.<minor>.<patch>        # or v<major>.<minor>.<patch>-rc.<n>
+ % git push origin v<major>.<minor>.<patch>
 ```
 
-Build and publish the package to PYPI from the tagged commit. Instructions on configuring credentials for `uv publish` can be found [here](https://docs.astral.sh/uv/guides/package/#publishing-your-package).
-```sh
- % rm -rf dist && uv build
- % uv publish
-```
+The `Worker release` workflow runs the CI checks, publishes the wheel and sdist to PyPI through trusted publishing, pushes the image to `ghcr.io/ephur/terraform-worker`, and creates a GitHub release with a pip constraints file. Release candidates keep their changes under Unreleased in the CHANGELOG.
 
 ## Background
 
