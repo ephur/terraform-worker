@@ -45,6 +45,7 @@ jobs:
       prerelease: ${{ steps.version.outputs.prerelease }}
       publish: ${{ steps.version.outputs.publish }}
       image-tags: ${{ steps.version.outputs.image-tags }}
+      latest: ${{ steps.version.outputs.latest }}
       owner: ${{ steps.owner.outputs.owner }}
       pypi: ${{ steps.owner.outputs.pypi }}
     steps:
@@ -134,7 +135,8 @@ jobs:
 
   pypi:
     name: Publish to PyPI
-    needs: [version, python]
+    # last, since an upload can never be replaced
+    needs: [version, python, image]
     if: needs.version.outputs.publish == 'true' && needs.version.outputs.pypi == 'true'
     runs-on: ubuntu-latest
     environment:
@@ -149,6 +151,9 @@ jobs:
           path: dist
 
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # a re-run after a successful upload goes on to the GitHub release
+          skip-existing: true
 
   image:
     name: Image
@@ -177,6 +182,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Refuse to replace a released image
+        if: needs.version.outputs.publish == 'true' && needs.version.outputs.prerelease == 'false'
+        run: |
+          if docker buildx imagetools inspect "${IMAGE}:${VERSION}-r1" > /dev/null 2>&1; then
+            echo "::error::${IMAGE}:${VERSION}-r1 already exists; rebuild a release with the image rebuild workflow"
+            exit 1
+          fi
 
       - name: Tags
         id: tags
@@ -212,7 +225,7 @@ jobs:
 
   release:
     name: GitHub release
-    needs: [version, python, pypi, image]
+    needs: [version, python, image, pypi]
     # runs when PyPI was published or skipped, never after a failed publish
     if: ${{ !cancelled() && needs.python.result == 'success' && needs.image.result == 'success' && (needs.pypi.result == 'success' || needs.pypi.result == 'skipped') }}
     runs-on: ubuntu-latest
@@ -225,6 +238,7 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       PYTHON_VERSION: ${{ needs.version.outputs.python-version }}
       PRERELEASE: ${{ needs.version.outputs.prerelease }}
+      LATEST: ${{ needs.version.outputs.latest }}
       PUBLISH: ${{ needs.version.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
@@ -270,7 +284,12 @@ jobs:
             args+=(--generate-notes --notes-start-tag "${previous}")
           fi
           if [ "${PRERELEASE}" = true ]; then
-            args+=(--prerelease --latest=false)
+            args+=(--prerelease)
+          fi
+          # only the highest final release is the repository's latest, so a
+          # fix for an older line doesn't take it over
+          if [ "${LATEST}" != true ]; then
+            args+=(--latest=false)
           fi
           if [ "${PUBLISH}" != true ]; then
             echo "dry run: gh release create ${TAG} ${args[*]} dist/*"

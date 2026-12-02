@@ -12,6 +12,8 @@
 #                   <version>-r1, plus <version>, <major>.<minor> and <major>
 #                   for the final releases that are newest in those lines;
 #                   a pre-release gets only <version>
+#   latest          true for the highest final release of all, which GitHub
+#                   should mark as the repository's latest release
 set -euo pipefail
 
 prefix="${1:?usage: release_version.sh <tag prefix>}"
@@ -72,6 +74,7 @@ highest() {
     | sort -V | tail -n 1 || true
 }
 
+latest=false
 if [ "${prerelease}" = true ]; then
   image_tags="${version}"
 else
@@ -87,6 +90,9 @@ else
     if [ "$(highest "${major}.*")" = "${version}" ]; then
       image_tags="${image_tags} ${major}"
     fi
+    if [ "$(highest "*")" = "${version}" ]; then
+      latest=true
+    fi
   fi
 fi
 
@@ -96,6 +102,7 @@ out="$(
   echo "prerelease=${prerelease}"
   echo "publish=${publish}"
   echo "image-tags=${image_tags}"
+  echo "latest=${latest}"
 )"
 echo "${out}"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
