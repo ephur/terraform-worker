@@ -12,6 +12,7 @@ The worker runs a pipeline of terraform root modules ("definitions") from one co
 - [State locks](locking.md): waiting for held locks and detecting stale ones.
 - [Run reporting](reporting.md): run records and per-definition status written beside each state.
 - [AWS setup for the event stream](aws-events.md): the queues, EventBridge bus, KMS and IAM that streaming events to the console needs.
+- [Releases](releasing.md): installing a release, image tags and rebuilds, and cutting a release.
 - [Console](console/README.md): the web console and API for runs, saved plans and locks across the fleet.
 
 ## Reference

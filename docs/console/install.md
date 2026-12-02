@@ -56,6 +56,8 @@ There are no down-migrations. Once an upgrade has migrated, the previous release
     helm install console oci://ghcr.io/<owner>/charts/tfworker-console \
       --version 0.3.0 -f values.yaml
 
+A chart's version is its console's version, and its default image tag is that version, which follows the newest rebuild of the release. To pin one build, set `image.tag` to a revision such as `0.3.0-r2`; see [Image tags](../releasing.md#image-tags).
+
 The chart bundles no database. Give it MySQL (or Postgres) through a Secret holding the SQLAlchemy URL, and a Secret for the session key:
 
     kubectl create secret generic console-db \
