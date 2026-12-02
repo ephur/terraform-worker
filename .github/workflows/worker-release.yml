@@ -95,6 +95,8 @@ jobs:
         uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
       - name: Build the wheel and sdist
         env:
