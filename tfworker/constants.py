@@ -12,6 +12,8 @@ TF_PROVIDER_DEFAULT_NAMESPACE = "hashicorp"
 TF_PROVIDER_DEFAULT_LOCKFILE = ".terraform.lock.hcl"
 # under the working directory: links to only the pinned provider packages
 PINNED_PROVIDERS_DIRNAME = "pinned-providers"
+# under the working directory when TF_PLUGIN_CACHE_DIR is not set
+PLUGIN_CACHE_DIRNAME = "plugin-cache"
 
 # Items to refact from CLI / Logging output
 REDACTED_ITEMS = ["aws_secret_access_key", "aws_session_token"]
