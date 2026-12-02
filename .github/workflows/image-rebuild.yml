@@ -93,7 +93,7 @@ jobs:
       IMAGE: ${{ matrix.build.image }}
       VERSION: ${{ matrix.build.version }}
       REVISION_TAG: ${{ matrix.build.version }}-r${{ matrix.build.revision }}
-      ROLLING: ${{ matrix.build.rolling }}
+      PREFIX: ${{ matrix.build.prefix }}
       PUSH: ${{ github.event_name != 'pull_request' }}
       DOCKER_BUILD_RECORD_UPLOAD: false
     steps:
@@ -133,7 +133,7 @@ jobs:
         run: |
           set -euo pipefail
           # the same worker version the release built with
-          worker="$(uv run --package tfworker-console python -c \
+          worker="$(uv run --locked --package tfworker-console python -c \
             'from importlib.metadata import version; print(version("terraform-worker"))')"
           echo "args=TFWORKER_VERSION=${worker}" | tee -a "$GITHUB_OUTPUT"
 
@@ -149,15 +149,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Refuse to replace a revision
+      - name: Check the revision tag
+        id: guard
         if: env.PUSH == 'true'
-        run: |
-          if docker buildx imagetools inspect "${IMAGE}:${REVISION_TAG}" > /dev/null 2>&1; then
-            echo "::error::${IMAGE}:${REVISION_TAG} already exists"
-            exit 1
-          fi
+        run: scripts/image_guard.sh "${IMAGE}:${REVISION_TAG}" "${{ steps.args.outputs.revision }}"
 
       - name: Build and push the revision
+        # a re-run after the push goes on to the scan and the tag moves
+        if: steps.guard.outputs.exists != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -183,6 +182,7 @@ jobs:
 
       - name: Scan the revision
         if: env.PUSH == 'true'
+        continue-on-error: true
         run: |
           # reported, not enforced: the rebuild exists to pick up fixes, and
           # holding it back would leave the older revision in place
@@ -194,8 +194,23 @@ jobs:
         if: env.PUSH == 'true'
         run: |
           set -euo pipefail
-          args=()
-          for tag in ${ROLLING}; do
-            args+=(--tag "${IMAGE}:${tag}")
-          done
+          # decided now, not at plan time, so a release published during the
+          # build keeps the line tags it moved
+          git fetch --tags --force --quiet origin
+          highest() {
+            git tag --list "${PREFIX}$1" \
+              | sed "s|^${PREFIX}||" \
+              | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' \
+              | sort -V | tail -n 1 || true
+          }
+          major="${VERSION%%.*}"
+          minor="${VERSION#*.}"
+          minor="${minor%%.*}"
+          args=(--tag "${IMAGE}:${VERSION}")
+          if [ "$(highest "${major}.${minor}.*")" = "${VERSION}" ]; then
+            args+=(--tag "${IMAGE}:${major}.${minor}")
+          fi
+          if [ "$(highest "${major}.*")" = "${VERSION}" ]; then
+            args+=(--tag "${IMAGE}:${major}")
+          fi
           docker buildx imagetools create "${args[@]}" "${IMAGE}:${REVISION_TAG}"

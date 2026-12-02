@@ -9,8 +9,7 @@ Without VERSION, the candidates are the newest final release of each of the
 two newest minor lines. A candidate is rebuilt when the base image its
 Dockerfile names now points at a different digest than the one recorded in
 the released image's labels. Each rebuild is the next revision,
-<version>-r<N+1>, and moves <version>, plus <major>.<minor> and <major> when
-the release is the newest final in those lines.
+<version>-r<N+1>; the build job moves the rolling tags.
 """
 
 import json
@@ -87,8 +86,10 @@ def image_labels(ref: str) -> dict[str, str] | None:
             "--format",
             "{{json .Image}}",
         )
-    except subprocess.CalledProcessError:
-        return None
+    except subprocess.CalledProcessError as e:
+        if "not found" in e.stderr.lower():
+            return None
+        raise SystemExit(f"::error::could not inspect {ref}: {e.stderr.strip()}")
     image = json.loads(out)
     # a multi-platform image is keyed by platform; every platform has the
     # same labels
@@ -100,19 +101,12 @@ def image_labels(ref: str) -> dict[str, str] | None:
 def revisions(repo: str, version: str) -> list[int]:
     try:
         tags = json.loads(run("skopeo", "list-tags", f"docker://{repo}"))["Tags"]
-    except subprocess.CalledProcessError:
-        return []
+    except subprocess.CalledProcessError as e:
+        raise SystemExit(
+            f"::error::could not list the tags of {repo}: {e.stderr.strip()}"
+        )
     pattern = re.compile(rf"^{re.escape(version)}-r(\d+)$")
     return [int(m.group(1)) for t in tags if (m := pattern.match(t))]
-
-
-def rolling_tags(version: tuple[int, int, int], versions: list) -> list[str]:
-    tags = [".".join(map(str, version))]
-    if version == max(v for v in versions if v[:2] == version[:2]):
-        tags.append(f"{version[0]}.{version[1]}")
-    if version == max(v for v in versions if v[0] == version[0]):
-        tags.append(str(version[0]))
-    return tags
 
 
 def main() -> int:
@@ -123,14 +117,16 @@ def main() -> int:
     names = list(COMPONENTS) if component == "all" else [component]
     digests: dict[str, str] = {}
     builds = []
+    found = False
     for name in names:
         conf = COMPONENTS[name]
         versions = final_releases(conf["prefix"])
         if wanted:
             m = FINAL.match(wanted)
             if not m or tuple(int(x) for x in m.groups()) not in versions:
-                print(f"::error::{conf['prefix']}{wanted} is not a final release")
-                return 1
+                print(f"{conf['prefix']}{wanted} is not a final release")
+                continue
+            found = True
             chosen = [tuple(int(x) for x in m.groups())]
         else:
             chosen = candidates(versions)
@@ -154,6 +150,7 @@ def main() -> int:
             builds.append(
                 {
                     "component": name,
+                    "prefix": conf["prefix"],
                     "tag": tag,
                     "version": version,
                     "revision": revision,
@@ -161,12 +158,14 @@ def main() -> int:
                     "dockerfile": conf["dockerfile"],
                     "base-name": base,
                     "base-digest": digest,
-                    "rolling": " ".join(rolling_tags(v, versions)),
                 }
             )
             print(
                 f"{repo}:{version} rebuilds as {version}-r{revision} on {base}@{digest}"
             )
+    if wanted and not found:
+        print(f"::error::{wanted} is not a final release of {', '.join(names)}")
+        return 1
     matrix = json.dumps(builds)
     print(f"matrix={matrix}")
     if os.environ.get("GITHUB_OUTPUT"):
