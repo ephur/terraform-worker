@@ -10,12 +10,15 @@
 # Without it the version falls back to the one set in pyproject.toml.
 
 ARG PYTHON_VERSION=3.13
+# The Python base image. Releases and rebuilds pass it pinned by digest
+# (python:3.13-slim@sha256:...), which is recorded in the image's labels.
+ARG BASE_IMAGE=python:${PYTHON_VERSION}-slim
 ARG UV_VERSION=0.11.32
 
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
 # --- terraform: download and verify the binary -------------------------------
-FROM python:${PYTHON_VERSION}-slim AS terraform
+FROM ${BASE_IMAGE} AS terraform
 
 ARG TERRAFORM_VERSION=1.17.2
 # Optional: the expected SHA-256 of the zip for the target platform. When it is
@@ -50,7 +53,7 @@ RUN set -eu; \
     /usr/local/bin/terraform version
 
 # --- build: install the worker into a virtualenv with uv ---------------------
-FROM python:${PYTHON_VERSION}-slim AS build
+FROM ${BASE_IMAGE} AS build
 
 COPY --from=uv /uv /usr/local/bin/uv
 
@@ -77,10 +80,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-default-groups --no-editable --reinstall-package terraform-worker
 
 # --- runtime ------------------------------------------------------------------
-FROM python:${PYTHON_VERSION}-slim
+FROM ${BASE_IMAGE}
 
 # git and ssh are used by the git copier and by terraform module sources
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends ca-certificates git openssh-client \
     && rm -rf /var/lib/apt/lists/*
 

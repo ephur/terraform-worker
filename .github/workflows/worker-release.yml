@@ -202,6 +202,10 @@ jobs:
             echo "EOF"
           } | tee -a "$GITHUB_OUTPUT"
 
+      - name: Resolve the base image
+        id: base
+        run: scripts/image_base.sh Dockerfile
+
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
@@ -212,6 +216,7 @@ jobs:
           sbom: true
           provenance: mode=max
           build-args: |
+            BASE_IMAGE=${{ steps.base.outputs.base-image }}
             TFWORKER_VERSION=${{ needs.version.outputs.python-version }}
           labels: |
             org.opencontainers.image.title=terraform-worker
@@ -220,6 +225,8 @@ jobs:
             org.opencontainers.image.version=${{ needs.version.outputs.prerelease == 'true' && needs.version.outputs.version || format('{0}-r1', needs.version.outputs.version) }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.base.name=docker.io/library/${{ steps.base.outputs.base-name }}
+            org.opencontainers.image.base.digest=${{ steps.base.outputs.base-digest }}
           cache-from: type=gha,scope=worker-release
           cache-to: type=gha,scope=worker-release,mode=max
 

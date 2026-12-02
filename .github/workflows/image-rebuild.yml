@@ -1,0 +1,201 @@
+name: Image rebuild
+
+# Rebuilds released worker and console images when their Python base image
+# has moved, so released versions pick up OS fixes without a new release.
+# Each rebuild is built from the release's own tag and uv.lock, pushed as the
+# next immutable revision (<version>-r2, -r3, ...), and then moves
+# <version>, plus <major>.<minor> and <major> when the release is the newest
+# final in those lines. The candidates are the newest final release of the
+# two newest minor lines of each component; a manual run can name one
+# release and force a rebuild.
+#
+# A pull request that changes this workflow plans and builds without pushing.
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      component:
+        description: Which images to rebuild
+        type: choice
+        options: [all, worker, console]
+        default: all
+      version:
+        description: One final release to rebuild (e.g. 2.0.1), instead of the newest two minor lines
+        type: string
+        default: ""
+      force:
+        description: Rebuild even when the base image is unchanged
+        type: boolean
+        default: false
+  pull_request:
+    branches:
+      - master
+    paths:
+      - ".github/workflows/image-rebuild.yml"
+      - "scripts/rebuild_plan.py"
+      - "scripts/image_base.sh"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-rebuild
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Plan the rebuilds
+        id: plan
+        env:
+          COMPONENT: ${{ inputs.component }}
+          VERSION: ${{ inputs.version }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          export OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          python3 scripts/rebuild_plan.py
+
+  build:
+    name: Rebuild ${{ matrix.build.image }}:${{ matrix.build.version }}
+    needs: plan
+    if: needs.plan.outputs.matrix != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        build: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      IMAGE: ${{ matrix.build.image }}
+      VERSION: ${{ matrix.build.version }}
+      REVISION_TAG: ${{ matrix.build.version }}-r${{ matrix.build.revision }}
+      ROLLING: ${{ matrix.build.rolling }}
+      PUSH: ${{ github.event_name != 'pull_request' }}
+      DOCKER_BUILD_RECORD_UPLOAD: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ matrix.build.tag }}
+          fetch-depth: 0
+
+      - name: Work out the build arguments
+        id: args
+        env:
+          COMPONENT: ${{ matrix.build.component }}
+          BASE_IMAGE: ${{ matrix.build.base-name }}@${{ matrix.build.base-digest }}
+        run: |
+          set -euo pipefail
+          {
+            echo "revision=$(git rev-parse HEAD)"
+            echo "args<<EOF"
+            echo "BASE_IMAGE=${BASE_IMAGE}"
+            if [ "${COMPONENT}" = worker ]; then
+              echo "TFWORKER_VERSION=${VERSION}"
+            else
+              echo "CONSOLE_VERSION=${VERSION}"
+            fi
+            echo "EOF"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Set up uv
+        if: matrix.build.component == 'console'
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+
+      - name: Work out the worker version the console ships
+        if: matrix.build.component == 'console'
+        id: worker
+        run: |
+          set -euo pipefail
+          # the same worker version the release built with
+          worker="$(uv run --package tfworker-console python -c \
+            'from importlib.metadata import version; print(version("terraform-worker"))')"
+          echo "args=TFWORKER_VERSION=${worker}" | tee -a "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: env.PUSH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Refuse to replace a revision
+        if: env.PUSH == 'true'
+        run: |
+          if docker buildx imagetools inspect "${IMAGE}:${REVISION_TAG}" > /dev/null 2>&1; then
+            echo "::error::${IMAGE}:${REVISION_TAG} already exists"
+            exit 1
+          fi
+
+      - name: Build and push the revision
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.build.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: ${{ env.PUSH == 'true' }}
+          tags: ${{ env.IMAGE }}:${{ env.REVISION_TAG }}
+          sbom: true
+          provenance: mode=max
+          build-args: |
+            ${{ steps.args.outputs.args }}
+            ${{ steps.worker.outputs.args }}
+          labels: |
+            org.opencontainers.image.title=${{ matrix.build.component == 'worker' && 'terraform-worker' || 'tfworker-console' }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.REVISION_TAG }}
+            org.opencontainers.image.revision=${{ steps.args.outputs.revision }}
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.base.name=docker.io/library/${{ matrix.build.base-name }}
+            org.opencontainers.image.base.digest=${{ matrix.build.base-digest }}
+          # no cache: the point is fresh OS packages
+          no-cache: true
+
+      - name: Scan the revision
+        if: env.PUSH == 'true'
+        run: |
+          # reported, not enforced: the rebuild exists to pick up fixes, and
+          # holding it back would leave the older revision in place
+          docker run --rm -v "${HOME}/.docker/config.json:/root/.docker/config.json:ro" \
+            aquasec/trivy:0.58.1 image --no-progress --severity HIGH,CRITICAL --exit-code 0 \
+            "${IMAGE}:${REVISION_TAG}"
+
+      - name: Move the rolling tags
+        if: env.PUSH == 'true'
+        run: |
+          set -euo pipefail
+          args=()
+          for tag in ${ROLLING}; do
+            args+=(--tag "${IMAGE}:${tag}")
+          done
+          docker buildx imagetools create "${args[@]}" "${IMAGE}:${REVISION_TAG}"
