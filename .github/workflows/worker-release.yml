@@ -185,13 +185,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Refuse to replace a released image
-        if: needs.version.outputs.publish == 'true' && needs.version.outputs.prerelease == 'false'
+      - name: Check the release's image tag
+        id: guard
+        if: needs.version.outputs.publish == 'true'
         run: |
-          if docker buildx imagetools inspect "${IMAGE}:${VERSION}-r1" > /dev/null 2>&1; then
-            echo "::error::${IMAGE}:${VERSION}-r1 already exists; rebuild a release with the image rebuild workflow"
-            exit 1
-          fi
+          # the first tag is the one that never moves: <version>-r1, or a
+          # pre-release's <version>; rebuilds come from the image rebuild
+          # workflow
+          set -- ${IMAGE_TAGS}
+          scripts/image_guard.sh "${IMAGE}:$1" "${GITHUB_SHA}"
 
       - name: Tags
         id: tags
@@ -205,6 +207,8 @@ jobs:
           } | tee -a "$GITHUB_OUTPUT"
 
       - name: Build and push
+        # a re-run after the push has nothing left to do here
+        if: steps.guard.outputs.exists != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
