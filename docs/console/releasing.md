@@ -16,7 +16,7 @@ The tag runs `.github/workflows/console-release.yml`, which:
 
 Image tags, rebuilds and the one-time setup are shared with the worker; see [Releases](../releasing.md).
 
-A pull request that changes the release workflow, and a manual run from the Actions tab (even one started from a tag), do a dry run: everything except logging in, pushing and releasing, with the version `0.0.0-alpha.<run number>`. The release job prints the release it would create.
+A pull request that changes the release workflow, and a manual run from the Actions tab (even one started from a tag), do a dry run: everything except logging in, pushing and releasing, with the version `0.0.0-alpha.<run number>`. The release job prints the release it would create. On a pull request the dry run skips the console's CI checks, since the pull request's own CI runs them.
 
 GHCR makes a new package private. After the first release, make the `tfworker-console` image and `charts/tfworker-console` chart packages public (or grant access) in the owner's package settings. A fork releases to its own owner's GHCR namespace. A package of the same name that already exists under the owner must be linked to this repository (in its "Manage Actions access" settings), or the push is refused.
 
