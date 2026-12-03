@@ -8,7 +8,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
-    "terraform-worker>=2.0.0rc1,<3",
+    "terraform-worker>=2.0.0,<3",
     "alembic>=1.13,<2",
     "boto3>=1.43.121,<2",
     "click>=8.4.1,<9",
