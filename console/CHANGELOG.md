@@ -1,7 +1,7 @@
 # Unreleased
 
 ## Features
-- A base role for the console's AWS access (#351). `TFWORKER_CONSOLE_AWS_ROLE_ARN` (`awsRoleArn` in the chart) names a role the console assumes from its ambient credentials before anything else. Stores with a `role_arn` assume it from the base role, stores without credentials use the base role, and the event queue reader starts from it the same way; a store's `profile` never uses it. The base role is assumed again ten minutes before its credentials expire. On EKS, an IRSA role that may only assume a working role can now reach read roles that trust the working role, with only a `role_arn` on each store and no AWS config file.
+- A base role for the console's AWS access (#351). `TFWORKER_CONSOLE_AWS_ROLE_ARN` (`awsRoleArn` in the chart) names a role the console assumes from its ambient credentials before anything else. Stores with a `role_arn` assume it from the base role, stores without credentials use the base role, and the event queue reader starts from it the same way; a store's `profile` never uses it. botocore assumes the base role again before its credentials expire, so clients held across a long reconcile or by the event reader keep working. On EKS, an IRSA role that may only assume a working role can now reach read roles that trust the working role, with only a `role_arn` on each store and no AWS config file.
 
 # 1.0.0 (2026-12-03)
 

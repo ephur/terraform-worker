@@ -7,64 +7,73 @@ assume their ``role_arn`` from it, and stores without credentials and the
 event queue reader use it directly.
 """
 
-import threading
-from datetime import datetime, timedelta, timezone
-from typing import Callable, Optional
+from typing import Optional
 
 import boto3
+import botocore.session
+from botocore.credentials import (
+    AssumeRoleCredentialFetcher,
+    CredentialProvider,
+    CredentialResolver,
+    DeferredRefreshableCredentials,
+)
 
 
 class AwsSessions:
     """Makes boto3 sessions from the ambient credentials, or from a base role assumed from them."""
 
-    # the base role is assumed again this long before its credentials expire
-    REFRESH = timedelta(minutes=10)
-
     def __init__(
-        self,
-        role_arn: Optional[str] = None,
-        session_name: str = "tfworker-console",
-        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        self, role_arn: Optional[str] = None, session_name: str = "tfworker-console"
     ):
         self.role_arn = role_arn
         self.session_name = session_name
-        self._clock = clock
-        self._lock = threading.Lock()
-        self._credentials: Optional[dict] = None
+        self._credentials: Optional[DeferredRefreshableCredentials] = None
+        if role_arn:
+            # shared by every session; botocore assumes it again before it expires
+            self._credentials = DeferredRefreshableCredentials(
+                refresh_using=self._fetch, method="assume-role"
+            )
+
+    def _fetch(self) -> dict:
+        source = botocore.session.Session()
+        return AssumeRoleCredentialFetcher(
+            client_creator=source.create_client,
+            source_credentials=source.get_credentials(),
+            role_arn=self.role_arn,
+            extra_args={"RoleSessionName": self.session_name},
+        ).fetch_credentials()
 
     def session(self, region: Optional[str]) -> boto3.Session:
         """A session as the base role when one is set, the ambient credentials otherwise."""
-        if not self.role_arn:
+        if self._credentials is None:
             return boto3.Session(region_name=region)
-        with self._lock:
-            if (
-                self._credentials is None
-                or self._credentials["Expiration"] - self._clock() <= self.REFRESH
-            ):
-                sts = boto3.client("sts", region_name=region)
-                self._credentials = sts.assume_role(
-                    RoleArn=self.role_arn, RoleSessionName=self.session_name
-                )["Credentials"]
-            credentials = self._credentials
-        return _session(credentials, region)
+        core = botocore.session.Session()
+        core.register_component(
+            "credential_provider", CredentialResolver([_Fixed(self._credentials)])
+        )
+        return boto3.Session(botocore_session=core, region_name=region)
 
     def assume_role(self, region: Optional[str], **params) -> boto3.Session:
         """A session as another role, assumed from :meth:`session`; ``params`` go to ``sts:AssumeRole``."""
-        sts = (
-            self.session(region).client("sts")
-            if self.role_arn
-            else boto3.client("sts", region_name=region)
+        sts = self.session(region).client("sts")
+        credentials = sts.assume_role(**params)["Credentials"]
+        return boto3.Session(
+            aws_access_key_id=credentials["AccessKeyId"],
+            aws_secret_access_key=credentials["SecretAccessKey"],
+            aws_session_token=credentials["SessionToken"],
+            region_name=region,
         )
-        return _session(sts.assume_role(**params)["Credentials"], region)
 
 
-def _session(credentials: dict, region: Optional[str]) -> boto3.Session:
-    return boto3.Session(
-        aws_access_key_id=credentials["AccessKeyId"],
-        aws_secret_access_key=credentials["SecretAccessKey"],
-        aws_session_token=credentials["SessionToken"],
-        region_name=region,
-    )
+class _Fixed(CredentialProvider):
+    METHOD = "assume-role"
+
+    def __init__(self, credentials):
+        super().__init__()
+        self._credentials = credentials
+
+    def load(self):
+        return self._credentials
 
 
 _sessions = AwsSessions()

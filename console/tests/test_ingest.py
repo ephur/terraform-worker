@@ -520,6 +520,31 @@ class TestConsumer:
         assert consumer.region == "us-west-2"
         assert consumer.client().meta.region_name == "us-west-2"
 
+    def test_client_uses_the_process_sessions(self, mocker):
+        made = mocker.patch.object(
+            console_aws, "_sessions", mock.Mock(spec=console_aws.AwsSessions)
+        )
+        consumer = EventConsumer(mock.Mock(), "https://sqs.us-west-2.amazonaws.com/1/q")
+        assert consumer.client() is made.session.return_value.client.return_value
+        made.session.assert_called_once_with("us-west-2")
+        made.session.return_value.client.assert_called_once_with("sqs")
+
+    def test_queue_role_is_assumed_through_the_process_sessions(self, mocker):
+        made = mocker.patch.object(
+            console_aws, "_sessions", mock.Mock(spec=console_aws.AwsSessions)
+        )
+        role = "arn:aws:iam::123456789012:role/events"
+        consumer = EventConsumer(
+            mock.Mock(),
+            "https://sqs.us-west-2.amazonaws.com/1/q",
+            Credentials(role_arn=role),
+        )
+        assert consumer.client() is made.assume_role.return_value.client.return_value
+        made.assume_role.assert_called_once_with(
+            "us-west-2", RoleArn=role, RoleSessionName="tfworker-console"
+        )
+        made.session.assert_not_called()
+
     def test_loop_runs_until_stopped(self, ingest):
         consumer = EventConsumer(ingest, "https://sqs.us-east-1.amazonaws.com/1/q")
         consumer.WAIT_SECONDS = 0.01

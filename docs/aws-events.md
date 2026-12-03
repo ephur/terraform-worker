@@ -200,7 +200,7 @@ events:
   region: ""    # only when the URL does not name one
 ```
 
-The reader's policy, on the IRSA role or on the role named by `roleArn`:
+The reader's policy goes on the role that reads the queue: the one named by `roleArn`, otherwise the base role when `awsRoleArn` sets one, otherwise the IRSA role. Roles it is assumed from need none of it:
 
 ``` json
 {
@@ -220,7 +220,7 @@ The reader's policy, on the IRSA role or on the role named by `roleArn`:
 }
 ```
 
-Add `kms:Decrypt` on the queue's key when it uses a customer managed key. With `roleArn`, the pods' own credentials (or the base role) also need `sts:AssumeRole` on that role, and the role's trust policy must allow them. The console can read a queue in another account this way, unlike the worker.
+Add `kms:Decrypt` on the queue's key when it uses a customer managed key. With `roleArn`, the pods' own credentials (or the base role) also need `sts:AssumeRole` on that role, and the role's trust policy must allow them. With `awsRoleArn`, the same applies to the base role: the pods' own credentials need `sts:AssumeRole` on it, and its trust policy must allow them. The console can read a queue in another account this way, unlike the worker.
 
 These permissions are only for events. The reconciler's S3 permissions are listed in the console's [Stores and the projection](console/stores.md#permissions).
 

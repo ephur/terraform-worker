@@ -3,7 +3,6 @@ from unittest import mock
 import pytest
 
 from tfworker_console import aws
-from tfworker_console.ingest import EventConsumer
 from tfworker_console.stores import Credentials, StoreConfig
 
 READ = "arn:aws:iam::123456789012:role/console-read"
@@ -44,9 +43,3 @@ class TestCredentials:
         assert session.profile_name == "dev"
         sessions.session.assert_not_called()
         sessions.assume_role.assert_not_called()
-
-    def test_event_reader_uses_the_process_sessions(self, sessions):
-        consumer = EventConsumer(mock.Mock(), "https://sqs.us-west-2.amazonaws.com/1/q")
-        assert consumer.client() is sessions.session.return_value.client.return_value
-        sessions.session.assert_called_once_with("us-west-2")
-        sessions.session.return_value.client.assert_called_once_with("sqs")

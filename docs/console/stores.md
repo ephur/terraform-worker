@@ -21,7 +21,7 @@ stores:
 
 ### A base role
 
-`TFWORKER_CONSOLE_AWS_ROLE_ARN` (`awsRoleArn` in the Helm chart) names a role the console assumes from its ambient credentials before anything else. Stores with a `role_arn` assume it from the base role, and stores without credentials use the base role itself; a store's `profile` never uses it. The event queue reader starts from it the same way. The base role is assumed again ten minutes before its credentials expire.
+`TFWORKER_CONSOLE_AWS_ROLE_ARN` (`awsRoleArn` in the Helm chart) names a role the console assumes from its ambient credentials before anything else. Stores with a `role_arn` assume it from the base role, and stores without credentials use the base role itself; a store's `profile` never uses it. The event queue reader starts from it the same way. botocore assumes the base role again before its credentials expire, so long-running reconciles and the event reader keep working. The ambient credentials need `sts:AssumeRole` on the base role, and its trust policy must allow them.
 
 This fits an EKS setup where the pod's IRSA role may only assume a working role, and the working role holds the permissions, including assuming the read roles in other accounts: the read roles then trust the working role, and every store needs only its `role_arn`.
 

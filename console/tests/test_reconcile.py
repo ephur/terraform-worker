@@ -205,28 +205,13 @@ def two_stores(aws):
 
 class TestReconcile:
     def test_two_stores_with_different_credentials(self, two_stores, sessions, mocker):
-        calls = []
-        real_client = boto3.client
-
-        def client(service, **kwargs):
-            made = real_client(service, **kwargs)
-            if service == "sts":
-                original = made.assume_role
-
-                def assume_role(**params):
-                    calls.append(params)
-                    return original(**params)
-
-                made.assume_role = assume_role
-            return made
-
-        mocker.patch("tfworker_console.stores.boto3.client", side_effect=client)
+        spy = mocker.spy(AwsSessions, "assume_role")
         summaries = Reconciler(two_stores, sessions, now=lambda: NOW).reconcile_all()
         assert [(s.store, s.deployments, s.fetched, s.errors) for s in summaries] == [
             ("prod", 2, 6, []),
             ("dev", 1, 3, []),
         ]
-        assert calls == [
+        assert [call.kwargs for call in spy.call_args_list] == [
             {
                 "RoleArn": ROLE,
                 "RoleSessionName": "tfworker-console",

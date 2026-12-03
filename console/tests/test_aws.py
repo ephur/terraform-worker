@@ -45,6 +45,7 @@ class TestAwsSessions:
     def test_base_role(self, moto):
         session = AwsSessions(BASE).session("us-east-1")
         assert identity(session).endswith(":assumed-role/console-base/tfworker-console")
+        assert session.region_name == "us-east-1"
 
     def test_assume_role_without_a_base_role(self, moto):
         session = AwsSessions().assume_role(
@@ -63,23 +64,28 @@ class TestAwsSessions:
         sts.assume_role.assert_called_once_with(RoleArn=READ, ExternalId="x")
         assert session.region_name == "eu-west-1"
 
-    def test_base_role_assumed_again_only_near_expiry(self, mocker):
-        now = [NOW]
-        sts = mocker.patch("tfworker_console.aws.boto3.client").return_value
-        sts.assume_role.side_effect = lambda **_: {
-            "Credentials": credentials(now[0] + timedelta(hours=1))
-        }
-        sessions = AwsSessions(BASE, clock=lambda: now[0])
-        sessions.session("us-east-1")
-        now[0] += timedelta(minutes=49)
-        sessions.session("us-east-1")
-        assert sts.assume_role.call_count == 1
-        now[0] += timedelta(minutes=1)
-        sessions.session("us-east-1")
-        assert sts.assume_role.call_count == 2
-        sts.assume_role.assert_called_with(
-            RoleArn=BASE, RoleSessionName="tfworker-console"
+    def test_sessions_share_credentials_that_refresh(self, mocker):
+        def fetched(minutes):
+            expiry = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+            return {
+                "access_key": f"a{minutes}",
+                "secret_key": "b",
+                "token": "c",
+                "expiry_time": expiry.isoformat(),
+            }
+
+        fetch = mocker.patch.object(
+            AwsSessions, "_fetch", side_effect=[fetched(12), fetched(60)]
         )
+        sessions = AwsSessions(BASE)
+        first = sessions.session("us-east-1").get_credentials()
+        assert sessions.session("eu-west-1").get_credentials() is first
+        fetch.assert_not_called()
+        assert first.get_frozen_credentials().access_key == "a12"
+        # inside botocore's advisory window, so the next read assumes it again
+        assert first.get_frozen_credentials().access_key == "a60"
+        assert first.get_frozen_credentials().access_key == "a60"
+        assert fetch.call_count == 2
 
     def test_configure(self):
         assert aws.sessions().role_arn is None
