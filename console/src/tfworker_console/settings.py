@@ -48,6 +48,12 @@ class ConsoleSettings(BaseSettings):
         300.0,
         description="Seconds between scheduled reconciles while serving; `0` turns them off.",
     )
+    aws_role_arn: Optional[str] = Field(
+        None,
+        description="Base role, assumed from the ambient credentials. Stores assume "
+        "their `role_arn` from it and use it when they set no credentials, and "
+        "so does the event queue reader.",
+    )
     events_queue_url: Optional[str] = Field(
         None,
         description="SQS queue the worker's `sqs` handler sends CloudEvents to. "
@@ -55,7 +61,8 @@ class ConsoleSettings(BaseSettings):
     )
     events_role_arn: Optional[str] = Field(
         None,
-        description="Role to assume to read the queue; the ambient credentials otherwise.",
+        description="Role to assume to read the queue; the base role or the ambient "
+        "credentials otherwise.",
     )
     events_region: Optional[str] = Field(
         None, description="The queue's region, when its URL does not name one."

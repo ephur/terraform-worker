@@ -22,6 +22,9 @@ listed in a YAML file:
 
 ``prefix`` defaults to the worker's own ``--backend-prefix`` default,
 ``terraform/state/{deployment}``.
+
+Sessions come from :mod:`.aws`, so with a base role, stores assume their
+``role_arn`` from it, and stores without credentials use it.
 """
 
 from typing import Iterator, List, Optional, Tuple
@@ -30,6 +33,7 @@ import boto3
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from tfworker.constants import DEFAULT_BACKEND_PREFIX
 
+from .aws import sessions
 from .settings import load_config_file
 
 PLACEHOLDER = "{deployment}"
@@ -41,7 +45,9 @@ class Credentials(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     role_arn: Optional[str] = Field(
-        None, description="Role to assume, from the ambient credentials."
+        None,
+        description="Role to assume, from the base role when one is set, "
+        "the ambient credentials otherwise.",
     )
     external_id: Optional[str] = Field(
         None, description="External id for the assumed role; needs `role_arn`."
@@ -50,7 +56,8 @@ class Credentials(BaseModel):
         "tfworker-console", description="Session name for the assumed role."
     )
     profile: Optional[str] = Field(
-        None, description="Named AWS profile; not with `role_arn`."
+        None,
+        description="Named AWS profile; not with `role_arn`. Never uses the base role.",
     )
 
     @model_validator(mode="after")
@@ -77,15 +84,8 @@ class Credentials(BaseModel):
             params = {"RoleArn": self.role_arn, "RoleSessionName": self.session_name}
             if self.external_id:
                 params["ExternalId"] = self.external_id
-            sts = boto3.client("sts", region_name=region)
-            assumed = sts.assume_role(**params)["Credentials"]
-            return boto3.Session(
-                aws_access_key_id=assumed["AccessKeyId"],
-                aws_secret_access_key=assumed["SecretAccessKey"],
-                aws_session_token=assumed["SessionToken"],
-                region_name=region,
-            )
-        return boto3.Session(region_name=region)
+            return sessions().assume_role(region, **params)
+        return sessions().session(region)
 
 
 class StoreConfig(BaseModel):

@@ -190,7 +190,7 @@ The AWS managed key `aws/sqs` cannot be used with an EventBridge target, since i
 
 ## Console
 
-The console reads the queue from its web pods. It uses the pods' ambient credentials (IRSA on EKS, or the default profile in the files from `awsProfiles.existingSecret`; a store's named `profile` does not apply here), and with `events.roleArn` it assumes that role first, again every 15 minutes and after a failed receive or delete. The region comes from the queue URL unless `events.region` sets it.
+The console reads the queue from its web pods. It uses the pods' ambient credentials (IRSA on EKS, or the default profile in the files from `awsProfiles.existingSecret`; a store's named `profile` does not apply here), through the base role when `awsRoleArn` sets one, and with `events.roleArn` it assumes that role first, again every 15 minutes and after a failed receive or delete. The region comes from the queue URL unless `events.region` sets it.
 
 ``` yaml
 events:
@@ -220,7 +220,7 @@ The reader's policy, on the IRSA role or on the role named by `roleArn`:
 }
 ```
 
-Add `kms:Decrypt` on the queue's key when it uses a customer managed key. With `roleArn`, the pods' own credentials also need `sts:AssumeRole` on that role, and the role's trust policy must allow them. The console can read a queue in another account this way, unlike the worker.
+Add `kms:Decrypt` on the queue's key when it uses a customer managed key. With `roleArn`, the pods' own credentials (or the base role) also need `sts:AssumeRole` on that role, and the role's trust policy must allow them. The console can read a queue in another account this way, unlike the worker.
 
 These permissions are only for events. The reconciler's S3 permissions are listed in the console's [Stores and the projection](console/stores.md#permissions).
 

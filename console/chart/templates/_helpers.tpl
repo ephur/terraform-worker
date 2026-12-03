@@ -136,6 +136,10 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 - name: TFWORKER_CONSOLE_{{ index . 2 }}
   value: /config/{{ index . 0 }}/{{ index . 0 }}
 {{- end }}
+{{- with .Values.awsRoleArn }}
+- name: TFWORKER_CONSOLE_AWS_ROLE_ARN
+  value: {{ . | quote }}
+{{- end }}
 {{- if .Values.awsProfiles.existingSecret }}
 - name: AWS_CONFIG_FILE
   value: /aws/config

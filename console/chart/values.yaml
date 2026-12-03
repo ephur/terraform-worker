@@ -66,6 +66,8 @@ groupsConfigMap: ""
 # credentials out of the stores file (or give a role_arn to assume from it).
 # For named profiles, put AWS config and credentials files in a Secret; they
 # are mounted read-only and the stores file names the profile.
+# A base role assumed first; stores and the event reader start from it.
+awsRoleArn: ""
 awsProfiles:
   existingSecret: ""
   configKey: config

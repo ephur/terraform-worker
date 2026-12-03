@@ -258,6 +258,15 @@ class TestCredentials:
         pod = web(objects)
         assert pod["serviceAccountName"] == "t-tfworker-console"
         assert "AWS_CONFIG_FILE" not in env(pod["containers"][0])
+        assert "TFWORKER_CONSOLE_AWS_ROLE_ARN" not in env(pod["containers"][0])
+
+    def test_base_role(self):
+        role = "arn:aws:iam::123456789012:role/base"
+        objects = render(awsRoleArn=role)
+        for name, (_, template) in pods(objects).items():
+            values = env(template["spec"]["containers"][0])
+            expected = None if name == "migrate" else role
+            assert values.get("TFWORKER_CONSOLE_AWS_ROLE_ARN") == expected, name
 
     def test_profiles_secret(self):
         objects = render(awsProfiles={"existingSecret": "aws-profiles"})

@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import api, demo, errors, login, metrics, probes, version, web
+from . import api, aws, demo, errors, login, metrics, probes, version, web
 from .actions import Actions
 from .auth import OIDCClient, load_roles
 from .db import engine_for, session_factory
@@ -191,6 +191,7 @@ def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
             _seed_demo(app.state.sessions)
         else:
             _forget_demo(app.state.sessions)
+        aws.configure(settings.aws_role_arn)
         stores = load_stores(settings.stores_file)
         unknown = app.state.groups.unknown_stores(store.name for store in stores)
         if unknown and not settings.demo:

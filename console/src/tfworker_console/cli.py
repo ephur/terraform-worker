@@ -14,7 +14,7 @@ from sqlalchemy.exc import DBAPIError
 from tfworker.util.duration import parse_duration
 from uvicorn.config import STARTUP_FAILURE
 
-from . import db, logs, version
+from . import aws, db, logs, version
 from .app import create_app
 from .auth import (
     METRICS_ROLE,
@@ -164,6 +164,7 @@ def reconcile(stores, rebuild) -> None:
         log.warning("TFWORKER_CONSOLE_STORES_FILE is not set; nothing to reconcile")
         click.echo("[]")
         return
+    aws.configure(settings.aws_role_arn)
     configured = load_stores(settings.stores_file)
     unknown = sorted(set(stores) - {store.name for store in configured})
     if unknown:

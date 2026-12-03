@@ -27,6 +27,7 @@ from tfworker.report.events import (
     cloudevent,
 )
 
+from tfworker_console import aws as console_aws
 from tfworker_console import db
 from tfworker_console.app import create_app
 from tfworker_console.ingest import (
@@ -588,3 +589,18 @@ class TestApp:
             with TestClient(app):
                 start.assert_called_once()
             stop.assert_called_once()
+
+    def test_sets_the_base_role(self, tmp_path):
+        stores = tmp_path / "stores.yaml"
+        stores.write_text("stores:\n  - {name: prod, region: us-east-1, bucket: b}\n")
+        settings = ConsoleSettings(
+            database_url=f"sqlite:///{tmp_path}/c.db",
+            auto_migrate=True,
+            stores_file=str(stores),
+            reconcile_interval=0,
+            events_queue_url="https://sqs.us-east-1.amazonaws.com/1/q",
+            aws_role_arn="arn:aws:iam::123456789012:role/base",
+        )
+        with mock.patch.object(EventConsumer, "start"):
+            create_app(settings)
+        assert console_aws.sessions().role_arn == "arn:aws:iam::123456789012:role/base"

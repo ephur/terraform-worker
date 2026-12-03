@@ -20,6 +20,7 @@ from tfworker.report import (
 )
 
 from tfworker_console import db, queries
+from tfworker_console.aws import AwsSessions
 from tfworker_console.cli import main
 from tfworker_console.migrate import upgrade
 from tfworker_console.queries import Scope
@@ -910,6 +911,15 @@ class TestCli:
         assert result.exit_code == 0, result.output
         (summary,) = json.loads(result.stdout)
         assert (summary["store"], summary["fetched"]) == ("dev", 3)
+
+    def test_reconcile_from_a_base_role(self, env, monkeypatch, mocker):
+        monkeypatch.setenv("TFWORKER_CONSOLE_AWS_ROLE_ARN", ROLE)
+        spy = mocker.spy(AwsSessions, "session")
+        result = CliRunner().invoke(main, ["reconcile", "--store", "dev"])
+        assert result.exit_code == 0, result.output
+        (summary,) = json.loads(result.stdout)
+        assert (summary["store"], summary["fetched"]) == ("dev", 3)
+        assert spy.call_args.args[0].role_arn == ROLE
 
     def test_rebuild(self, env):
         result = CliRunner().invoke(main, ["reconcile", "--rebuild"])
