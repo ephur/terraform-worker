@@ -78,11 +78,14 @@ jobs:
 
   checks:
     name: Worker checks
+    # a pull request's own CI already ran these on the same commit
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/ci.yml
 
   python:
     name: Python packages
     needs: [version, checks]
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version.outputs.python-version }}
@@ -160,6 +163,7 @@ jobs:
   image:
     name: Image
     needs: [version, checks]
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -206,6 +210,10 @@ jobs:
             echo "EOF"
           } | tee -a "$GITHUB_OUTPUT"
 
+      - name: Resolve the base image
+        id: base
+        run: scripts/image_base.sh Dockerfile
+
       - name: Build and push
         # a re-run after the push has nothing left to do here
         if: steps.guard.outputs.exists != 'true'
@@ -218,6 +226,7 @@ jobs:
           sbom: true
           provenance: mode=max
           build-args: |
+            BASE_IMAGE=${{ steps.base.outputs.base-image }}
             TFWORKER_VERSION=${{ needs.version.outputs.python-version }}
           labels: |
             org.opencontainers.image.title=terraform-worker
@@ -226,6 +235,8 @@ jobs:
             org.opencontainers.image.version=${{ needs.version.outputs.prerelease == 'true' && needs.version.outputs.version || format('{0}-r1', needs.version.outputs.version) }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.base.name=docker.io/library/${{ steps.base.outputs.base-name }}
+            org.opencontainers.image.base.digest=${{ steps.base.outputs.base-digest }}
           cache-from: type=gha,scope=worker-release
           cache-to: type=gha,scope=worker-release,mode=max
 
