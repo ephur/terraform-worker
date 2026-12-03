@@ -1,4 +1,4 @@
-# Unreleased
+# 2.0.0 (2026-12-03)
 
 ## Breaking changes
 - Removed GCP support (#191). The worker is only used against AWS, and the GCP code had no users while still needing maintenance, tests and the `google-cloud-storage` dependency.
