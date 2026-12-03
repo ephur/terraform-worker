@@ -73,12 +73,7 @@ members = ["console"]
 requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
-# The package version is derived from git tags. Upstream release tags look
-# like v1.2.3. A downstream fork with its own tag scheme only needs to change
-# the tag-pattern regex and the --match glob in git_describe_command, e.g. for
-# tags like release/ap/1.2.3:
-#   tag-pattern = '^release/ap/(?P<version>\d+\.\d+\.\d+.*)$'
-#   git_describe_command = [..., "--match", "release/ap/[0-9]*"]
+# The package version comes from v1.2.3 git tags.
 [tool.hatch.version]
 source = "vcs"
 tag-pattern = '^v(?P<version>\d+\.\d+\.\d+.*)$'

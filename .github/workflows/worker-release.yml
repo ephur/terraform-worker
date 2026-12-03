@@ -1,0 +1,310 @@
+name: Worker release
+
+# Publishes the worker from a v<semver> tag (v2.0.0, v2.0.0-rc.1):
+#   - the wheel and sdist on PyPI as terraform-worker, through trusted
+#     publishing; skipped outside ephur/terraform-worker unless the repository
+#     variable PYPI_PUBLISH is "true"
+#   - the image at ghcr.io/<owner>/terraform-worker for amd64 and arm64,
+#     tagged <version>-r1 and <version>, plus <major>.<minor> and <major> when
+#     it is the newest final release in those lines (a pre-release is tagged
+#     only <version>)
+#   - a GitHub release with the wheel, the sdist and a pip constraints file
+#     pinning the dependency versions the release was tested with
+#
+# A pull request that changes this workflow, and a manual run (even one
+# started from a tag), do everything except log in, push and release, so the
+# workflow can be checked without publishing. Pushing a tag is the only way
+# to release.
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - master
+    paths:
+      - ".github/workflows/worker-release.yml"
+      - "scripts/release_version.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worker-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    name: Work out the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      python-version: ${{ steps.version.outputs.python-version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      publish: ${{ steps.version.outputs.publish }}
+      image-tags: ${{ steps.version.outputs.image-tags }}
+      latest: ${{ steps.version.outputs.latest }}
+      owner: ${{ steps.owner.outputs.owner }}
+      pypi: ${{ steps.owner.outputs.pypi }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Work out the version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: scripts/release_version.sh v
+
+      - name: Work out where to publish
+        id: owner
+        env:
+          PYPI_PUBLISH: ${{ vars.PYPI_PUBLISH }}
+        run: |
+          pypi=false
+          if [ "${GITHUB_REPOSITORY}" = ephur/terraform-worker ] || [ "${PYPI_PUBLISH}" = true ]; then
+            pypi=true
+          fi
+          {
+            echo "owner=${GITHUB_REPOSITORY_OWNER,,}"
+            echo "pypi=${pypi}"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  checks:
+    name: Worker checks
+    uses: ./.github/workflows/ci.yml
+
+  python:
+    name: Python packages
+    needs: [version, checks]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.python-version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Build the wheel and sdist
+        env:
+          SETUPTOOLS_SCM_PRETEND_VERSION_FOR_TERRAFORM_WORKER: ${{ needs.version.outputs.python-version }}
+        run: |
+          set -euo pipefail
+          uv build --package terraform-worker --out-dir dist
+          ls dist
+          test -f "dist/terraform_worker-${VERSION}-py3-none-any.whl"
+          test -f "dist/terraform_worker-${VERSION}.tar.gz"
+
+      - name: Write the constraints file
+        run: |
+          set -euo pipefail
+          mkdir -p extra
+          uv export --frozen --no-dev --no-emit-workspace --no-hashes \
+            --package terraform-worker \
+            --output-file "extra/terraform-worker-${VERSION}-constraints.txt"
+
+      - name: Install the wheel with its constraints
+        run: |
+          set -euo pipefail
+          uv venv /tmp/check
+          VIRTUAL_ENV=/tmp/check uv pip install \
+            --constraint "extra/terraform-worker-${VERSION}-constraints.txt" \
+            "dist/terraform_worker-${VERSION}-py3-none-any.whl"
+          test "$(/tmp/check/bin/worker --version | awk '{print $NF}')" = "${VERSION}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python
+          path: dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extra
+          path: extra/
+
+  pypi:
+    name: Publish to PyPI
+    # last, since an upload can never be replaced
+    needs: [version, python, image]
+    if: needs.version.outputs.publish == 'true' && needs.version.outputs.pypi == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/terraform-worker/${{ needs.version.outputs.python-version }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # a re-run after a successful upload goes on to the GitHub release
+          skip-existing: true
+
+  image:
+    name: Image
+    needs: [version, checks]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ needs.version.outputs.owner }}/terraform-worker
+      VERSION: ${{ needs.version.outputs.version }}
+      IMAGE_TAGS: ${{ needs.version.outputs.image-tags }}
+      # the release attaches only the Python packages and constraints
+      DOCKER_BUILD_RECORD_UPLOAD: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: needs.version.outputs.publish == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check the release's image tag
+        id: guard
+        if: needs.version.outputs.publish == 'true'
+        run: |
+          # the first tag is the one that never moves: <version>-r1, or a
+          # pre-release's <version>; rebuilds come from the image rebuild
+          # workflow
+          set -- ${IMAGE_TAGS}
+          scripts/image_guard.sh "${IMAGE}:$1" "${GITHUB_SHA}"
+
+      - name: Tags
+        id: tags
+        run: |
+          {
+            echo "tags<<EOF"
+            for tag in ${IMAGE_TAGS}; do
+              echo "${IMAGE}:${tag}"
+            done
+            echo "EOF"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        # a re-run after the push has nothing left to do here
+        if: steps.guard.outputs.exists != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ needs.version.outputs.publish == 'true' }}
+          tags: ${{ steps.tags.outputs.tags }}
+          sbom: true
+          provenance: mode=max
+          build-args: |
+            TFWORKER_VERSION=${{ needs.version.outputs.python-version }}
+          labels: |
+            org.opencontainers.image.title=terraform-worker
+            org.opencontainers.image.description=An orchestration tool for Terraform
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.version.outputs.prerelease == 'true' && needs.version.outputs.version || format('{0}-r1', needs.version.outputs.version) }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha,scope=worker-release
+          cache-to: type=gha,scope=worker-release,mode=max
+
+  release:
+    name: GitHub release
+    needs: [version, python, image, pypi]
+    # runs when PyPI was published or skipped, never after a failed publish
+    if: ${{ !cancelled() && needs.python.result == 'success' && needs.image.result == 'success' && (needs.pypi.result == 'success' || needs.pypi.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.ref_name }}
+      OWNER: ${{ needs.version.outputs.owner }}
+      VERSION: ${{ needs.version.outputs.version }}
+      PYTHON_VERSION: ${{ needs.version.outputs.python-version }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+      LATEST: ${{ needs.version.outputs.latest }}
+      PUBLISH: ${{ needs.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{python,extra}"
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release
+        run: |
+          set -euo pipefail
+          ls dist
+          image_tag="${VERSION}"
+          if [ "${PRERELEASE}" = false ]; then
+            image_tag="${VERSION}-r1"
+          fi
+          cat > notes.md <<NOTES
+          PyPI: \`pip install terraform-worker==${PYTHON_VERSION}\`
+
+          With the dependency versions this release was tested with:
+          \`pip install terraform-worker==${PYTHON_VERSION} -c terraform-worker-${PYTHON_VERSION}-constraints.txt\`
+
+          Image: \`ghcr.io/${OWNER}/terraform-worker:${image_tag}\`
+
+          See CHANGELOG.md for the changes.
+          NOTES
+          args=(--title "Worker ${VERSION}" --notes-file notes.md --verify-tag)
+          # generated notes start at the previous worker release (a final
+          # release skips the pre-releases before it)
+          exclude=()
+          if [ "${PRERELEASE}" = false ]; then
+            exclude=(--exclude 'v*-*')
+          fi
+          previous=""
+          if [ "${PUBLISH}" = true ]; then
+            previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${exclude[@]}" "${TAG}^" 2>/dev/null || true)"
+          fi
+          if [ -n "${previous}" ]; then
+            args+=(--generate-notes --notes-start-tag "${previous}")
+          fi
+          if [ "${PRERELEASE}" = true ]; then
+            args+=(--prerelease)
+          fi
+          # only the highest final release is the repository's latest, so a
+          # fix for an older line doesn't take it over
+          if [ "${LATEST}" != true ]; then
+            args+=(--latest=false)
+          fi
+          if [ "${PUBLISH}" != true ]; then
+            echo "dry run: gh release create ${TAG} ${args[*]} dist/*"
+            cat notes.md
+            exit 0
+          fi
+          # a re-run after a partial upload adds what is missing
+          if gh release view "${TAG}" > /dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+          else
+            gh release create "${TAG}" "${args[@]}" dist/*
+          fi

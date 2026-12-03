@@ -4,6 +4,8 @@ on:
   pull_request:
     branches:
       - master
+  # the release workflow runs these checks before it publishes anything
+  workflow_call:
 
 jobs:
   lint:
