@@ -78,11 +78,14 @@ jobs:
 
   checks:
     name: Worker checks
+    # a pull request's own CI already ran these on the same commit
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/ci.yml
 
   python:
     name: Python packages
     needs: [version, checks]
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version.outputs.python-version }}
@@ -160,6 +163,7 @@ jobs:
   image:
     name: Image
     needs: [version, checks]
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
