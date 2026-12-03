@@ -2,8 +2,14 @@ name: Console release
 
 # Publishes the console from a console-v<semver> tag (console-v0.3.0,
 # console-v0.3.0-rc.1):
-#   - the image at ghcr.io/<owner>/tfworker-console:<version>, for amd64 and
-#     arm64; the highest final release also moves :latest
+#   - the wheel and sdist on PyPI as tfworker-console, through trusted
+#     publishing; skipped outside ephur/terraform-worker unless the repository
+#     variable PYPI_PUBLISH is "true". The terraform-worker version the console
+#     requires must already be on PyPI.
+#   - the image at ghcr.io/<owner>/tfworker-console for amd64 and arm64,
+#     tagged <version>-r1 and <version>, plus <major>.<minor> and <major> when
+#     it is the newest final release in those lines (a pre-release is tagged
+#     only <version>)
 #   - the Helm chart at oci://ghcr.io/<owner>/charts/tfworker-console, with
 #     version and appVersion set to the tag's version
 #   - a GitHub release holding the chart, wheel and sdist
@@ -22,6 +28,9 @@ on:
       - master
     paths:
       - ".github/workflows/console-release.yml"
+      - "console/pyproject.toml"
+      - "scripts/release_version.sh"
+      - "scripts/check_worker_floor.py"
   workflow_dispatch:
 
 permissions:
@@ -40,9 +49,10 @@ jobs:
       python-version: ${{ steps.version.outputs.python-version }}
       worker-version: ${{ steps.version.outputs.worker-version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
-      latest: ${{ steps.version.outputs.latest }}
       publish: ${{ steps.version.outputs.publish }}
-      owner: ${{ steps.version.outputs.owner }}
+      image-tags: ${{ steps.version.outputs.image-tags }}
+      owner: ${{ steps.owner.outputs.owner }}
+      pypi: ${{ steps.owner.outputs.pypi }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -67,60 +77,47 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          # only a pushed tag publishes; a manual run started from a tag is
-          # still a dry run
-          if [ "${EVENT_NAME}" = push ] && [ "${REF_TYPE}" = tag ]; then
-            version="${REF_NAME#console-v}"
-            publish=true
-          else
-            # a dry run gets a version no release will ever use
-            version="0.0.0-alpha.${RUN_NUMBER}"
-            publish=false
-          fi
-          # semver for the image and chart, limited to the pre-releases that
-          # mean the same in PEP 440, which the Python packages use
-          if ! echo "${version}" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$'; then
-            echo "::error::${REF_NAME} is not console-v<major>.<minor>.<patch>, optionally followed by -alpha.N, -beta.N or -rc.N"
-            exit 1
-          fi
-          python_version="$(uv run --package tfworker-console --with packaging python -c \
-            'import sys; from packaging.version import Version; print(Version(sys.argv[1]))' "${version}")"
+          scripts/release_version.sh console-v
           worker="$(uv run --package tfworker-console python -c \
             'from importlib.metadata import version; print(version("terraform-worker"))')"
-          case "${version}" in
-            *-*) prerelease=true ;;
-            *) prerelease=false ;;
-          esac
-          latest=false
-          if [ "${publish}" = true ]; then
-            if ! git tag --points-at "${GITHUB_SHA}" | grep -Fxq "${REF_NAME}"; then
-              echo "::error::${REF_NAME} does not point at ${GITHUB_SHA}"
-              exit 1
-            fi
-            # only release what is on master
-            git fetch --no-tags origin master
-            if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/master; then
-              echo "::error::${REF_NAME} is not on master"
-              exit 1
-            fi
-            # :latest follows the highest final release, so tagging a fix for
-            # an older line doesn't move it back
-            if [ "${prerelease}" = false ]; then
-              highest="$(git tag --list 'console-v[0-9]*' | grep -E '^console-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
-              if [ "${highest}" = "${REF_NAME}" ]; then
-                latest=true
-              fi
-            fi
+          echo "worker-version=${worker}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Work out where to publish
+        id: owner
+        env:
+          PYPI_PUBLISH: ${{ vars.PYPI_PUBLISH }}
+        run: |
+          pypi=false
+          if [ "${GITHUB_REPOSITORY}" = ephur/terraform-worker ] || [ "${PYPI_PUBLISH}" = true ]; then
+            pypi=true
           fi
           {
-            echo "version=${version}"
-            echo "python-version=${python_version}"
-            echo "worker-version=${worker}"
-            echo "prerelease=${prerelease}"
-            echo "latest=${latest}"
-            echo "publish=${publish}"
             echo "owner=${GITHUB_REPOSITORY_OWNER,,}"
+            echo "pypi=${pypi}"
           } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Check the console's worker requirement
+        env:
+          PUBLISH: ${{ steps.version.outputs.publish }}
+          PYPI: ${{ steps.owner.outputs.pypi }}
+          WORKER_VERSION: ${{ steps.version.outputs.worker-version }}
+        run: |
+          set -euo pipefail
+          check=(uv run --no-project --with packaging python scripts/check_worker_floor.py console/pyproject.toml)
+          # the image ships the worker from this commit, which must be in range
+          if ! "${check[@]}" --local "${WORKER_VERSION}"; then
+            if [ "${PUBLISH}" = true ]; then
+              exit 1
+            fi
+            echo "::warning::dry run: a release from this commit would stop here"
+          fi
+          # a console installed from PyPI must be able to find its worker
+          if [ "${PYPI}" = true ] && ! "${check[@]}"; then
+            if [ "${PUBLISH}" = true ]; then
+              exit 1
+            fi
+            echo "::warning::dry run: a release from this commit would stop here"
+          fi
 
   checks:
     name: Console checks
@@ -153,19 +150,34 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Check the release's image tag
+        id: guard
+        if: needs.version.outputs.publish == 'true'
+        env:
+          IMAGE_TAGS: ${{ needs.version.outputs.image-tags }}
+        run: |
+          # the first tag is the one that never moves: <version>-r1, or a
+          # pre-release's <version>; rebuilds come from the image rebuild
+          # workflow
+          set -- ${IMAGE_TAGS}
+          scripts/image_guard.sh "${IMAGE}:$1" "${GITHUB_SHA}"
+
       - name: Tags
         id: tags
+        env:
+          IMAGE_TAGS: ${{ needs.version.outputs.image-tags }}
         run: |
           {
             echo "tags<<EOF"
-            echo "${IMAGE}:${VERSION}"
-            if [ "${{ needs.version.outputs.latest }}" = true ]; then
-              echo "${IMAGE}:latest"
-            fi
+            for tag in ${IMAGE_TAGS}; do
+              echo "${IMAGE}:${tag}"
+            done
             echo "EOF"
           } | tee -a "$GITHUB_OUTPUT"
 
       - name: Build and push
+        # a re-run after the push has nothing left to do here
+        if: steps.guard.outputs.exists != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -173,6 +185,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: ${{ needs.version.outputs.publish == 'true' }}
           tags: ${{ steps.tags.outputs.tags }}
+          sbom: true
+          provenance: mode=max
           build-args: |
             CONSOLE_VERSION=${{ needs.version.outputs.python-version }}
             TFWORKER_VERSION=${{ needs.version.outputs.worker-version }}
@@ -180,7 +194,7 @@ jobs:
             org.opencontainers.image.title=tfworker-console
             org.opencontainers.image.description=The terraform-worker console
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.version=${{ needs.version.outputs.prerelease == 'true' && needs.version.outputs.version || format('{0}-r1', needs.version.outputs.version) }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=Apache-2.0
           cache-from: type=gha,scope=console-release
@@ -270,9 +284,33 @@ jobs:
           name: python
           path: dist/
 
+  pypi:
+    name: Publish to PyPI
+    # after the image and chart, so PyPI never has a console whose image is missing
+    needs: [version, python, image, chart]
+    if: needs.version.outputs.publish == 'true' && needs.version.outputs.pypi == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/tfworker-console/${{ needs.version.outputs.python-version }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # a re-run after a successful upload goes on to the GitHub release
+          skip-existing: true
+
   release:
     name: GitHub release
-    needs: [version, image, chart, python]
+    needs: [version, image, chart, python, pypi]
+    # runs when PyPI was published or skipped, never after a failed publish
+    if: ${{ !cancelled() && needs.image.result == 'success' && needs.chart.result == 'success' && needs.python.result == 'success' && (needs.pypi.result == 'success' || needs.pypi.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -281,8 +319,10 @@ jobs:
       TAG: ${{ github.ref_name }}
       OWNER: ${{ needs.version.outputs.owner }}
       VERSION: ${{ needs.version.outputs.version }}
+      PYTHON_VERSION: ${{ needs.version.outputs.python-version }}
       PRERELEASE: ${{ needs.version.outputs.prerelease }}
       PUBLISH: ${{ needs.version.outputs.publish }}
+      PYPI: ${{ needs.version.outputs.pypi }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -298,12 +338,20 @@ jobs:
         run: |
           set -euo pipefail
           ls dist
-          cat > notes.md <<NOTES
-          Image: \`ghcr.io/${OWNER}/tfworker-console:${VERSION}\`
+          image_tag="${VERSION}"
+          if [ "${PRERELEASE}" = false ]; then
+            image_tag="${VERSION}-r1"
+          fi
+          : > notes.md
+          if [ "${PYPI}" = true ]; then
+            printf 'PyPI: `pip install tfworker-console==%s`\n\n' "${PYTHON_VERSION}" >> notes.md
+          fi
+          cat >> notes.md <<NOTES
+          Image: \`ghcr.io/${OWNER}/tfworker-console:${image_tag}\`
 
           Chart: \`helm install console oci://ghcr.io/${OWNER}/charts/tfworker-console --version ${VERSION}\`
 
-          See CHANGELOG.md for the console's changes.
+          See console/CHANGELOG.md for the console's changes.
           NOTES
           args=(--title "Console ${VERSION}" --notes-file notes.md --latest=false --verify-tag)
           # generated notes start at the previous console release (a final
