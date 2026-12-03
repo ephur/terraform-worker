@@ -51,12 +51,14 @@ There are no down-migrations. Once an upgrade has migrated, the previous release
 
 ## Helm chart
 
-`console/chart` deploys the console to Kubernetes. Until there is a console release, or to run your own build, install it from the repository: build and push `console/Dockerfile` to your registry and set `image.repository` and `image.tag` (an unreleased chart's version, and its default image tag, is `0.0.0-dev`). Once released, charts are published with their image (see [Releasing](releasing.md)):
+`console/chart` deploys the console to Kubernetes. Released charts are published with their image (see [Releasing](releasing.md)):
 
     helm install console oci://ghcr.io/<owner>/charts/tfworker-console \
-      --version 0.3.0 -f values.yaml
+      --version 1.0.0 -f values.yaml
 
-A chart's version is its console's version, and its default image tag is that version, which follows the newest rebuild of the release. With the chart's default `image.pullPolicy: IfNotPresent`, a node keeps the build it already pulled, so pods can run different builds of the same version. To pin one build, set `image.tag` to a revision such as `0.3.0-r2`; see [Image tags](../releasing.md#image-tags).
+A chart's version is its console's version, and its default image tag is that version, which follows the newest rebuild of the release. With the chart's default `image.pullPolicy: IfNotPresent`, a node keeps the build it already pulled, so pods can run different builds of the same version. To pin one build, set `image.tag` to a revision such as `1.0.0-r2`; see [Image tags](../releasing.md#image-tags).
+
+To run your own build, install the chart from the repository instead: build and push `console/Dockerfile` to your registry and set `image.repository` and `image.tag` (an unreleased chart's version, and its default image tag, is `0.0.0-dev`).
 
 The chart bundles no database. Give it MySQL (or Postgres) through a Secret holding the SQLAlchemy URL, and a Secret for the session key:
 
@@ -71,7 +73,7 @@ A values file for SSO, with stores read through IRSA:
 ``` yaml
 image:
   repository: registry.example.com/tfworker-console
-  tag: 0.3.0
+  tag: 1.0.0
 database:
   existingSecret: console-db
 auth:
