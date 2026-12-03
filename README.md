@@ -65,14 +65,7 @@ User docs are Markdown under `docs/`. The pages in `docs/reference/` are generat
 
 ## Releasing
 
-The package version comes from git tags (via `hatch-vcs`), so there is no version to bump in `pyproject.toml`. Move the CHANGELOG's Unreleased section under the new version, merge that, then tag the commit on master and push the tag:
-```sh
- % tag=v2.0.0        # or a release candidate, such as v2.0.0-rc.1
- % git tag "$tag" origin/master
- % git push origin "$tag"
-```
-
-The `Worker release` workflow runs the CI checks, publishes the wheel and sdist to PyPI through trusted publishing, pushes the image to `ghcr.io/ephur/terraform-worker`, and creates a GitHub release with a pip constraints file. Release candidates keep their changes under Unreleased in the CHANGELOG.
+The worker is released from `v<semver>` tags and the console from `console-v<semver>` tags. A pushed tag publishes to PyPI and GHCR and creates a GitHub release. See [Releases](docs/releasing.md) for installing, image tags, rebuilds and the release steps.
 
 ## Background
 

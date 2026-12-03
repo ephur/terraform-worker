@@ -10,6 +10,8 @@ uv tool install terraform-worker
 pip install --user terraform-worker
 ```
 
+To install the exact dependency versions a release was tested with, or to run the worker from its image, see [Releases](releasing.md).
+
 It needs Python 3.11 or later and a `terraform` binary, either on `PATH` or passed with `--terraform-bin`. State is stored in S3, so the worker also needs AWS credentials that can read and write the state bucket.
 
 ## A first deployment

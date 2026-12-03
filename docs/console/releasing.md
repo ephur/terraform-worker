@@ -14,7 +14,9 @@ The tag runs `.github/workflows/console-release.yml`, which:
 5. Publishes the wheel and sdist to PyPI as `tfworker-console` through trusted publishing, after the image and chart. Outside `ephur/terraform-worker` this is skipped unless the repository variable `PYPI_PUBLISH` is `true`.
 6. Creates a GitHub release named "Console &lt;version&gt;" holding the chart, the wheel and the sdist, once PyPI was published or skipped. Its notes give the PyPI, image and chart install commands, then GitHub's generated list of every pull request merged since the previous console release, worker ones included (a final release counts from the previous final release; the first has no list). A pre-release tag makes a pre-release, and a console release is never marked as the repository's latest, which stays the worker's. Re-running a failed release job uploads what is missing to the existing release.
 
-A pull request that changes the release workflow, and a manual run from the Actions tab (even one started from a tag), do a dry run: everything except logging in, pushing and releasing, with the version `0.0.0-alpha.<run number>`. The release job prints the release it would create.
+Image tags, rebuilds and the one-time setup are shared with the worker; see [Releases](../releasing.md).
+
+A pull request that changes the release workflow, and a manual run from the Actions tab (even one started from a tag), do a dry run: everything except logging in, pushing and releasing, with the version `0.0.0-alpha.<run number>`. The release job prints the release it would create. On a pull request the dry run skips the console's CI checks, since the pull request's own CI runs them.
 
 GHCR makes a new package private. After the first release, make the `tfworker-console` image and `charts/tfworker-console` chart packages public (or grant access) in the owner's package settings. A fork releases to its own owner's GHCR namespace. A package of the same name that already exists under the owner must be linked to this repository (in its "Manage Actions access" settings), or the push is refused.
 
