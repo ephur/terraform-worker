@@ -10,7 +10,7 @@ set -euo pipefail
 
 dockerfile="${1:?usage: image_base.sh <Dockerfile>}"
 
-python_version="$(sed -n 's/^ARG PYTHON_VERSION=//p' "${dockerfile}" | head -n 1)"
+python_version="$(sed -n '/^ARG PYTHON_VERSION=/{s///p;q;}' "${dockerfile}")"
 if [ -z "${python_version}" ]; then
   echo "::error::no ARG PYTHON_VERSION in ${dockerfile}" >&2
   exit 1
