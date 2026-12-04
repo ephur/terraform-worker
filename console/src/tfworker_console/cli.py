@@ -164,7 +164,13 @@ def db_upgrade() -> None:
 @click.option(
     "--rebuild", is_flag=True, help="Empty the projection first, then reconcile all"
 )
-def reconcile(stores, rebuild) -> None:
+@click.option(
+    "--fail-on-store-errors/--no-fail-on-store-errors",
+    default=True,
+    show_default=True,
+    help="Exit 1 when any store had errors; database errors exit 1 either way",
+)
+def reconcile(stores, rebuild, fail_on_store_errors) -> None:
     """Project the stores' run records, status, plans and locks into the database."""
     settings = _settings()
     if not settings.stores_file:
@@ -196,8 +202,13 @@ def reconcile(stores, rebuild) -> None:
         # every store, and a store no longer configured is forgotten
         summaries = reconciler.reconcile_all()
     click.echo(json.dumps([asdict(summary) for summary in summaries], indent=2))
-    if any(summary.errors for summary in summaries):
+    failed = [summary.store for summary in summaries if summary.errors]
+    if any(summary.database_errors for summary in summaries):
         raise SystemExit(1)
+    if failed and fail_on_store_errors:
+        raise SystemExit(1)
+    if failed:
+        log.warning(f"stores with errors, exiting 0: {', '.join(failed)}")
 
 
 def _sessions(settings: ConsoleSettings):

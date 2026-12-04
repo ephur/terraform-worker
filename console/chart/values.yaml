@@ -104,6 +104,10 @@ reconcile:
   startingDeadlineSeconds: 300
   # a run is stopped after this long, so a hung one can't hold up the rest
   activeDeadlineSeconds: 1800
+  # cronJob mode only. false: a run where stores had errors still succeeds;
+  # their errors are logged and recorded on each store, so alert on
+  # tfworker_console_store_reconcile_ok. Database errors still fail it.
+  failOnStoreErrors: true
   # the CronJob's own resources
   resources: {}
 

@@ -348,6 +348,26 @@ class TestReconcile:
         assert container["args"] == ["reconcile"]
         assert "TFWORKER_CONSOLE_STORES_FILE" in env(container)
 
+    @pytest.mark.parametrize("value", [False, "false"])
+    def test_store_errors_without_failing(self, value):
+        cron = render(reconcile={"failOnStoreErrors": value})[
+            ("CronJob", "t-tfworker-console-reconcile")
+        ]
+        (container,) = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"][
+            "containers"
+        ]
+        assert container["args"] == ["reconcile", "--no-fail-on-store-errors"]
+
+    @pytest.mark.parametrize("value", [None, "", "true", True])
+    def test_store_errors_fail_unless_false(self, value):
+        cron = render(reconcile={"failOnStoreErrors": value})[
+            ("CronJob", "t-tfworker-console-reconcile")
+        ]
+        (container,) = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"][
+            "containers"
+        ]
+        assert container["args"] == ["reconcile"]
+
     def test_long_release_names(self):
         result = helm(OIDC, name="a" * 53)
         assert result.returncode == 0, result.stderr
