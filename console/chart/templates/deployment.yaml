@@ -48,6 +48,27 @@ spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       {{- include "console.podSpecCommon" . | trim | nindent 6 }}
+      {{- if .Values.migrations.enabled }}
+      initContainers:
+        # brings the schema to this version's head; replicas take turns on a
+        # database lock, and one that finds it current starts at once
+        - name: migrate
+          image: {{ include "console.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["db", "upgrade"]
+          env:
+            {{- include "console.databaseEnv" . | nindent 12 }}
+            {{- include "console.awsEnv" . | nindent 12 }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml (.Values.migrations.resources | default .Values.resources) | nindent 12 }}
+          volumeMounts:
+            {{- include "console.volumeMounts" . | nindent 12 }}
+      {{- end }}
       containers:
         - name: console
           image: {{ include "console.image" . }}
@@ -65,7 +86,7 @@ spec:
               value: 0.0.0.0
             - name: TFWORKER_CONSOLE_PORT
               value: "8000"
-            # the migration Job (or you) brings the schema up, not every replica
+            # the migrate init container (or you) brings the schema up
             - name: TFWORKER_CONSOLE_AUTO_MIGRATE
               value: "false"
             - name: TFWORKER_CONSOLE_AUTH

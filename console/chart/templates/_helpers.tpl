@@ -75,9 +75,6 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if ne (empty $database.awsSecret) (empty .Values.database.url) -}}
 {{- fail "secrets.database.awsSecret and database.url go together: the URL without its password, and the secret holding it; put a whole URL in a Kubernetes Secret (secrets.database.existingSecret)" -}}
 {{- end -}}
-{{- if and $database.awsSecret .Values.serviceAccount.create .Values.migrations.enabled (not .Values.migrations.annotations) -}}
-{{- fail "with secrets.database.awsSecret the migration Job reads the password as the chart's service account, which a pre-install hook runs before: create it beforehand and set serviceAccount.create=false, set migrations.annotations to run the Job after it, or migrations.enabled=false" -}}
-{{- end -}}
 {{- if eq (empty $database.existingSecret) (empty $database.awsSecret) -}}
 {{- fail "set one of secrets.database.existingSecret (a Secret holding the database URL) or secrets.database.awsSecret" -}}
 {{- end -}}
@@ -169,7 +166,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- toJson $files -}}
 {{- end -}}
 
-{{/* Settings every console container shares: the web app, the CronJob and the migration Job. */}}
+{{/* Settings every console container shares: the web app, its migrate init container and the CronJob. */}}
 {{- define "console.databaseEnv" -}}
 {{- $database := include "console.secret" (list . "database") | fromJson -}}
 {{- if $database.existingSecret }}
@@ -354,7 +351,7 @@ ad.datadoghq.com/console.checks: {{ toJson $check | quote }}
 {{- end -}}
 {{- end -}}
 
-{{/* Annotations for the CronJob's and migration Job's pods. */}}
+{{/* Annotations for the CronJob's pods. */}}
 {{- define "console.podAnnotations" -}}
 {{- include "console.datadogPodAnnotations" . -}}
 {{- with .Values.podAnnotations }}

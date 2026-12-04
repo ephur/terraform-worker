@@ -108,14 +108,11 @@ reconcile:
   resources: {}
 
 migrations:
-  # a pre-install and pre-upgrade Job runs `tfworker-console db upgrade`;
-  # turn it off to migrate another way. The console stays unready until the
-  # schema is at its head.
+  # a `migrate` init container on the web pods runs `tfworker-console db
+  # upgrade`; turn it off to migrate another way. The console stays unready
+  # until the schema is at its head.
   enabled: true
-  # replace the Job's Helm hook annotations, such as with an Argo CD Sync hook
-  # in a sync wave after the service account; the Job then runs as the
-  # chart's service account (docs/console/install.md#helm-chart)
-  annotations: {}
+  # the init container's own resources
   resources: {}
 
 # Event ingest from the sqs handler's CloudEvents (docs/console/events.md).
@@ -220,7 +217,7 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 # more TFWORKER_CONSOLE_* or other variables for every console container,
-# the migration Job included (PGSSLMODE, a CA bundle path, proxies)
+# the migrate init container included (PGSSLMODE, a CA bundle path, proxies)
 extraEnv: []
 # more volumes and mounts for every console container, such as a CA bundle
 extraVolumes: []

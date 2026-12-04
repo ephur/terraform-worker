@@ -147,16 +147,17 @@ class TestWeb:
             ],
         )
         cron = objects[("CronJob", "t-tfworker-console-reconcile")]
-        job = objects[("Job", "t-tfworker-console-migrate")]["spec"]["template"]["spec"]
         for pod in (
             web(objects),
             cron["spec"]["jobTemplate"]["spec"]["template"]["spec"],
-            job,
         ):
             (container,) = pod["containers"]
             assert env(container)["PGSSLMODE"] == "verify-full"
             assert "/etc/ca" in {m["mountPath"] for m in container["volumeMounts"]}
             assert "ca" in {v["name"] for v in pod["volumes"]}
+        container = migrate(objects)
+        assert env(container)["PGSSLMODE"] == "verify-full"
+        assert "/etc/ca" in {m["mountPath"] for m in container["volumeMounts"]}
 
     def test_image(self):
         (container,) = web(render())["containers"]
@@ -184,11 +185,13 @@ class TestWeb:
         assert "/tmp" in mounts
         objects = render()
         cron = objects[("CronJob", "t-tfworker-console-reconcile")]
-        job = objects[("Job", "t-tfworker-console-migrate")]["spec"]["template"]["spec"]
-        for pod in (cron["spec"]["jobTemplate"]["spec"]["template"]["spec"], job):
-            assert pod["securityContext"]["runAsNonRoot"] is True
-            (container,) = pod["containers"]
-            assert container["securityContext"]["readOnlyRootFilesystem"] is True
+        pod = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+        assert pod["securityContext"]["runAsNonRoot"] is True
+        (container,) = pod["containers"]
+        assert container["securityContext"]["readOnlyRootFilesystem"] is True
+        container = migrate(objects)
+        assert container["securityContext"]["readOnlyRootFilesystem"] is True
+        assert container["securityContext"]["capabilities"]["drop"] == ["ALL"]
 
     def test_inline_config(self):
         objects = render(groups={"groups": [{"name": "Production"}]})
@@ -268,7 +271,6 @@ class TestCredentials:
 
     def test_secrets_manager(self):
         objects = render(
-            serviceAccount={"create": False, "name": "console"},
             database={"url": "mysql+pymysql://console@db/console"},
             secrets={
                 "awsRegion": "eu-west-1",
@@ -300,8 +302,8 @@ class TestCredentials:
         assert "TFWORKER_CONSOLE_SECRET_KEY_FIELD" not in values
         assert "TFWORKER_CONSOLE_SECRET_KEY" not in values
         assert "TFWORKER_CONSOLE_OIDC_CLIENT_SECRET" not in values
-        migrate = pods(objects)["migrate"][1]["spec"]
-        assert migrate["serviceAccountName"] == "console"
+        values = env(migrate(objects))
+        assert values["TFWORKER_CONSOLE_DATABASE_PASSWORD_SECRET"] == "console/db"
 
     def test_existing_secret_keys(self):
         values = env(
@@ -325,13 +327,11 @@ class TestCredentials:
         cron = objects[("CronJob", "t-tfworker-console-reconcile")]
         job = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]
         assert env(job["containers"][0])["AWS_CONFIG_FILE"] == "/aws/config"
-        migrate = pods(objects)["migrate"][1]["spec"]
-        assert env(migrate["containers"][0])["AWS_CONFIG_FILE"] == "/aws/config"
-        assert {"name": "aws", "mountPath": "/aws", "readOnly": True} in migrate[
-            "containers"
-        ][0]["volumeMounts"]
-        volumes = {v["name"]: v for v in migrate["volumes"]}
-        assert volumes["aws"]["secret"]["secretName"] == "aws-profiles"
+        container = migrate(objects)
+        assert env(container)["AWS_CONFIG_FILE"] == "/aws/config"
+        assert {"name": "aws", "mountPath": "/aws", "readOnly": True} in container[
+            "volumeMounts"
+        ]
 
 
 class TestReconcile:
@@ -364,43 +364,22 @@ class TestReconcile:
 
 
 class TestMigrations:
-    def test_hook(self):
-        job = render()[("Job", "t-tfworker-console-migrate")]
-        hooks = job["metadata"]["annotations"]["helm.sh/hook"]
-        assert hooks == "pre-install,pre-upgrade"
-        spec = job["spec"]["template"]["spec"]
-        (container,) = spec["containers"]
+    def test_init_container(self):
+        objects = render()
+        assert not any(kind == "Job" for kind, _ in objects)
+        container = migrate(objects)
         assert container["args"] == ["db", "upgrade"]
-        # the chart's service account isn't there yet on a first install
-        assert "serviceAccountName" not in spec
         assert list(env(container)) == ["TFWORKER_CONSOLE_DATABASE_URL"]
-        assert spec["automountServiceAccountToken"] is False
+        assert web(objects)["serviceAccountName"] == "t-tfworker-console"
+        values = env(web(objects)["containers"][0])
+        assert values["TFWORKER_CONSOLE_AUTO_MIGRATE"] == "false"
 
-    def test_existing_service_account(self):
-        objects = render(serviceAccount={"create": False, "name": "console"})
-        assert ("ServiceAccount", "t-tfworker-console") not in objects
-        job = objects[("Job", "t-tfworker-console-migrate")]["spec"]["template"]["spec"]
-        assert job["serviceAccountName"] == "console"
-        assert web(objects)["serviceAccountName"] == "console"
-
-    def test_annotations(self):
-        annotations = {
-            "argocd.argoproj.io/hook": "Sync",
-            "argocd.argoproj.io/sync-wave": "-1",
-        }
-        objects = render(
-            database={"url": "mysql+pymysql://console@db/console"},
-            secrets={"database": {"existingSecret": "", "awsSecret": "console/db"}},
-            migrations={"annotations": annotations},
-        )
-        job = objects[("Job", "t-tfworker-console-migrate")]
-        assert job["metadata"]["annotations"] == annotations
-        spec = job["spec"]["template"]["spec"]
-        assert spec["serviceAccountName"] == "t-tfworker-console"
+    def test_resources(self):
+        limits = {"limits": {"memory": "256Mi"}}
+        assert migrate(render(migrations={"resources": limits}))["resources"] == limits
 
     def test_off(self):
-        objects = render(migrations={"enabled": False})
-        assert ("Job", "t-tfworker-console-migrate") not in objects
+        assert "initContainers" not in web(render(migrations={"enabled": False}))
 
 
 class TestEvents:
@@ -482,12 +461,16 @@ class TestMetrics:
 def pods(objects):
     deployment = objects[("Deployment", "t-tfworker-console")]
     cronjob = objects[("CronJob", "t-tfworker-console-reconcile")]
-    job = objects[("Job", "t-tfworker-console-migrate")]
     return {
         "web": (deployment, deployment["spec"]["template"]),
         "reconcile": (cronjob, cronjob["spec"]["jobTemplate"]["spec"]["template"]),
-        "migrate": (job, job["spec"]["template"]),
     }
+
+
+def migrate(objects):
+    (container,) = web(objects)["initContainers"]
+    assert container["name"] == "migrate"
+    return container
 
 
 def check(pod):
@@ -535,8 +518,6 @@ class TestDatadog:
         assert "tags.datadoghq.com/env" not in labels
         assert labels["tags.datadoghq.com/version"] == "0.0.0-dev"
         assert "ad.datadoghq.com/tags" not in pod["metadata"]["annotations"]
-        _, job = pods(objects)["migrate"]
-        assert "annotations" not in job["metadata"]
 
         objects = render(
             datadog={"enabled": True, "service": "console", "version": "2"}
@@ -565,11 +546,10 @@ class TestDatadog:
         }
         # the Agent's Prometheus autodiscovery would scrape them a second time
         assert "prometheus.io/scrape" not in pod["metadata"]["annotations"]
-        for name in ("reconcile", "migrate"):
-            _, other = pods(objects)[name]
-            assert "ad.datadoghq.com/console.checks" not in other["metadata"].get(
-                "annotations", {}
-            )
+        _, other = pods(objects)["reconcile"]
+        assert "ad.datadoghq.com/console.checks" not in other["metadata"].get(
+            "annotations", {}
+        )
 
     def test_repeated_tag_keys_keep_every_value(self):
         objects = render(
@@ -644,13 +624,6 @@ class TestRefused:
             (
                 {"secrets": {"database": {"existingSecret": "", "awsSecret": "db"}}},
                 "secrets.database.awsSecret and database.url go together",
-            ),
-            (
-                {
-                    "database": {"url": "mysql://db/c"},
-                    "secrets": {"database": {"existingSecret": "", "awsSecret": "db"}},
-                },
-                "set migrations.annotations to run the Job after it",
             ),
             (
                 {"secrets": {"database": {"awsSecret": "db"}}},

@@ -5,6 +5,8 @@ from importlib import resources
 
 from alembic import command
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
@@ -38,6 +40,15 @@ MIGRATION_LOCK_TIMEOUT = 600
 
 
 def upgrade(engine: Engine, revision: str = "head") -> None:
+    config = alembic_config(engine)
+    if revision == "head":
+        head = ScriptDirectory.from_config(config).get_current_head()
+        with engine.connect() as connection:
+            current = MigrationContext.configure(connection).get_current_revision()
+        if current == head:
+            log.info(f"the database schema is current at {head}")
+            return
+        log.info(f"migrating the database schema from {current} to {head}")
     # replicas starting together take turns: the first migrates, and the rest
     # find the schema current
     with engine.connect() as connection:
@@ -51,7 +62,6 @@ def upgrade(engine: Engine, revision: str = "head") -> None:
                         text("SELECT pg_advisory_xact_lock(:key)"),
                         {"key": MIGRATION_LOCK},
                     )
-                config = alembic_config(engine)
                 config.attributes["connection"] = connection
                 command.upgrade(config, revision)
         finally:
