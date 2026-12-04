@@ -10,7 +10,7 @@ There are three roles. Viewers read everything they can see, operators also act 
 | `oidc` | single sign-on through an OpenID Connect provider such as Okta, Entra ID, Keycloak or Dex; local accounts still work unless SSO is enforced |
 | `none` | nobody: everyone is an admin. Development only |
 
-Every mode but `none` needs a database for the accounts and `TFWORKER_CONSOLE_SECRET_KEY`, a long random string that signs the session cookie. Sessions last `TFWORKER_CONSOLE_SESSION_MAX_AGE` seconds (8 hours). The cookie is only sent over HTTPS unless `TFWORKER_CONSOLE_SECURE_COOKIES=false`, which plain-HTTP testing needs.
+Every mode but `none` needs a database for the accounts and `TFWORKER_CONSOLE_SECRET_KEY`, a long random string that signs the session cookie (or `TFWORKER_CONSOLE_SECRET_KEY_SECRET`, see [Secrets from AWS Secrets Manager](install.md#secrets-from-aws-secrets-manager)). Sessions last `TFWORKER_CONSOLE_SESSION_MAX_AGE` seconds (8 hours). The cookie is only sent over HTTPS unless `TFWORKER_CONSOLE_SECURE_COOKIES=false`, which plain-HTTP testing needs.
 
 Every request checks the account behind its session, so disabling an account ends its sessions at once. Signing out, `users set-password` and `users sign-out` end every session of that account, in every browser. Forms and API calls that change something are refused when a browser sends them from another site; requests with a bearer token are not affected.
 

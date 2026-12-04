@@ -20,6 +20,7 @@ from tfworker.report import (
 )
 
 from tfworker_console import db, queries
+from tfworker_console.aws import AwsSessions
 from tfworker_console.cli import main
 from tfworker_console.migrate import upgrade
 from tfworker_console.queries import Scope
@@ -204,28 +205,13 @@ def two_stores(aws):
 
 class TestReconcile:
     def test_two_stores_with_different_credentials(self, two_stores, sessions, mocker):
-        calls = []
-        real_client = boto3.client
-
-        def client(service, **kwargs):
-            made = real_client(service, **kwargs)
-            if service == "sts":
-                original = made.assume_role
-
-                def assume_role(**params):
-                    calls.append(params)
-                    return original(**params)
-
-                made.assume_role = assume_role
-            return made
-
-        mocker.patch("tfworker_console.stores.boto3.client", side_effect=client)
+        spy = mocker.spy(AwsSessions, "assume_role")
         summaries = Reconciler(two_stores, sessions, now=lambda: NOW).reconcile_all()
         assert [(s.store, s.deployments, s.fetched, s.errors) for s in summaries] == [
             ("prod", 2, 6, []),
             ("dev", 1, 3, []),
         ]
-        assert calls == [
+        assert [call.kwargs for call in spy.call_args_list] == [
             {
                 "RoleArn": ROLE,
                 "RoleSessionName": "tfworker-console",
@@ -902,6 +888,19 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "up to date" in result.output
 
+    def test_reconcile_needs_the_schema_at_head(
+        self, two_stores, tmp_path, monkeypatch
+    ):
+        path = tmp_path / "stores.yaml"
+        path.write_text(json.dumps({"stores": [s.model_dump() for s in two_stores]}))
+        monkeypatch.setenv("TFWORKER_CONSOLE_STORES_FILE", str(path))
+        monkeypatch.setenv(
+            "TFWORKER_CONSOLE_DATABASE_URL", f"sqlite:///{tmp_path}/new.db"
+        )
+        result = CliRunner().invoke(main, ["reconcile"])
+        assert result.exit_code == 1
+        assert "database: the database schema is not migrated" in result.output
+
     def test_needs_a_database(self, monkeypatch):
         monkeypatch.delenv("TFWORKER_CONSOLE_DATABASE_URL", raising=False)
         result = CliRunner().invoke(main, ["db", "upgrade"])
@@ -913,6 +912,15 @@ class TestCli:
         assert result.exit_code == 0, result.output
         (summary,) = json.loads(result.stdout)
         assert (summary["store"], summary["fetched"]) == ("dev", 3)
+
+    def test_reconcile_from_a_base_role(self, env, monkeypatch, mocker):
+        monkeypatch.setenv("TFWORKER_CONSOLE_AWS_ROLE_ARN", ROLE)
+        spy = mocker.spy(AwsSessions, "session")
+        result = CliRunner().invoke(main, ["reconcile", "--store", "dev"])
+        assert result.exit_code == 0, result.output
+        (summary,) = json.loads(result.stdout)
+        assert (summary["store"], summary["fetched"]) == ("dev", 3)
+        assert spy.call_args.args[0].role_arn == ROLE
 
     def test_rebuild(self, env):
         result = CliRunner().invoke(main, ["reconcile", "--rebuild"])

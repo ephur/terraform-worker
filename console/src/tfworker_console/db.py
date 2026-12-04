@@ -6,8 +6,11 @@ any time. A state's identity is store + deployment + definition, where the
 deployment is the prefix segment its state lives under.
 """
 
+import logging
+import threading
+import time
 from datetime import datetime
-from typing import Optional
+from typing import Callable, Optional
 
 from sqlalchemy import (
     JSON,
@@ -26,8 +29,11 @@ from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
-from .settings import ConfigError
+from . import aws
+from .settings import ConfigError, ConsoleSettings
 from .sqltypes import KeyString, Timestamp
+
+log = logging.getLogger(__name__)
 
 
 class Base(DeclarativeBase):
@@ -334,7 +340,59 @@ def by_key(session: Session, model, keys) -> list:
     return [found[key] for key in keys if key in found]
 
 
-def engine_for(url: str) -> Engine:
+class Password:
+    """The database password, read when a connection opens and again after one fails."""
+
+    # a failing database is not a reason to read the secret more often than this
+    REREAD_SECONDS = 60.0
+
+    def __init__(
+        self, read: Callable[[], str], clock: Callable[[], float] = time.monotonic
+    ):
+        self._read = read
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._value: Optional[str] = None
+        self._read_at = 0.0
+
+    def current(self) -> str:
+        with self._lock:
+            if self._value is None:
+                self._fetch()
+            return self._value
+
+    def reread(self, used: str) -> bool:
+        """After ``used`` failed: True when there is a different password to retry with."""
+        with self._lock:
+            if (
+                self._value == used
+                and self._clock() - self._read_at >= self.REREAD_SECONDS
+            ):
+                self._fetch()
+            return self._value != used
+
+    def _fetch(self) -> None:
+        # the attempt counts even when the read fails, so failures stay throttled
+        self._read_at = self._clock()
+        self._value = self._read()
+
+
+def engine_from(settings: ConsoleSettings) -> Engine:
+    """The engine for the settings' database, with its password from Secrets Manager when one is named."""
+    if not settings.database_password_secret:
+        return engine_for(settings.database_url)
+    password = Password(
+        lambda: aws.read_secret(
+            "DATABASE_PASSWORD_SECRET",
+            settings.database_password_secret,
+            settings.secrets_region,
+            settings.database_password_field,
+        )
+    )
+    return engine_for(settings.database_url, password)
+
+
+def engine_for(url: str, password: Optional[Password] = None) -> Engine:
     try:
         options = {}
         if make_url(url).get_backend_name() in ("mysql", "mariadb"):
@@ -357,8 +415,35 @@ def engine_for(url: str) -> Engine:
             f"TFWORKER_CONSOLE_DATABASE_URL: its driver is not installed ({e})"
         ) from None
     if engine.dialect.name == "sqlite":
+        if password:
+            raise ConfigError(
+                "TFWORKER_CONSOLE_DATABASE_PASSWORD_SECRET needs a database that "
+                "takes a password; SQLite does not"
+            )
         _sqlite_savepoints(engine)
+    if password:
+        event.listen(engine, "do_connect", _with_password(password))
     return engine
+
+
+def _with_password(password: Password):
+    def connect(dialect, _record, cargs, cparams):
+        used = cparams["password"] = password.current()
+        try:
+            return dialect.connect(*cargs, **cparams)
+        except dialect.loaded_dbapi.Error:
+            # perhaps rotated: retry once with a newer password, if there is one
+            try:
+                retry = password.reread(used)
+            except ConfigError as e:
+                log.warning(f"could not read the database password again: {e}")
+                retry = False
+            if not retry:
+                raise
+            cparams["password"] = password.current()
+            return dialect.connect(*cargs, **cparams)
+
+    return connect
 
 
 def _sqlite_savepoints(engine: Engine) -> None:

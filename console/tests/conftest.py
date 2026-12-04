@@ -38,3 +38,12 @@ def _restore_logging():
         logger.setLevel(level)
         logger.handlers[:] = handlers
         logger.propagate = propagate
+
+
+@pytest.fixture(autouse=True)
+def _no_base_role():
+    """The app and the CLI set the base role for the process; clear it after each test."""
+    from tfworker_console import aws
+
+    yield
+    aws.configure(None)

@@ -48,6 +48,27 @@ spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       {{- include "console.podSpecCommon" . | trim | nindent 6 }}
+      {{- if .Values.migrations.enabled }}
+      initContainers:
+        # brings the schema to this version's head; replicas take turns on a
+        # database lock, and one that finds it current starts at once
+        - name: migrate
+          image: {{ include "console.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["db", "upgrade"]
+          env:
+            {{- include "console.databaseEnv" . | nindent 12 }}
+            {{- include "console.awsEnv" . | nindent 12 }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml (.Values.migrations.resources | default .Values.resources) | nindent 12 }}
+          volumeMounts:
+            {{- include "console.volumeMounts" . | nindent 12 }}
+      {{- end }}
       containers:
         - name: console
           image: {{ include "console.image" . }}
@@ -65,7 +86,7 @@ spec:
               value: 0.0.0.0
             - name: TFWORKER_CONSOLE_PORT
               value: "8000"
-            # the migration Job (or you) brings the schema up, not every replica
+            # the migrate init container (or you) brings the schema up
             - name: TFWORKER_CONSOLE_AUTO_MIGRATE
               value: "false"
             - name: TFWORKER_CONSOLE_AUTH
@@ -74,11 +95,7 @@ spec:
             - name: TFWORKER_CONSOLE_AUTH_ALLOW_REMOTE_NONE
               value: "true"
             {{- else }}
-            - name: TFWORKER_CONSOLE_SECRET_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.auth.secretKey.existingSecret }}
-                  key: {{ .Values.auth.secretKey.key }}
+            {{- include "console.secretEnv" (list . "sessionKey" "SECRET_KEY") | indent 12 }}
             - name: TFWORKER_CONSOLE_SESSION_MAX_AGE
               value: {{ int64 .Values.auth.sessionMaxAge | quote }}
             {{- end }}
@@ -93,13 +110,7 @@ spec:
               value: {{ .Values.auth.oidc.issuer | quote }}
             - name: TFWORKER_CONSOLE_OIDC_CLIENT_ID
               value: {{ .Values.auth.oidc.clientId | quote }}
-            {{- if .Values.auth.oidc.clientSecret.existingSecret }}
-            - name: TFWORKER_CONSOLE_OIDC_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.auth.oidc.clientSecret.existingSecret }}
-                  key: {{ .Values.auth.oidc.clientSecret.key }}
-            {{- end }}
+            {{- include "console.secretEnv" (list . "oidcClientSecret" "OIDC_CLIENT_SECRET") | indent 12 }}
             - name: TFWORKER_CONSOLE_OIDC_SCOPES
               value: {{ .Values.auth.oidc.scopes | quote }}
             - name: TFWORKER_CONSOLE_OIDC_GROUPS_CLAIM

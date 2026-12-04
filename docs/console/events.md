@@ -5,7 +5,7 @@ Reconciling on a schedule leaves the screens up to five minutes behind a run. To
 | Setting | Meaning |
 | --- | --- |
 | `TFWORKER_CONSOLE_EVENTS_QUEUE_URL` | The SQS queue to read. Unset, the console only reconciles. |
-| `TFWORKER_CONSOLE_EVENTS_ROLE_ARN` | A role to assume to read the queue; the ambient credentials otherwise. |
+| `TFWORKER_CONSOLE_EVENTS_ROLE_ARN` | A role to assume to read the queue; the base role (`TFWORKER_CONSOLE_AWS_ROLE_ARN`, see [Stores](stores.md#a-base-role)) or the ambient credentials otherwise. |
 | `TFWORKER_CONSOLE_EVENTS_REGION` | The queue's region, when its URL does not name one. |
 
 In the Helm chart these are `events.queueUrl`, `events.roleArn` and `events.region`, with `events.enabled`.

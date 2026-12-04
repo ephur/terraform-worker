@@ -45,6 +45,18 @@ Stores with a `role_arn` assume it from those credentials. Temporary credentials
 
 For anything shared, turn sign-in on and point `TFWORKER_CONSOLE_DATABASE_URL` at MySQL 8 (Aurora MySQL included), for example `mysql+pymysql://console@db/console`. Postgres works too, with `postgresql+psycopg://console@db/console`. The image ships both drivers. With `TFWORKER_CONSOLE_AUTO_MIGRATE=true` (the image's default) each replica migrates at startup, taking turns on a database lock (`GET_LOCK` on MySQL, an advisory lock on Postgres). To migrate as a separate rollout step, set it to `false` and run `tfworker-console db upgrade` first.
 
+### Secrets from AWS Secrets Manager
+
+The console can read its secrets from AWS Secrets Manager itself, with the same AWS credentials as its stores, including a [base role](stores.md#a-base-role):
+
+| Setting | Read |
+| --- | --- |
+| `TFWORKER_CONSOLE_DATABASE_PASSWORD_SECRET` | The database password, used with a `TFWORKER_CONSOLE_DATABASE_URL` that leaves it out. |
+| `TFWORKER_CONSOLE_SECRET_KEY_SECRET` | The session key, in place of `TFWORKER_CONSOLE_SECRET_KEY`. |
+| `TFWORKER_CONSOLE_OIDC_CLIENT_SECRET_SECRET` | The OIDC client secret, in place of `TFWORKER_CONSOLE_OIDC_CLIENT_SECRET`. |
+
+Each names a secret by name or ARN. For a JSON secret, the matching `_FIELD` setting (`TFWORKER_CONSOLE_DATABASE_PASSWORD_FIELD`, `TFWORKER_CONSOLE_SECRET_KEY_FIELD`, `TFWORKER_CONSOLE_OIDC_CLIENT_SECRET_FIELD`) names the field to read, such as `password` for an RDS-managed secret; unset, the whole secret is the value. A secret named by ARN is read in the ARN's region; one named by name, in `TFWORKER_CONSOLE_SECRETS_REGION` or the usual AWS settings. The session key and client secret are read at startup. The database password is read when a connection opens and again, at most once a minute, after a connection fails, so a rotated password is picked up without a restart. Reading needs `secretsmanager:GetSecretValue` on each secret, and `kms:Decrypt` on its key when it uses a customer managed key.
+
 On MySQL, the console creates its tables with `utf8mb4` and the `utf8mb4_bin` collation, whatever the database's default is, so names that differ only in case stay distinct.
 
 There are no down-migrations. Once an upgrade has migrated, the previous release's pods can't turn ready again (see [Probes](#probes)), so `helm rollback`, or a failed `helm upgrade --atomic` rolling itself back, leaves the console unready across a migration. Back up the database before an upgrade that migrates, and recover by rolling forward or restoring the backup. On MySQL this matters more: its schema changes commit as they run, so a migration that fails partway leaves the changes it made, and the next start fails until the backup is restored. On Postgres a failed upgrade rolls back whole.
@@ -74,18 +86,19 @@ A values file for SSO, with stores read through IRSA:
 image:
   repository: registry.example.com/tfworker-console
   tag: 1.0.0
-database:
-  existingSecret: console-db
+secrets:
+  database:
+    existingSecret: console-db
+  sessionKey:
+    existingSecret: console-session
+  oidcClientSecret:
+    existingSecret: console-oidc
 auth:
   mode: oidc
   publicUrl: https://console.example.com
-  secretKey:
-    existingSecret: console-session
   oidc:
     issuer: https://sso.example.com
     clientId: console
-    clientSecret:
-      existingSecret: console-oidc
   roles:
     role_mappings:
       - claim: platform
@@ -114,14 +127,15 @@ Then create the first admin from a pod, as the install notes show:
 [`values.yaml`](../../console/chart/values.yaml) documents every value. The ones that need explaining:
 
 - **Config files.** `stores`, `groups` and `auth.roles` take the file's YAML inline, rendered into a ConfigMap; changing one rolls the pods. Or name your own ConfigMap with `storesConfigMap`, `groupsConfigMap` or `auth.rolesConfigMap`, holding `stores.yaml`, `groups.yaml` or `roles.yaml`. The chart can't see changes to your own ConfigMap: the next reconcile CronJob picks them up, but restart the web pods (`kubectl rollout restart`).
-- **AWS credentials.** Use IRSA (annotate the service account), or put an AWS `config` and `credentials` file in a Secret named by `awsProfiles.existingSecret`, mounted read-only, and name the profile in the stores file.
-- **Migrations.** A `pre-install,pre-upgrade` hook Job runs `tfworker-console db upgrade` before the new pods start, and the pods never migrate themselves. With `migrations.enabled=false`, migrate another way; the pods stay unready until you do. See [The database](#the-database) before rolling back across a migration, `--atomic` included.
+- **Secrets.** `secrets.database`, `secrets.sessionKey` and `secrets.oidcClientSecret` each take a Kubernetes Secret (`existingSecret`) or an AWS Secrets Manager secret (`awsSecret`, by name or ARN). `key` is the Secret's key, defaulting to `database-url`, `secret-key` and `client-secret`, or the field of a JSON Secrets Manager secret. The database's Kubernetes Secret holds the whole URL; its Secrets Manager secret holds only the password, for `database.url`. `secrets.awsRegion` sets the region of secrets named without an ARN. See [Secrets from AWS Secrets Manager](#secrets-from-aws-secrets-manager). `secrets.database.awsSecret` goes with `database.url`, the URL without its password.
+- **AWS credentials.** Use IRSA (annotate the service account), or put an AWS `config` and `credentials` file in a Secret named by `awsProfiles.existingSecret`, mounted read-only, and name the profile in the stores file. `awsRoleArn` sets a [base role](stores.md#a-base-role) that stores and the event reader assume their roles from.
+- **Migrations.** A `migrate` init container on the web pods runs `tfworker-console db upgrade` before the console starts, as the chart's service account, so it reads the database password the way the console does. It checks the schema first and finishes at once when it is current; otherwise replicas starting together take turns on the database lock (see [The database](#the-database)) and the first migrates. The reconcile CronJob never migrates, and skips its run with an error until the schema is at its version's head. Once a new pod migrates, the last release's pods turn unready until they are replaced, while still running in-pod reconcile and event ingest. A failed migration leaves new pods in `Init`, so `helm upgrade` reports it only with `--wait` or `--atomic`. On MySQL, don't scale the console or start another rollout while a pod is migrating: a pod stopped mid-migration can leave a revision half applied. With `migrations.enabled=false`, migrate another way; the pods stay unready until you do. `migrations.resources` sets the init container's resources. See [The database](#the-database) before rolling back across a migration, `--atomic` included.
 - **Reconciling.** With `reconcile.mode: cronJob` (the default) the web pods only serve, and a CronJob runs `tfworker-console reconcile` on `reconcile.schedule`, never twice at once. A run is skipped if it can't start within `reconcile.startingDeadlineSeconds` and stopped after `reconcile.activeDeadlineSeconds`. A run where any store had errors fails; with `reconcile.failOnStoreErrors: false` it succeeds, even when every store failed, and each store's errors are logged and recorded on the store, so alert on the `tfworker_console_store_reconcile_ok` metric. Errors of the console's database fail the run either way. With `inPod`, every replica reconciles every `reconcile.interval` seconds, taking turns per store, so S3 cost grows with replicas.
 - **Events.** `events.enabled` with `events.queueUrl` (and `roleArn` and `region` when needed) turns on [event ingest](events.md) in the web pods.
 - **Metrics.** `metrics.mode: port` serves `/metrics` on port 9090 behind its own ClusterIP Service, `<release>-metrics`, so a LoadBalancer or NodePort console never exposes it; the pods get `prometheus.io/*` annotations unless a ServiceMonitor is enabled. `token` serves it on the console's port to a metrics token. `metrics.serviceMonitor.enabled` adds a Prometheus Operator ServiceMonitor, which in token mode reads the token from `metrics.serviceMonitor.tokenSecret`. The CronJob's own reconcile metrics aren't scraped, but the per-store reconcile metrics come from the projection and report either way. See [Metrics](metrics.md).
 - **Datadog.** See [Datadog](#datadog).
 - **Probes.** Liveness is `/livez`, readiness `/readyz`, and a startup probe on `/livez` gives the pod `startupFailureThreshold` × 5 seconds (5 minutes by default). A console that can't reach its database doesn't start serving, so this keeps an unreachable database from being read as a dead pod and restarted over and over.
-- **Extras.** `extraEnv`, `extraVolumes` and `extraVolumeMounts` reach every console container, the migration Job included, for example `PGSSLMODE` and a CA bundle.
+- **Extras.** `extraEnv`, `extraVolumes` and `extraVolumeMounts` reach every console container, the migrate init container included, for example `PGSSLMODE` and a CA bundle.
 - **Hardening.** Pods run as uid 10001 with a read-only root filesystem, no capabilities, the runtime's default seccomp profile and no Kubernetes API token. `/tmp` is an emptyDir limited to `tmpSizeLimit`.
 
 The chart refuses at install time what the console would refuse at startup: no database Secret, `auth.mode: none` without `auth.allowNone: true`, OIDC without an issuer, client id or public URL, a ServiceMonitor or Datadog check with metrics off or in token mode without a token Secret, a Datadog check without `datadog.enabled`, a Datadog tag that isn't `key:value`, events without stores, a file set both inline and by ConfigMap, and an ingress with no hosts.
@@ -132,7 +146,7 @@ The chart's tests render it with `helm template` and check the manifests. Run th
 
 ### Datadog
 
-`datadog.enabled` tags everything the Datadog Agent collects from the console's pods: the web pods, the reconcile CronJob's and the migration Job's. The workloads and pods get the [unified service tagging](https://docs.datadoghq.com/getting_started/tagging/unified_service_tagging/) labels: `tags.datadoghq.com/env` from `datadog.env` (left off when empty), `service` from `datadog.service` (`tfworker-console` by default) and `version` from `datadog.version` (the image tag, or the chart's `appVersion`, by default). `datadog.tags` adds your own `key:value` tags through the pods' `ad.datadoghq.com/tags` annotation; a key given more than once keeps every value. The chart refuses a label value Kubernetes would refuse, such as an image tag with a digest, so set `datadog.version` in that case, quoted. A key you set yourself in `podAnnotations` wins over the chart's.
+`datadog.enabled` tags everything the Datadog Agent collects from the console's pods: the web pods and the reconcile CronJob's. The workloads and pods get the [unified service tagging](https://docs.datadoghq.com/getting_started/tagging/unified_service_tagging/) labels: `tags.datadoghq.com/env` from `datadog.env` (left off when empty), `service` from `datadog.service` (`tfworker-console` by default) and `version` from `datadog.version` (the image tag, or the chart's `appVersion`, by default). `datadog.tags` adds your own `key:value` tags through the pods' `ad.datadoghq.com/tags` annotation; a key given more than once keeps every value. The chart refuses a label value Kubernetes would refuse, such as an image tag with a digest, so set `datadog.version` in that case, quoted. A key you set yourself in `podAnnotations` wins over the chart's.
 
 `datadog.metrics.enabled`, off by default, has the Agent scrape the [metrics](metrics.md) with its `openmetrics` check, through an [Autodiscovery](https://docs.datadoghq.com/containers/kubernetes/integrations/) annotation on the web pods (`ad.datadoghq.com/console.checks`, Agent 7.36 or later). It needs `metrics.mode` `port` or `token`:
 

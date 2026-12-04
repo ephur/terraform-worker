@@ -19,6 +19,12 @@ stores:
 
 `prefix` is the worker's `--backend-prefix`, with `{deployment}` where the deployment's name sits. Left out, it is the worker's own default, `terraform/state/{deployment}`. Left-out credentials use boto3's usual chain, so `AWS_PROFILE` and the standard environment variables work. Every field is in the [reference](../reference/console.md#stores-file).
 
+### A base role
+
+`TFWORKER_CONSOLE_AWS_ROLE_ARN` (`awsRoleArn` in the Helm chart) names a role the console assumes from its ambient credentials before anything else. Stores with a `role_arn` assume it from the base role, and stores without credentials use the base role itself; a store's `profile` never uses it. The event queue reader starts from it the same way. botocore assumes the base role again before its credentials expire, so long-running reconciles and the event reader keep working. The ambient credentials need `sts:AssumeRole` on the base role, and its trust policy must allow them.
+
+This fits an EKS setup where the pod's IRSA role may only assume a working role, and the working role holds the permissions, including assuming the read roles in other accounts: the read roles then trust the working role, and every store needs only its `role_arn`.
+
 ## Reconciling
 
 What the console knows lives in its database. It is a projection of the stores: every row can be rebuilt from them.

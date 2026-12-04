@@ -180,3 +180,42 @@ def test_replicas_take_turns_migrating():  # pragma: no cover
     with first.connect() as connection:
         version = connection.execute(text("SELECT version_num FROM alembic_version"))
         assert version.scalar_one() == head
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TFWORKER_CONSOLE_TEST_DATABASE_URL"),
+    reason="needs a database server shared by several connections",
+)
+def test_waiting_for_the_migration_lock_times_out(monkeypatch):  # pragma: no cover
+    from sqlalchemy import text
+
+    from tfworker_console import migrate
+    from tfworker_console.db import engine_for
+
+    url = os.environ["TFWORKER_CONSOLE_TEST_DATABASE_URL"]
+    engine = engine_for(url)
+    with engine.begin() as connection:
+        Base.metadata.drop_all(connection)
+        connection.execute(text("DROP TABLE IF EXISTS alembic_version"))
+    monkeypatch.setattr(migrate, "MIGRATION_LOCK_TIMEOUT", 1)
+    postgres = engine.dialect.name == "postgresql"
+    key = {"key": migrate.MIGRATION_LOCK}
+    waiting = engine_for(url)
+    # a session lock outlives a pooled connection, so release it and close both
+    with engine.connect() as holder:
+        if postgres:
+            holder.execute(text("SELECT pg_advisory_lock(:key)"), key)
+        else:
+            holder.execute(text(f"SELECT GET_LOCK({migrate._MYSQL_LOCK_NAME}, 0)"))
+        holder.commit()
+        try:
+            with pytest.raises(migrate.MigrationError, match="timed out waiting"):
+                migrate.upgrade(waiting)
+        finally:
+            if postgres:
+                holder.execute(text("SELECT pg_advisory_unlock(:key)"), key)
+            else:
+                holder.execute(text(f"SELECT RELEASE_LOCK({migrate._MYSQL_LOCK_NAME})"))
+            holder.commit()
+    waiting.dispose()
+    engine.dispose()

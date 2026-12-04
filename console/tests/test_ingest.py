@@ -27,6 +27,7 @@ from tfworker.report.events import (
     cloudevent,
 )
 
+from tfworker_console import aws as console_aws
 from tfworker_console import db
 from tfworker_console.app import create_app
 from tfworker_console.ingest import (
@@ -519,6 +520,31 @@ class TestConsumer:
         assert consumer.region == "us-west-2"
         assert consumer.client().meta.region_name == "us-west-2"
 
+    def test_client_uses_the_process_sessions(self, mocker):
+        made = mocker.patch.object(
+            console_aws, "_sessions", mock.Mock(spec=console_aws.AwsSessions)
+        )
+        consumer = EventConsumer(mock.Mock(), "https://sqs.us-west-2.amazonaws.com/1/q")
+        assert consumer.client() is made.session.return_value.client.return_value
+        made.session.assert_called_once_with("us-west-2")
+        made.session.return_value.client.assert_called_once_with("sqs")
+
+    def test_queue_role_is_assumed_through_the_process_sessions(self, mocker):
+        made = mocker.patch.object(
+            console_aws, "_sessions", mock.Mock(spec=console_aws.AwsSessions)
+        )
+        role = "arn:aws:iam::123456789012:role/events"
+        consumer = EventConsumer(
+            mock.Mock(),
+            "https://sqs.us-west-2.amazonaws.com/1/q",
+            Credentials(role_arn=role),
+        )
+        assert consumer.client() is made.assume_role.return_value.client.return_value
+        made.assume_role.assert_called_once_with(
+            "us-west-2", RoleArn=role, RoleSessionName="tfworker-console"
+        )
+        made.session.assert_not_called()
+
     def test_loop_runs_until_stopped(self, ingest):
         consumer = EventConsumer(ingest, "https://sqs.us-east-1.amazonaws.com/1/q")
         consumer.WAIT_SECONDS = 0.01
@@ -588,3 +614,18 @@ class TestApp:
             with TestClient(app):
                 start.assert_called_once()
             stop.assert_called_once()
+
+    def test_sets_the_base_role(self, tmp_path):
+        stores = tmp_path / "stores.yaml"
+        stores.write_text("stores:\n  - {name: prod, region: us-east-1, bucket: b}\n")
+        settings = ConsoleSettings(
+            database_url=f"sqlite:///{tmp_path}/c.db",
+            auto_migrate=True,
+            stores_file=str(stores),
+            reconcile_interval=0,
+            events_queue_url="https://sqs.us-east-1.amazonaws.com/1/q",
+            aws_role_arn="arn:aws:iam::123456789012:role/base",
+        )
+        with mock.patch.object(EventConsumer, "start"):
+            create_app(settings)
+        assert console_aws.sessions().role_arn == "arn:aws:iam::123456789012:role/base"

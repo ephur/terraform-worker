@@ -10,11 +10,12 @@ import click
 import pyotp
 import uvicorn
 from sqlalchemy import select
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
 from tfworker.util.duration import parse_duration
 from uvicorn.config import STARTUP_FAILURE
 
-from . import db, logs, version
+from . import aws, db, logs, version
 from .app import create_app
 from .auth import (
     METRICS_ROLE,
@@ -25,9 +26,9 @@ from .auth import (
     new_totp_secret,
     token_hash,
 )
-from .db import engine_for, session_factory
+from .db import engine_from, session_factory
 from .groups import load_groups
-from .migrate import upgrade
+from .migrate import MigrationError, check_head, upgrade
 from .reconcile import Reconciler
 from .security import sign_out_everywhere
 from .settings import ConfigError, ConsoleSettings, load_settings
@@ -56,6 +57,8 @@ class ConsoleGroup(click.Group):
             raise
         except ConfigError as e:
             log.error(f"configuration: {e}")
+        except MigrationError as e:
+            log.error(f"database: {e}")
         except DBAPIError as e:
             log.error(
                 f"database: {logs.describe(e)}",
@@ -94,7 +97,7 @@ def serve(host, port, reload, demo) -> None:
         os.environ["TFWORKER_CONSOLE_PORT"] = str(port)
     if demo:
         os.environ["TFWORKER_CONSOLE_DEMO"] = "true"
-    settings = load_settings()
+    settings = _settings()
     if reload:
         # the reloader builds the app in a child process, where a bad
         # setting would be a traceback; build it once here to check first.
@@ -131,10 +134,17 @@ def serve(host, port, reload, demo) -> None:
         sys.exit(STARTUP_FAILURE)
 
 
-def _database_url(settings: ConsoleSettings) -> str:
+def _settings() -> ConsoleSettings:
+    """The settings, with AWS sessions configured from them."""
+    settings = load_settings()
+    aws.configure(settings.aws_role_arn)
+    return settings
+
+
+def _engine(settings: ConsoleSettings) -> Engine:
     if not settings.database_url:
         raise ConfigError("set TFWORKER_CONSOLE_DATABASE_URL")
-    return settings.database_url
+    return engine_from(settings)
 
 
 @main.group("db")
@@ -145,7 +155,7 @@ def database() -> None:
 @database.command("upgrade")
 def db_upgrade() -> None:
     """Create or migrate the database schema."""
-    upgrade(engine_for(_database_url(load_settings())))
+    upgrade(_engine(_settings()))
     click.echo("database is up to date")
 
 
@@ -162,7 +172,7 @@ def db_upgrade() -> None:
 )
 def reconcile(stores, rebuild, fail_on_store_errors) -> None:
     """Project the stores' run records, status, plans and locks into the database."""
-    settings = load_settings()
+    settings = _settings()
     if not settings.stores_file:
         # nothing to read, and nothing is forgotten: reconciling an empty list
         # would drop every store's projection. Exit 0, so a scheduled
@@ -174,9 +184,12 @@ def reconcile(stores, rebuild, fail_on_store_errors) -> None:
     unknown = sorted(set(stores) - {store.name for store in configured})
     if unknown:
         raise click.UsageError(f"unknown store: {', '.join(unknown)}")
+    engine = _engine(settings)
+    # a rollout's new pods may not have migrated yet
+    check_head(engine)
     reconciler = Reconciler(
         configured,
-        session_factory(engine_for(_database_url(settings))),
+        session_factory(engine),
         groups=load_groups(settings.groups_file),
     )
     if rebuild:
@@ -199,7 +212,7 @@ def reconcile(stores, rebuild, fail_on_store_errors) -> None:
 
 
 def _sessions(settings: ConsoleSettings):
-    return session_factory(engine_for(_database_url(settings)))
+    return session_factory(_engine(settings))
 
 
 def _now() -> datetime:
@@ -244,7 +257,7 @@ def users() -> None:
 @click.password_option(prompt="Password", help="Prompted when not given")
 def users_create(username, role, groups, break_glass, totp, password) -> None:
     """Create a local account."""
-    settings = load_settings()
+    settings = _settings()
     groups = _groups(settings, groups)
     with _sessions(settings)() as session:
         if session.get(db.User, username) is not None:
@@ -284,7 +297,7 @@ def users_create(username, role, groups, break_glass, totp, password) -> None:
 @click.option("--replace", is_flag=True, help="Drop the account's other roles first")
 def users_grant(username, role, groups, replace) -> None:
     """Give a local account a role, on every group or only some."""
-    settings = load_settings()
+    settings = _settings()
     groups = _groups(settings, groups)
     with _sessions(settings)() as session:
         if session.get(db.User, username) is None:
@@ -304,7 +317,7 @@ def users_grant(username, role, groups, replace) -> None:
 @click.password_option(prompt="New password", help="Prompted when not given")
 def users_set_password(username, password) -> None:
     """Set a password; this also lifts a lockout and ends open sessions."""
-    with _sessions(load_settings())() as session:
+    with _sessions(_settings())() as session:
         user = session.get(db.User, username)
         if user is None or user.source != "local":
             raise click.UsageError(f"no local user named {username}")
@@ -320,7 +333,7 @@ def users_set_password(username, password) -> None:
 @click.argument("username")
 def users_disable(username) -> None:
     """Stop an account signing in; its open sessions end on their next request."""
-    with _sessions(load_settings())() as session:
+    with _sessions(_settings())() as session:
         user = session.get(db.User, username)
         if user is None:
             raise click.UsageError(f"no user named {username}")
@@ -336,7 +349,7 @@ def users_sign_out(username) -> None:
     End an account's open sessions. An SSO user's roles are read at sign-in,
     so do this after changing their groups at the identity provider.
     """
-    with _sessions(load_settings())() as session:
+    with _sessions(_settings())() as session:
         if session.get(db.User, username) is None:
             raise click.UsageError(f"no user named {username}")
         sign_out_everywhere(session, username)
@@ -347,7 +360,7 @@ def users_sign_out(username) -> None:
 @users.command("list")
 def users_list() -> None:
     """List local and SSO accounts with their grants."""
-    with _sessions(load_settings())() as session:
+    with _sessions(_settings())() as session:
         for user in session.scalars(select(db.User).order_by(db.User.username)):
             grants = ", ".join(
                 grant.role + (f" in {'/'.join(grant.groups)}" if grant.groups else "")
@@ -387,7 +400,7 @@ def tokens() -> None:
 @click.option("--created-by", default="cli", help="Recorded as the token's creator")
 def tokens_create(name, role, groups, expires_in, created_by) -> None:
     """Create a token; it is shown once."""
-    settings = load_settings()
+    settings = _settings()
     if role == METRICS_ROLE and groups:
         raise click.UsageError("a metrics token reads the whole fleet; drop --group")
     groups = _groups(settings, groups)
@@ -424,7 +437,7 @@ def tokens_create(name, role, groups, expires_in, created_by) -> None:
 @click.argument("name")
 def tokens_revoke(name) -> None:
     """Revoke a token; integrations using it are refused at once."""
-    with _sessions(load_settings())() as session:
+    with _sessions(_settings())() as session:
         row = session.get(db.ApiToken, name)
         if row is None:
             raise click.UsageError(f"no token named {name}")
@@ -436,7 +449,7 @@ def tokens_revoke(name) -> None:
 @tokens.command("list")
 def tokens_list() -> None:
     """List tokens with their roles and expiry; never the tokens themselves."""
-    with _sessions(load_settings())() as session:
+    with _sessions(_settings())() as session:
         rows = session.scalars(select(db.ApiToken))
         for row in sorted(rows, key=lambda row: row.name):
             expires = row.expires_at.isoformat() if row.expires_at else "never"

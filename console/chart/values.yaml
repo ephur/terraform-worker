@@ -18,12 +18,38 @@ serviceAccount:
   # for IRSA, eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/console
   annotations: {}
 
-# The console keeps its projection in MySQL (or Postgres). The chart bundles
-# no database; give it a Secret holding the SQLAlchemy URL, such as
-# mysql+pymysql://console:password@db:3306/console
+# The console keeps its projection in MySQL (or Postgres); the chart bundles
+# no database. Its SQLAlchemy URL, such as
+# mysql+pymysql://console:password@db:3306/console, comes from secrets.database.
 database:
-  existingSecret: ""
-  key: database-url
+  # the URL without its password, when secrets.database.awsSecret holds it
+  url: ""
+
+# The console's secrets. Each comes from a Kubernetes Secret (existingSecret)
+# or an AWS Secrets Manager secret, by name or ARN (awsSecret), not both.
+# key is the Secret's key (default in each comment below), or the field of a
+# JSON Secrets Manager secret, such as password for an RDS-managed one
+# (default: the whole secret).
+secrets:
+  # region of awsSecret values named without an ARN; an ARN's own region
+  # always wins
+  awsRegion: ""
+  # existingSecret: the database URL (key database-url); awsSecret: its
+  # password, for database.url
+  database:
+    existingSecret: ""
+    awsSecret: ""
+    key: ""
+  # a long random string that signs session cookies (key secret-key)
+  sessionKey:
+    existingSecret: ""
+    awsSecret: ""
+    key: ""
+  # the OIDC client secret (key client-secret)
+  oidcClientSecret:
+    existingSecret: ""
+    awsSecret: ""
+    key: ""
 
 auth:
   # oidc: SSO plus local break-glass accounts; local: passwords only;
@@ -32,19 +58,12 @@ auth:
   allowNone: false
   # the URL people reach the console at; required for oidc
   publicUrl: ""
-  # signs session cookies; a Secret key holding a long random string
-  secretKey:
-    existingSecret: ""
-    key: secret-key
   # with oidc, only break-glass accounts may sign in with a password
   ssoEnforced: false
   sessionMaxAge: 28800
   oidc:
     issuer: ""
     clientId: ""
-    clientSecret:
-      existingSecret: ""
-      key: client-secret
     scopes: "openid profile email groups"
     groupsClaim: groups
     usernameClaim: preferred_username
@@ -71,6 +90,9 @@ awsProfiles:
   configKey: config
   credentialsKey: credentials
 
+# A base role assumed first; stores and the event reader start from it.
+awsRoleArn: ""
+
 reconcile:
   # inPod: every web replica reconciles on an interval, taking turns per
   # store; cronJob: web replicas only serve and a CronJob reconciles, one run
@@ -90,10 +112,11 @@ reconcile:
   resources: {}
 
 migrations:
-  # a pre-install and pre-upgrade Job runs `tfworker-console db upgrade`;
-  # turn it off to migrate another way. The console stays unready until the
-  # schema is at its head.
+  # a `migrate` init container on the web pods runs `tfworker-console db
+  # upgrade`; turn it off to migrate another way. The console stays unready
+  # until the schema is at its head.
   enabled: true
+  # the init container's own resources
   resources: {}
 
 # Event ingest from the sqs handler's CloudEvents (docs/console/events.md).
@@ -198,7 +221,7 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 # more TFWORKER_CONSOLE_* or other variables for every console container,
-# the migration Job included (PGSSLMODE, a CA bundle path, proxies)
+# the migrate init container included (PGSSLMODE, a CA bundle path, proxies)
 extraEnv: []
 # more volumes and mounts for every console container, such as a CA bundle
 extraVolumes: []
