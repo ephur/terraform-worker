@@ -31,8 +31,8 @@ database:
 # JSON Secrets Manager secret, such as password for an RDS-managed one
 # (default: the whole secret).
 secrets:
-  # region of the awsSecret values, when neither the AWS settings nor the
-  # secret's ARN gives it
+  # region of awsSecret values named without an ARN; an ARN's own region
+  # always wins
   awsRegion: ""
   # existingSecret: the database URL (key database-url); awsSecret: its
   # password, for database.url

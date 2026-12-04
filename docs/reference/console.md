@@ -23,7 +23,7 @@ from `values.yaml`; `extraEnv` sets the rest.
 | `TFWORKER_CONSOLE_DEMO` | boolean | `false` | Seed sample data into an empty database, so the console can be tried without any stores. |
 | `TFWORKER_CONSOLE_RECONCILE_INTERVAL` | number | `300` | Seconds between scheduled reconciles while serving; `0` turns them off. |
 | `TFWORKER_CONSOLE_AWS_ROLE_ARN` | string |  | Base role, assumed from the ambient credentials. Stores assume their `role_arn` from it and use it when they set no credentials, and so does the event queue reader. |
-| `TFWORKER_CONSOLE_SECRETS_REGION` | string |  | Region of the Secrets Manager secrets; the usual AWS region settings otherwise, or the region in a secret's ARN. |
+| `TFWORKER_CONSOLE_SECRETS_REGION` | string |  | Region of Secrets Manager secrets named without an ARN; the usual AWS region settings otherwise. An ARN's own region always wins. |
 | `TFWORKER_CONSOLE_EVENTS_QUEUE_URL` | string |  | SQS queue the worker's `sqs` handler sends CloudEvents to. When set, events are applied as they arrive. |
 | `TFWORKER_CONSOLE_EVENTS_ROLE_ARN` | string |  | Role to assume to read the queue; the base role or the ambient credentials otherwise. |
 | `TFWORKER_CONSOLE_EVENTS_REGION` | string |  | The queue's region, when its URL does not name one. |

@@ -69,8 +69,8 @@ class ConsoleSettings(BaseSettings):
     )
     secrets_region: Optional[str] = Field(
         None,
-        description="Region of the Secrets Manager secrets; the usual AWS region "
-        "settings otherwise, or the region in a secret's ARN.",
+        description="Region of Secrets Manager secrets named without an ARN; the "
+        "usual AWS region settings otherwise. An ARN's own region always wins.",
     )
     events_queue_url: Optional[str] = Field(
         None,

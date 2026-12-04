@@ -127,7 +127,7 @@ class TestReadSecret:
             ("plain", "password", "not a JSON object with a 'password' field"),
             ("rds", "missing", "not a JSON object with a 'missing' field"),
             ("binary", None, "has no string value"),
-            ("gone", None, "ResourceNotFoundException"),
+            ("gone", None, "ResourceNotFoundException: "),
         ],
     )
     def test_problems_name_the_setting_not_the_value(
@@ -135,7 +135,7 @@ class TestReadSecret:
     ):
         with pytest.raises(ConfigError) as e:
             aws.read_secret("DATABASE_PASSWORD_SECRET", secret_id, "us-east-1", key)
-        assert str(e.value) == (
+        assert str(e.value).startswith(
             f"TFWORKER_CONSOLE_DATABASE_PASSWORD_SECRET ({secret_id}): {message}"
         )
         assert "s3cret" not in str(e.value)
@@ -154,7 +154,16 @@ class TestReadSecret:
         made.session.return_value.client.assert_called_once_with("secretsmanager")
         client.get_secret_value.assert_called_once_with(SecretId=ARN)
         aws.read_secret("X", ARN, "us-west-2")
+        made.session.assert_called_with("eu-west-1")
+        aws.read_secret("X", "named", "us-west-2")
         made.session.assert_called_with("us-west-2")
+
+    @pytest.mark.parametrize(
+        "secret_id", ["arn:aws:secretsmanager", "arn:aws:secretsmanager::1:secret:x"]
+    )
+    def test_malformed_arn(self, secret_id):
+        with pytest.raises(ConfigError, match="not a Secrets Manager ARN"):
+            aws.read_secret("X", secret_id, None)
 
     def test_botocore_errors(self, mocker):
         made = mocker.patch.object(aws, "_sessions", mock.Mock(spec=AwsSessions))

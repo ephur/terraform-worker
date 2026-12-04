@@ -103,13 +103,20 @@ def read_secret(
     secret. A failure is a ConfigError naming the setting, never the value.
     """
     where = f"{ENV_PREFIX}{variable} ({secret_id})"
-    if not region and secret_id.startswith("arn:"):
-        region = secret_id.split(":")[3] or None
+    if secret_id.startswith("arn:"):
+        # arn:partition:secretsmanager:region:account:secret:name
+        parts = secret_id.split(":")
+        if len(parts) < 7 or not parts[3]:
+            raise ConfigError(f"{where}: not a Secrets Manager ARN")
+        region = parts[3]
     try:
         client = sessions().session(region).client("secretsmanager")
         value = client.get_secret_value(SecretId=secret_id).get("SecretString")
     except ClientError as e:
-        raise ConfigError(f"{where}: {e.response['Error']['Code']}") from None
+        error = e.response["Error"]
+        raise ConfigError(
+            f"{where}: {error['Code']}: {error.get('Message', '')}"
+        ) from None
     except BotoCoreError as e:
         raise ConfigError(f"{where}: {e}") from None
     if value is None:

@@ -30,15 +30,46 @@ class TestPassword:
 
     def test_read_again_at_most_once_a_minute(self):
         now = [0.0]
-        read = mock.Mock(side_effect=["old", "new", "newer"])
+        read = mock.Mock(side_effect=["old", "new"])
         password = Password(read, clock=lambda: now[0])
         password.current()
         now[0] = 59.0
-        assert password.reread() is False
+        assert password.reread("old") is False
         now[0] = 60.0
-        assert password.reread() is True
+        assert password.reread("old") is True
         assert password.current() == "new"
         assert read.call_count == 2
+
+    def test_unchanged_after_reading_again(self):
+        password = Password(mock.Mock(return_value="same"), clock=lambda: 60.0)
+        password._read_at = -60.0
+        password._value = "same"
+        assert password.reread("same") is False
+
+    def test_another_thread_already_read_a_newer_one(self):
+        read = mock.Mock(side_effect=["old", "new"])
+        now = [0.0]
+        password = Password(read, clock=lambda: now[0])
+        password.current()
+        now[0] = 60.0
+        assert password.reread("old") is True
+        # a connect that failed with "old" at the same time retries without a read
+        assert password.reread("old") is True
+        assert read.call_count == 2
+
+    def test_a_failed_read_is_throttled_too(self):
+        now = [0.0]
+        read = mock.Mock(side_effect=["old", ConfigError("denied"), "new"])
+        password = Password(read, clock=lambda: now[0])
+        password.current()
+        now[0] = 60.0
+        with pytest.raises(ConfigError):
+            password.reread("old")
+        now[0] = 119.0
+        assert password.reread("old") is False
+        now[0] = 120.0
+        assert password.reread("old") is True
+        assert read.call_count == 3
 
 
 class TestEngineFrom:
@@ -87,6 +118,22 @@ class TestConnect:
             mock.call("a", password="old"),
             mock.call("a", password="new"),
         ]
+        password.reread.assert_called_once_with("old")
+
+    def test_a_failed_read_keeps_the_database_error(self, caplog):
+        password = mock.Mock(spec=Password)
+        password.current.return_value = "p"
+        password.reread.side_effect = ConfigError("X (db): AccessDeniedException: no")
+        error = DbapiError("access denied")
+        made = dialect(error)
+        with pytest.raises(DbapiError) as raised:
+            self.connect(password)(made, None, [], {})
+        assert raised.value is error
+        (record,) = caplog.records
+        assert record.getMessage() == (
+            "could not read the database password again: "
+            "X (db): AccessDeniedException: no"
+        )
 
     def test_not_retried_when_just_read(self):
         password = mock.Mock(spec=Password)

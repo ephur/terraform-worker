@@ -268,6 +268,7 @@ class TestCredentials:
 
     def test_secrets_manager(self):
         objects = render(
+            serviceAccount={"create": False, "name": "console"},
             database={"url": "mysql+pymysql://console@db/console"},
             secrets={
                 "awsRegion": "eu-west-1",
@@ -300,7 +301,7 @@ class TestCredentials:
         assert "TFWORKER_CONSOLE_SECRET_KEY" not in values
         assert "TFWORKER_CONSOLE_OIDC_CLIENT_SECRET" not in values
         migrate = pods(objects)["migrate"][1]["spec"]
-        assert migrate["serviceAccountName"] == "t-tfworker-console"
+        assert migrate["serviceAccountName"] == "console"
 
     def test_existing_secret_keys(self):
         values = env(
@@ -324,6 +325,13 @@ class TestCredentials:
         cron = objects[("CronJob", "t-tfworker-console-reconcile")]
         job = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]
         assert env(job["containers"][0])["AWS_CONFIG_FILE"] == "/aws/config"
+        migrate = pods(objects)["migrate"][1]["spec"]
+        assert env(migrate["containers"][0])["AWS_CONFIG_FILE"] == "/aws/config"
+        assert {"name": "aws", "mountPath": "/aws", "readOnly": True} in migrate[
+            "containers"
+        ][0]["volumeMounts"]
+        volumes = {v["name"]: v for v in migrate["volumes"]}
+        assert volumes["aws"]["secret"]["secretName"] == "aws-profiles"
 
 
 class TestReconcile:
@@ -616,11 +624,18 @@ class TestRefused:
             ),
             (
                 {"database": {"url": "mysql://db/c"}},
-                "set one of secrets.database.existingSecret",
+                "secrets.database.awsSecret and database.url go together",
             ),
             (
                 {"secrets": {"database": {"existingSecret": "", "awsSecret": "db"}}},
-                "secrets.database.awsSecret needs database.url",
+                "secrets.database.awsSecret and database.url go together",
+            ),
+            (
+                {
+                    "database": {"url": "mysql://db/c"},
+                    "secrets": {"database": {"existingSecret": "", "awsSecret": "db"}},
+                },
+                "create it beforehand and set serviceAccount.create=false",
             ),
             (
                 {"secrets": {"database": {"awsSecret": "db"}}},

@@ -72,11 +72,14 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{/* Refuse settings the console would refuse, before anything is installed. */}}
 {{- define "console.validate" -}}
 {{- $database := include "console.secret" (list . "database") | fromJson -}}
-{{- if and $database.awsSecret (not .Values.database.url) -}}
-{{- fail "secrets.database.awsSecret needs database.url, the URL without its password" -}}
+{{- if ne (empty $database.awsSecret) (empty .Values.database.url) -}}
+{{- fail "secrets.database.awsSecret and database.url go together: the URL without its password, and the secret holding it; put a whole URL in a Kubernetes Secret (secrets.database.existingSecret)" -}}
 {{- end -}}
-{{- if eq (empty $database.existingSecret) (empty .Values.database.url) -}}
-{{- fail "set one of secrets.database.existingSecret (a Secret holding the database URL) or database.url" -}}
+{{- if and $database.awsSecret .Values.serviceAccount.create .Values.migrations.enabled -}}
+{{- fail "with secrets.database.awsSecret the migration Job reads the password as the chart's service account, which a first install hasn't created yet: create it beforehand and set serviceAccount.create=false, or migrations.enabled=false" -}}
+{{- end -}}
+{{- if eq (empty $database.existingSecret) (empty $database.awsSecret) -}}
+{{- fail "set one of secrets.database.existingSecret (a Secret holding the database URL) or secrets.database.awsSecret" -}}
 {{- end -}}
 {{- $mode := .Values.auth.mode -}}
 {{- if not (has $mode (list "oidc" "local" "none")) -}}
@@ -180,9 +183,39 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 - name: TFWORKER_CONSOLE_SECRETS_REGION
   value: {{ . | quote }}
 {{- end }}
+{{- end -}}
+
+{{- define "console.awsEnv" -}}
 {{- with .Values.awsRoleArn }}
 - name: TFWORKER_CONSOLE_AWS_ROLE_ARN
   value: {{ . | quote }}
+{{- end }}
+{{- if .Values.awsProfiles.existingSecret }}
+- name: AWS_CONFIG_FILE
+  value: /aws/config
+- name: AWS_SHARED_CREDENTIALS_FILE
+  value: /aws/credentials
+{{- end }}
+{{- end -}}
+
+{{- define "console.awsVolume" -}}
+{{- if .Values.awsProfiles.existingSecret }}
+- name: aws
+  secret:
+    secretName: {{ .Values.awsProfiles.existingSecret }}
+    items:
+      - key: {{ .Values.awsProfiles.configKey }}
+        path: config
+      - key: {{ .Values.awsProfiles.credentialsKey }}
+        path: credentials
+{{- end }}
+{{- end -}}
+
+{{- define "console.awsVolumeMount" -}}
+{{- if .Values.awsProfiles.existingSecret }}
+- name: aws
+  mountPath: /aws
+  readOnly: true
 {{- end }}
 {{- end -}}
 
@@ -192,12 +225,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 - name: TFWORKER_CONSOLE_{{ index . 2 }}
   value: /config/{{ index . 0 }}/{{ index . 0 }}
 {{- end }}
-{{- if .Values.awsProfiles.existingSecret }}
-- name: AWS_CONFIG_FILE
-  value: /aws/config
-- name: AWS_SHARED_CREDENTIALS_FILE
-  value: /aws/credentials
-{{- end }}
+{{- include "console.awsEnv" . }}
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}
@@ -215,16 +243,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
       - key: {{ index . 0 }}
         path: {{ index . 0 }}
 {{- end }}
-{{- if .Values.awsProfiles.existingSecret }}
-- name: aws
-  secret:
-    secretName: {{ .Values.awsProfiles.existingSecret }}
-    items:
-      - key: {{ .Values.awsProfiles.configKey }}
-        path: config
-      - key: {{ .Values.awsProfiles.credentialsKey }}
-        path: credentials
-{{- end }}
+{{- include "console.awsVolume" . }}
 {{- with .Values.extraVolumes }}
 {{ toYaml . }}
 {{- end }}
@@ -238,11 +257,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
   mountPath: /config/{{ index . 0 }}
   readOnly: true
 {{- end }}
-{{- if .Values.awsProfiles.existingSecret }}
-- name: aws
-  mountPath: /aws
-  readOnly: true
-{{- end }}
+{{- include "console.awsVolumeMount" . }}
 {{- with .Values.extraVolumeMounts }}
 {{ toYaml . }}
 {{- end }}

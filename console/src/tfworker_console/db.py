@@ -6,6 +6,7 @@ any time. A state's identity is store + deployment + definition, where the
 deployment is the prefix segment its state lives under.
 """
 
+import logging
 import threading
 import time
 from datetime import datetime
@@ -31,6 +32,8 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sess
 from . import aws
 from .settings import ConfigError, ConsoleSettings
 from .sqltypes import KeyString, Timestamp
+
+log = logging.getLogger(__name__)
 
 
 class Base(DeclarativeBase):
@@ -358,17 +361,20 @@ class Password:
                 self._fetch()
             return self._value
 
-    def reread(self) -> bool:
-        """Read it again unless it was read recently; True when it was."""
+    def reread(self, used: str) -> bool:
+        """After ``used`` failed: True when there is a different password to retry with."""
         with self._lock:
-            if self._clock() - self._read_at < self.REREAD_SECONDS:
-                return False
-            self._fetch()
-            return True
+            if (
+                self._value == used
+                and self._clock() - self._read_at >= self.REREAD_SECONDS
+            ):
+                self._fetch()
+            return self._value != used
 
     def _fetch(self) -> None:
-        self._value = self._read()
+        # the attempt counts even when the read fails, so failures stay throttled
         self._read_at = self._clock()
+        self._value = self._read()
 
 
 def engine_from(settings: ConsoleSettings) -> Engine:
@@ -422,12 +428,17 @@ def engine_for(url: str, password: Optional[Password] = None) -> Engine:
 
 def _with_password(password: Password):
     def connect(dialect, _record, cargs, cparams):
-        cparams["password"] = password.current()
+        used = cparams["password"] = password.current()
         try:
             return dialect.connect(*cargs, **cparams)
         except dialect.loaded_dbapi.Error:
-            # perhaps rotated: read it again and retry once
-            if not password.reread():
+            # perhaps rotated: retry once with a newer password, if there is one
+            try:
+                retry = password.reread(used)
+            except ConfigError as e:
+                log.warning(f"could not read the database password again: {e}")
+                retry = False
+            if not retry:
                 raise
             cparams["password"] = password.current()
             return dialect.connect(*cargs, **cparams)
