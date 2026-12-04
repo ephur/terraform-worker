@@ -198,13 +198,24 @@ def test_waiting_for_the_migration_lock_times_out(monkeypatch):  # pragma: no co
         Base.metadata.drop_all(connection)
         connection.execute(text("DROP TABLE IF EXISTS alembic_version"))
     monkeypatch.setattr(migrate, "MIGRATION_LOCK_TIMEOUT", 1)
+    postgres = engine.dialect.name == "postgresql"
+    key = {"key": migrate.MIGRATION_LOCK}
+    waiting = engine_for(url)
+    # a session lock outlives a pooled connection, so release it and close both
     with engine.connect() as holder:
-        if holder.dialect.name == "postgresql":
-            holder.execute(
-                text("SELECT pg_advisory_lock(:key)"), {"key": migrate.MIGRATION_LOCK}
-            )
+        if postgres:
+            holder.execute(text("SELECT pg_advisory_lock(:key)"), key)
         else:
             holder.execute(text(f"SELECT GET_LOCK({migrate._MYSQL_LOCK_NAME}, 0)"))
         holder.commit()
-        with pytest.raises(migrate.MigrationError, match="timed out waiting"):
-            migrate.upgrade(engine_for(url))
+        try:
+            with pytest.raises(migrate.MigrationError, match="timed out waiting"):
+                migrate.upgrade(waiting)
+        finally:
+            if postgres:
+                holder.execute(text("SELECT pg_advisory_unlock(:key)"), key)
+            else:
+                holder.execute(text(f"SELECT RELEASE_LOCK({migrate._MYSQL_LOCK_NAME})"))
+            holder.commit()
+    waiting.dispose()
+    engine.dispose()
