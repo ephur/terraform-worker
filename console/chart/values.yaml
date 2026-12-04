@@ -112,6 +112,10 @@ migrations:
   # turn it off to migrate another way. The console stays unready until the
   # schema is at its head.
   enabled: true
+  # replace the Job's Helm hook annotations, such as with an Argo CD Sync hook
+  # in a sync wave after the service account; the Job then runs as the
+  # chart's service account (docs/console/install.md#helm-chart)
+  annotations: {}
   resources: {}
 
 # Event ingest from the sqs handler's CloudEvents (docs/console/events.md).

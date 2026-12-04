@@ -9,11 +9,15 @@ metadata:
     {{- . | nindent 4 }}
     {{- end }}
   annotations:
+    {{- with .Values.migrations.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- else }}
     # before the new pods start, so they come up ready on the new schema;
     # pods of the last release turn unready until they are replaced
     "helm.sh/hook": pre-install,pre-upgrade
     "helm.sh/hook-weight": "0"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    {{- end }}
 spec:
   backoffLimit: 1
   template:
@@ -30,9 +34,8 @@ spec:
       {{- end }}
     spec:
       restartPolicy: Never
-      # the chart's service account does not exist yet on a first install, so
-      # it is used only when it was made elsewhere or AWS holds the password
-      {{- if or (not .Values.serviceAccount.create) (include "console.secret" (list . "database") | fromJson).awsSecret }}
+      # as a pre-install hook it runs before the chart's service account exists
+      {{- if or (not .Values.serviceAccount.create) .Values.migrations.annotations }}
       serviceAccountName: {{ include "console.serviceAccountName" . }}
       {{- end }}
       automountServiceAccountToken: false

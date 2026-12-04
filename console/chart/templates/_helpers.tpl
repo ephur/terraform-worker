@@ -75,8 +75,8 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if ne (empty $database.awsSecret) (empty .Values.database.url) -}}
 {{- fail "secrets.database.awsSecret and database.url go together: the URL without its password, and the secret holding it; put a whole URL in a Kubernetes Secret (secrets.database.existingSecret)" -}}
 {{- end -}}
-{{- if and $database.awsSecret .Values.serviceAccount.create .Values.migrations.enabled -}}
-{{- fail "with secrets.database.awsSecret the migration Job reads the password as the chart's service account, which a first install hasn't created yet: create it beforehand and set serviceAccount.create=false, or migrations.enabled=false" -}}
+{{- if and $database.awsSecret .Values.serviceAccount.create .Values.migrations.enabled (not .Values.migrations.annotations) -}}
+{{- fail "with secrets.database.awsSecret the migration Job reads the password as the chart's service account, which a pre-install hook runs before: create it beforehand and set serviceAccount.create=false, set migrations.annotations to run the Job after it, or migrations.enabled=false" -}}
 {{- end -}}
 {{- if eq (empty $database.existingSecret) (empty $database.awsSecret) -}}
 {{- fail "set one of secrets.database.existingSecret (a Secret holding the database URL) or secrets.database.awsSecret" -}}

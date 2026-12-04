@@ -383,6 +383,21 @@ class TestMigrations:
         assert job["serviceAccountName"] == "console"
         assert web(objects)["serviceAccountName"] == "console"
 
+    def test_annotations(self):
+        annotations = {
+            "argocd.argoproj.io/hook": "Sync",
+            "argocd.argoproj.io/sync-wave": "-1",
+        }
+        objects = render(
+            database={"url": "mysql+pymysql://console@db/console"},
+            secrets={"database": {"existingSecret": "", "awsSecret": "console/db"}},
+            migrations={"annotations": annotations},
+        )
+        job = objects[("Job", "t-tfworker-console-migrate")]
+        assert job["metadata"]["annotations"] == annotations
+        spec = job["spec"]["template"]["spec"]
+        assert spec["serviceAccountName"] == "t-tfworker-console"
+
     def test_off(self):
         objects = render(migrations={"enabled": False})
         assert ("Job", "t-tfworker-console-migrate") not in objects
@@ -635,7 +650,7 @@ class TestRefused:
                     "database": {"url": "mysql://db/c"},
                     "secrets": {"database": {"existingSecret": "", "awsSecret": "db"}},
                 },
-                "create it beforehand and set serviceAccount.create=false",
+                "set migrations.annotations to run the Job after it",
             ),
             (
                 {"secrets": {"database": {"awsSecret": "db"}}},
