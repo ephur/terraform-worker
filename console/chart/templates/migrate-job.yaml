@@ -30,9 +30,9 @@ spec:
       {{- end }}
     spec:
       restartPolicy: Never
-      # the chart's service account does not exist yet on a first install,
-      # and migrating needs only the database
-      {{- if not .Values.serviceAccount.create }}
+      # the chart's service account does not exist yet on a first install, so
+      # it is used only when it was made elsewhere or AWS holds the password
+      {{- if or (not .Values.serviceAccount.create) (include "console.secret" (list . "database") | fromJson).awsSecret }}
       serviceAccountName: {{ include "console.serviceAccountName" . }}
       {{- end }}
       automountServiceAccountToken: false
@@ -43,11 +43,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: ["db", "upgrade"]
           env:
-            - name: TFWORKER_CONSOLE_DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.database.existingSecret }}
-                  key: {{ .Values.database.key }}
+            {{- include "console.databaseEnv" . | nindent 12 }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

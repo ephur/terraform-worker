@@ -4,9 +4,11 @@ The console's AWS sessions.
 Every AWS call starts from one place: the ambient credentials, or with a base
 role (``TFWORKER_CONSOLE_AWS_ROLE_ARN``), that role assumed from them. Stores
 assume their ``role_arn`` from it, and stores without credentials and the
-event queue reader use it directly.
+event queue reader use it directly. Secrets Manager values are read with the
+same sessions.
 """
 
+import json
 from typing import Optional
 
 import boto3
@@ -17,6 +19,9 @@ from botocore.credentials import (
     CredentialResolver,
     DeferredRefreshableCredentials,
 )
+from botocore.exceptions import BotoCoreError, ClientError
+
+from .settings import ENV_PREFIX, ConfigError, ConsoleSettings
 
 
 class AwsSessions:
@@ -88,3 +93,48 @@ def configure(role_arn: Optional[str]) -> None:
 def sessions() -> AwsSessions:
     """The process's sessions, as :func:`configure` last set them."""
     return _sessions
+
+
+def read_secret(
+    variable: str, secret_id: str, region: Optional[str], key: Optional[str] = None
+) -> str:
+    """
+    A Secrets Manager secret's string, or with ``key`` that field of a JSON
+    secret. A failure is a ConfigError naming the setting, never the value.
+    """
+    where = f"{ENV_PREFIX}{variable} ({secret_id})"
+    if not region and secret_id.startswith("arn:"):
+        region = secret_id.split(":")[3] or None
+    try:
+        client = sessions().session(region).client("secretsmanager")
+        value = client.get_secret_value(SecretId=secret_id).get("SecretString")
+    except ClientError as e:
+        raise ConfigError(f"{where}: {e.response['Error']['Code']}") from None
+    except BotoCoreError as e:
+        raise ConfigError(f"{where}: {e}") from None
+    if value is None:
+        raise ConfigError(f"{where}: has no string value")
+    if key is None:
+        return value
+    try:
+        field = json.loads(value)[key]
+    except (ValueError, TypeError, KeyError):
+        raise ConfigError(f"{where}: not a JSON object with a {key!r} field") from None
+    if not isinstance(field, str):
+        raise ConfigError(f"{where}: {key!r} is not a string")
+    return field
+
+
+def with_secrets(settings: ConsoleSettings) -> ConsoleSettings:
+    """The settings with values named by its ``*_secret`` settings read from Secrets Manager."""
+    update = {}
+    for name in ("secret_key", "oidc_client_secret"):
+        secret_id = getattr(settings, f"{name}_secret")
+        if secret_id:
+            update[name] = read_secret(
+                f"{name}_secret".upper(),
+                secret_id,
+                settings.secrets_region,
+                getattr(settings, f"{name}_field"),
+            )
+    return settings.model_copy(update=update) if update else settings

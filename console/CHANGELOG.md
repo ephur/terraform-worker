@@ -1,7 +1,11 @@
 # Unreleased
 
+## Breaking changes
+- The chart's secrets live in one `secrets` section (#353): `secrets.database`, `secrets.sessionKey` and `secrets.oidcClientSecret` each take a Kubernetes Secret (`existingSecret`) or a Secrets Manager secret (`awsSecret`), with `key` naming the Secret's key or the JSON field, and `secrets.awsRegion`. With `secrets.database.awsSecret`, `database.url` gives the URL without its password, and the migration Job runs as the chart's service account. They replace `database.existingSecret` and `database.key`, `auth.secretKey` and `auth.oidc.clientSecret`, which are removed: move those values under `secrets`.
+
 ## Features
 - A base role for the console's AWS access (#351). `TFWORKER_CONSOLE_AWS_ROLE_ARN` (`awsRoleArn` in the chart) names a role the console assumes from its ambient credentials before anything else. Stores with a `role_arn` assume it from the base role, stores without credentials use the base role, and the event queue reader starts from it the same way; a store's `profile` never uses it. botocore assumes the base role again before its credentials expire, so clients held across a long reconcile or by the event reader keep working. On EKS, an IRSA role that may only assume a working role can now reach read roles that trust the working role, with only a `role_arn` on each store and no AWS config file.
+- Secrets from AWS Secrets Manager (#353). `TFWORKER_CONSOLE_DATABASE_PASSWORD_SECRET` names a secret holding the database password, used with a `TFWORKER_CONSOLE_DATABASE_URL` that leaves it out; it is read when a connection opens and again, at most once a minute, after a connection fails, so a rotated password is picked up without a restart. `TFWORKER_CONSOLE_SECRET_KEY_SECRET` and `TFWORKER_CONSOLE_OIDC_CLIENT_SECRET_SECRET` read the session key and OIDC client secret at startup. For a JSON secret, such as an RDS-managed one, the matching `_FIELD` setting names the field to read. Secrets are read with the console's AWS sessions, through the base role when one is set, in `TFWORKER_CONSOLE_SECRETS_REGION`, the secret ARN's region, or the usual AWS region. A secret that can't be read is a configuration error naming the setting, never the value.
 
 # 1.0.0 (2026-12-03)
 

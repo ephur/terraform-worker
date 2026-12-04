@@ -18,12 +18,38 @@ serviceAccount:
   # for IRSA, eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/console
   annotations: {}
 
-# The console keeps its projection in MySQL (or Postgres). The chart bundles
-# no database; give it a Secret holding the SQLAlchemy URL, such as
-# mysql+pymysql://console:password@db:3306/console
+# The console keeps its projection in MySQL (or Postgres); the chart bundles
+# no database. Its SQLAlchemy URL, such as
+# mysql+pymysql://console:password@db:3306/console, comes from secrets.database.
 database:
-  existingSecret: ""
-  key: database-url
+  # the URL without its password, when secrets.database.awsSecret holds it
+  url: ""
+
+# The console's secrets. Each comes from a Kubernetes Secret (existingSecret)
+# or an AWS Secrets Manager secret, by name or ARN (awsSecret), not both.
+# key is the Secret's key (default in each comment below), or the field of a
+# JSON Secrets Manager secret, such as password for an RDS-managed one
+# (default: the whole secret).
+secrets:
+  # region of the awsSecret values, when neither the AWS settings nor the
+  # secret's ARN gives it
+  awsRegion: ""
+  # existingSecret: the database URL (key database-url); awsSecret: its
+  # password, for database.url
+  database:
+    existingSecret: ""
+    awsSecret: ""
+    key: ""
+  # a long random string that signs session cookies (key secret-key)
+  sessionKey:
+    existingSecret: ""
+    awsSecret: ""
+    key: ""
+  # the OIDC client secret (key client-secret)
+  oidcClientSecret:
+    existingSecret: ""
+    awsSecret: ""
+    key: ""
 
 auth:
   # oidc: SSO plus local break-glass accounts; local: passwords only;
@@ -32,19 +58,12 @@ auth:
   allowNone: false
   # the URL people reach the console at; required for oidc
   publicUrl: ""
-  # signs session cookies; a Secret key holding a long random string
-  secretKey:
-    existingSecret: ""
-    key: secret-key
   # with oidc, only break-glass accounts may sign in with a password
   ssoEnforced: false
   sessionMaxAge: 28800
   oidc:
     issuer: ""
     clientId: ""
-    clientSecret:
-      existingSecret: ""
-      key: client-secret
     scopes: "openid profile email groups"
     groupsClaim: groups
     usernameClaim: preferred_username

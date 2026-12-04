@@ -10,6 +10,7 @@ import click
 import pyotp
 import uvicorn
 from sqlalchemy import select
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
 from tfworker.util.duration import parse_duration
 from uvicorn.config import STARTUP_FAILURE
@@ -25,7 +26,7 @@ from .auth import (
     new_totp_secret,
     token_hash,
 )
-from .db import engine_for, session_factory
+from .db import engine_from, session_factory
 from .groups import load_groups
 from .migrate import upgrade
 from .reconcile import Reconciler
@@ -131,10 +132,11 @@ def serve(host, port, reload, demo) -> None:
         sys.exit(STARTUP_FAILURE)
 
 
-def _database_url(settings: ConsoleSettings) -> str:
+def _engine(settings: ConsoleSettings) -> Engine:
     if not settings.database_url:
         raise ConfigError("set TFWORKER_CONSOLE_DATABASE_URL")
-    return settings.database_url
+    aws.configure(settings.aws_role_arn)
+    return engine_from(settings)
 
 
 @main.group("db")
@@ -145,7 +147,7 @@ def database() -> None:
 @database.command("upgrade")
 def db_upgrade() -> None:
     """Create or migrate the database schema."""
-    upgrade(engine_for(_database_url(load_settings())))
+    upgrade(_engine(load_settings()))
     click.echo("database is up to date")
 
 
@@ -164,14 +166,13 @@ def reconcile(stores, rebuild) -> None:
         log.warning("TFWORKER_CONSOLE_STORES_FILE is not set; nothing to reconcile")
         click.echo("[]")
         return
-    aws.configure(settings.aws_role_arn)
     configured = load_stores(settings.stores_file)
     unknown = sorted(set(stores) - {store.name for store in configured})
     if unknown:
         raise click.UsageError(f"unknown store: {', '.join(unknown)}")
     reconciler = Reconciler(
         configured,
-        session_factory(engine_for(_database_url(settings))),
+        session_factory(_engine(settings)),
         groups=load_groups(settings.groups_file),
     )
     if rebuild:
@@ -189,7 +190,7 @@ def reconcile(stores, rebuild) -> None:
 
 
 def _sessions(settings: ConsoleSettings):
-    return session_factory(engine_for(_database_url(settings)))
+    return session_factory(_engine(settings))
 
 
 def _now() -> datetime:

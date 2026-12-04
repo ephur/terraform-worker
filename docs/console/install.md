@@ -45,6 +45,18 @@ Stores with a `role_arn` assume it from those credentials. Temporary credentials
 
 For anything shared, turn sign-in on and point `TFWORKER_CONSOLE_DATABASE_URL` at MySQL 8 (Aurora MySQL included), for example `mysql+pymysql://console@db/console`. Postgres works too, with `postgresql+psycopg://console@db/console`. The image ships both drivers. With `TFWORKER_CONSOLE_AUTO_MIGRATE=true` (the image's default) each replica migrates at startup, taking turns on a database lock (`GET_LOCK` on MySQL, an advisory lock on Postgres). To migrate as a separate rollout step, set it to `false` and run `tfworker-console db upgrade` first.
 
+### Secrets from AWS Secrets Manager
+
+The console can read its secrets from AWS Secrets Manager itself, with the same AWS credentials as its stores, including a [base role](stores.md#a-base-role):
+
+| Setting | Read |
+| --- | --- |
+| `TFWORKER_CONSOLE_DATABASE_PASSWORD_SECRET` | The database password, used with a `TFWORKER_CONSOLE_DATABASE_URL` that leaves it out. |
+| `TFWORKER_CONSOLE_SECRET_KEY_SECRET` | The session key, in place of `TFWORKER_CONSOLE_SECRET_KEY`. |
+| `TFWORKER_CONSOLE_OIDC_CLIENT_SECRET_SECRET` | The OIDC client secret, in place of `TFWORKER_CONSOLE_OIDC_CLIENT_SECRET`. |
+
+Each names a secret by name or ARN. For a JSON secret, the matching `_FIELD` setting (`TFWORKER_CONSOLE_DATABASE_PASSWORD_FIELD`, `TFWORKER_CONSOLE_SECRET_KEY_FIELD`, `TFWORKER_CONSOLE_OIDC_CLIENT_SECRET_FIELD`) names the field to read, such as `password` for an RDS-managed secret; unset, the whole secret is the value. Secrets are read in the region of `TFWORKER_CONSOLE_SECRETS_REGION`, the ARN, or the usual AWS settings. The session key and client secret are read at startup. The database password is read when a connection opens and again, at most once a minute, after a connection fails, so a rotated password is picked up without a restart. Reading needs `secretsmanager:GetSecretValue` on each secret, and `kms:Decrypt` on its key when it uses a customer managed key.
+
 On MySQL, the console creates its tables with `utf8mb4` and the `utf8mb4_bin` collation, whatever the database's default is, so names that differ only in case stay distinct.
 
 There are no down-migrations. Once an upgrade has migrated, the previous release's pods can't turn ready again (see [Probes](#probes)), so `helm rollback`, or a failed `helm upgrade --atomic` rolling itself back, leaves the console unready across a migration. Back up the database before an upgrade that migrates, and recover by rolling forward or restoring the backup. On MySQL this matters more: its schema changes commit as they run, so a migration that fails partway leaves the changes it made, and the next start fails until the backup is restored. On Postgres a failed upgrade rolls back whole.
@@ -74,18 +86,19 @@ A values file for SSO, with stores read through IRSA:
 image:
   repository: registry.example.com/tfworker-console
   tag: 1.0.0
-database:
-  existingSecret: console-db
+secrets:
+  database:
+    existingSecret: console-db
+  sessionKey:
+    existingSecret: console-session
+  oidcClientSecret:
+    existingSecret: console-oidc
 auth:
   mode: oidc
   publicUrl: https://console.example.com
-  secretKey:
-    existingSecret: console-session
   oidc:
     issuer: https://sso.example.com
     clientId: console
-    clientSecret:
-      existingSecret: console-oidc
   roles:
     role_mappings:
       - claim: platform
@@ -114,6 +127,7 @@ Then create the first admin from a pod, as the install notes show:
 [`values.yaml`](../../console/chart/values.yaml) documents every value. The ones that need explaining:
 
 - **Config files.** `stores`, `groups` and `auth.roles` take the file's YAML inline, rendered into a ConfigMap; changing one rolls the pods. Or name your own ConfigMap with `storesConfigMap`, `groupsConfigMap` or `auth.rolesConfigMap`, holding `stores.yaml`, `groups.yaml` or `roles.yaml`. The chart can't see changes to your own ConfigMap: the next reconcile CronJob picks them up, but restart the web pods (`kubectl rollout restart`).
+- **Secrets.** `secrets.database`, `secrets.sessionKey` and `secrets.oidcClientSecret` each take a Kubernetes Secret (`existingSecret`) or an AWS Secrets Manager secret (`awsSecret`, by name or ARN). `key` is the Secret's key, defaulting to `database-url`, `secret-key` and `client-secret`, or the field of a JSON Secrets Manager secret. The database's Kubernetes Secret holds the whole URL; its Secrets Manager secret holds only the password, for `database.url`. `secrets.awsRegion` sets the region of the Secrets Manager secrets. See [Secrets from AWS Secrets Manager](#secrets-from-aws-secrets-manager). With `secrets.database.awsSecret`, the migration Job runs as the chart's service account to read the password; that account doesn't exist yet when the Job runs on a first install, so create it beforehand and set `serviceAccount.create: false`. The migration Job then runs as the chart's service account to read the password. That account doesn't exist yet when the Job runs on a first install, so create it beforehand and set `serviceAccount.create: false`.
 - **AWS credentials.** Use IRSA (annotate the service account), or put an AWS `config` and `credentials` file in a Secret named by `awsProfiles.existingSecret`, mounted read-only, and name the profile in the stores file. `awsRoleArn` sets a [base role](stores.md#a-base-role) that stores and the event reader assume their roles from.
 - **Migrations.** A `pre-install,pre-upgrade` hook Job runs `tfworker-console db upgrade` before the new pods start, and the pods never migrate themselves. With `migrations.enabled=false`, migrate another way; the pods stay unready until you do. See [The database](#the-database) before rolling back across a migration, `--atomic` included.
 - **Reconciling.** With `reconcile.mode: cronJob` (the default) the web pods only serve, and a CronJob runs `tfworker-console reconcile` on `reconcile.schedule`, never twice at once. A run is skipped if it can't start within `reconcile.startingDeadlineSeconds` and stopped after `reconcile.activeDeadlineSeconds`. With `inPod`, every replica reconciles every `reconcile.interval` seconds, taking turns per store, so S3 cost grows with replicas.

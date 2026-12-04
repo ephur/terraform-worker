@@ -29,6 +29,19 @@ class ConsoleSettings(BaseSettings):
         "`mysql+pymysql://console@db/console`, "
         "`postgresql+psycopg://console@db/console` or `sqlite:////data/console.db`.",
     )
+    database_password_secret: Optional[str] = Field(
+        None,
+        description="Secrets Manager secret (name or ARN) holding the database "
+        "password, used in place of one in the URL. It is read when a connection "
+        "opens, and again after a connection fails, so a rotated password is "
+        "picked up without a restart.",
+    )
+    database_password_field: Optional[str] = Field(
+        None,
+        description="Field of a JSON `database_password_secret` holding the "
+        "password, such as `password` for an RDS-managed secret; unset, the whole "
+        "secret is the password.",
+    )
     stores_file: Optional[str] = Field(
         None, description="YAML file listing the backend stores to read."
     )
@@ -53,6 +66,11 @@ class ConsoleSettings(BaseSettings):
         description="Base role, assumed from the ambient credentials. Stores assume "
         "their `role_arn` from it and use it when they set no credentials, and "
         "so does the event queue reader.",
+    )
+    secrets_region: Optional[str] = Field(
+        None,
+        description="Region of the Secrets Manager secrets; the usual AWS region "
+        "settings otherwise, or the region in a secret's ARN.",
     )
     events_queue_url: Optional[str] = Field(
         None,
@@ -102,6 +120,16 @@ class ConsoleSettings(BaseSettings):
         description="Long random string that signs session cookies; required unless "
         "`auth` is `none`.",
     )
+    secret_key_secret: Optional[str] = Field(
+        None,
+        description="Secrets Manager secret (name or ARN) holding `secret_key`, "
+        "read at startup in place of it.",
+    )
+    secret_key_field: Optional[str] = Field(
+        None,
+        description="Field of a JSON `secret_key_secret` holding the key; unset, "
+        "the whole secret is the key.",
+    )
     session_max_age: int = Field(
         8 * 3600, description="Seconds a sign-in session lasts."
     )
@@ -124,6 +152,16 @@ class ConsoleSettings(BaseSettings):
     oidc_client_id: Optional[str] = Field(None, description="The OIDC client id.")
     oidc_client_secret: Optional[str] = Field(
         None, description="The OIDC client secret; leave unset for a public client."
+    )
+    oidc_client_secret_secret: Optional[str] = Field(
+        None,
+        description="Secrets Manager secret (name or ARN) holding "
+        "`oidc_client_secret`, read at startup in place of it.",
+    )
+    oidc_client_secret_field: Optional[str] = Field(
+        None,
+        description="Field of a JSON `oidc_client_secret_secret` holding the client "
+        "secret; unset, the whole secret is the client secret.",
     )
     oidc_scopes: str = Field(
         "openid profile email groups", description="Scopes requested at sign-in."

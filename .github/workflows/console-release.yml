@@ -249,9 +249,9 @@ jobs:
           helm show chart "${chart}"
           # the packaged chart runs the image this release publishes
           helm template console "${chart}" \
-            --set database.existingSecret=db \
+            --set secrets.database.existingSecret=db \
             --set auth.mode=local \
-            --set auth.secretKey.existingSecret=session \
+            --set secrets.sessionKey.existingSecret=session \
             | grep -F "image: ghcr.io/${OWNER}/tfworker-console:${VERSION}"
 
       - name: Push

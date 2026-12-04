@@ -14,7 +14,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from . import api, aws, demo, errors, login, metrics, probes, version, web
 from .actions import Actions
 from .auth import OIDCClient, load_roles
-from .db import engine_for, session_factory
+from .db import engine_from, session_factory
 from .groups import load_groups
 from .ingest import EventConsumer, EventIngest
 from .logs import describe
@@ -90,7 +90,10 @@ def _check_auth(settings: ConsoleSettings) -> None:
             )
         return
     if not settings.secret_key:
-        raise ConfigError("set TFWORKER_CONSOLE_SECRET_KEY to sign session cookies")
+        raise ConfigError(
+            "set TFWORKER_CONSOLE_SECRET_KEY or TFWORKER_CONSOLE_SECRET_KEY_SECRET "
+            "to sign session cookies"
+        )
     if not settings.database_url:
         raise ConfigError(
             "sign-in keeps accounts in the database; set "
@@ -152,6 +155,8 @@ def no_stores(settings: ConsoleSettings, stores) -> Optional[str]:
 
 def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
     settings = settings or load_settings()
+    aws.configure(settings.aws_role_arn)
+    settings = aws.with_secrets(settings)
     _check_auth(settings)
     if settings.auth == "none":
         log.warning(
@@ -182,7 +187,7 @@ def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
             "TFWORKER_CONSOLE_EVENTS_QUEUE_URL needs TFWORKER_CONSOLE_DATABASE_URL"
         )
     if settings.database_url:
-        engine = engine_for(settings.database_url)
+        engine = engine_from(settings)
         # the demo starts from nothing, so it always brings the schema up
         if settings.auto_migrate or settings.demo:
             upgrade(engine)
@@ -191,7 +196,6 @@ def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
             _seed_demo(app.state.sessions)
         else:
             _forget_demo(app.state.sessions)
-        aws.configure(settings.aws_role_arn)
         stores = load_stores(settings.stores_file)
         unknown = app.state.groups.unknown_stores(store.name for store in stores)
         if unknown and not settings.demo:

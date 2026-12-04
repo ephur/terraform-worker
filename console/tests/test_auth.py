@@ -126,6 +126,26 @@ class TestSettings:
             create_app(ConsoleSettings(host="console.internal"))
         create_app(ConsoleSettings(host="0.0.0.0", auth_allow_remote_none=True))
 
+    def test_secrets_from_secrets_manager(self, tmp_path, mocker):
+        read = mocker.patch(
+            "tfworker_console.app.aws.read_secret", side_effect=["key", "client"]
+        )
+        app = create_app(
+            ConsoleSettings(
+                auth="oidc",
+                secret_key_secret="session",
+                oidc_client_secret_secret="okta",
+                database_url=f"sqlite:///{tmp_path}/c.db",
+                auto_migrate=True,
+                oidc_issuer="https://idp.example.com",
+                oidc_client_id="console",
+                public_url="https://console.example.com",
+            )
+        )
+        settings = app.state.settings
+        assert (settings.secret_key, settings.oidc_client_secret) == ("key", "client")
+        assert read.call_count == 2
+
     def test_sign_in_needs_a_secret_and_an_issuer(self):
         with pytest.raises(ValueError, match="SECRET_KEY"):
             create_app(ConsoleSettings(auth="local"))

@@ -20,15 +20,14 @@ HELM = os.environ.get("HELM") or shutil.which("helm")
 pytestmark = pytest.mark.skipif(HELM is None, reason="helm is not installed")
 
 OIDC = {
-    "database": {"existingSecret": "console-db"},
+    "secrets": {
+        "database": {"existingSecret": "console-db"},
+        "sessionKey": {"existingSecret": "console-session"},
+        "oidcClientSecret": {"existingSecret": "console-oidc"},
+    },
     "auth": {
-        "secretKey": {"existingSecret": "console-session"},
         "publicUrl": "https://console.example.com",
-        "oidc": {
-            "issuer": "https://sso.example.com",
-            "clientId": "console",
-            "clientSecret": {"existingSecret": "console-oidc"},
-        },
+        "oidc": {"issuer": "https://sso.example.com", "clientId": "console"},
     },
     "stores": {
         "stores": [
@@ -265,8 +264,54 @@ class TestCredentials:
         objects = render(awsRoleArn=role)
         for name, (_, template) in pods(objects).items():
             values = env(template["spec"]["containers"][0])
-            expected = None if name == "migrate" else role
-            assert values.get("TFWORKER_CONSOLE_AWS_ROLE_ARN") == expected, name
+            assert values["TFWORKER_CONSOLE_AWS_ROLE_ARN"] == role, name
+
+    def test_secrets_manager(self):
+        objects = render(
+            database={"url": "mysql+pymysql://console@db/console"},
+            secrets={
+                "awsRegion": "eu-west-1",
+                "database": {
+                    "existingSecret": "",
+                    "awsSecret": "console/db",
+                    "key": "password",
+                },
+                "sessionKey": {"existingSecret": "", "awsSecret": "console/session"},
+                "oidcClientSecret": {
+                    "existingSecret": "",
+                    "awsSecret": "console/oidc",
+                    "key": "client_secret",
+                },
+            },
+        )
+        for name, (_, template) in pods(objects).items():
+            values = env(template["spec"]["containers"][0])
+            assert values["TFWORKER_CONSOLE_DATABASE_URL"] == (
+                "mysql+pymysql://console@db/console"
+            ), name
+            assert values["TFWORKER_CONSOLE_DATABASE_PASSWORD_SECRET"] == "console/db"
+            assert values["TFWORKER_CONSOLE_DATABASE_PASSWORD_FIELD"] == "password"
+            assert values["TFWORKER_CONSOLE_SECRETS_REGION"] == "eu-west-1"
+        values = env(web(objects)["containers"][0])
+        assert values["TFWORKER_CONSOLE_SECRET_KEY_SECRET"] == "console/session"
+        assert values["TFWORKER_CONSOLE_OIDC_CLIENT_SECRET_SECRET"] == "console/oidc"
+        assert values["TFWORKER_CONSOLE_OIDC_CLIENT_SECRET_FIELD"] == "client_secret"
+        assert "TFWORKER_CONSOLE_SECRET_KEY_FIELD" not in values
+        assert "TFWORKER_CONSOLE_SECRET_KEY" not in values
+        assert "TFWORKER_CONSOLE_OIDC_CLIENT_SECRET" not in values
+        migrate = pods(objects)["migrate"][1]["spec"]
+        assert migrate["serviceAccountName"] == "t-tfworker-console"
+
+    def test_existing_secret_keys(self):
+        values = env(
+            web(render(secrets={"sessionKey": {"key": "key"}}))["containers"][0]
+        )
+        assert values["TFWORKER_CONSOLE_SECRET_KEY"] == {
+            "secretKeyRef": {"name": "console-session", "key": "key"}
+        }
+        assert values["TFWORKER_CONSOLE_DATABASE_URL"] == {
+            "secretKeyRef": {"name": "console-db", "key": "database-url"}
+        }
 
     def test_profiles_secret(self):
         objects = render(awsProfiles={"existingSecret": "aws-profiles"})
@@ -565,10 +610,33 @@ class TestRefused:
     @pytest.mark.parametrize(
         "values, message",
         [
-            ({"database": {"existingSecret": ""}}, "database.existingSecret"),
+            (
+                {"secrets": {"database": {"existingSecret": ""}}},
+                "set one of secrets.database.existingSecret",
+            ),
+            (
+                {"database": {"url": "mysql://db/c"}},
+                "set one of secrets.database.existingSecret",
+            ),
+            (
+                {"secrets": {"database": {"existingSecret": "", "awsSecret": "db"}}},
+                "secrets.database.awsSecret needs database.url",
+            ),
+            (
+                {"secrets": {"database": {"awsSecret": "db"}}},
+                "secrets.database.existingSecret or secrets.database.awsSecret, not both",
+            ),
+            (
+                {"secrets": {"sessionKey": {"awsSecret": "s"}}},
+                "secrets.sessionKey.existingSecret or secrets.sessionKey.awsSecret, not both",
+            ),
+            (
+                {"secrets": {"oidcClientSecret": {"awsSecret": "s"}}},
+                "not both",
+            ),
             ({"auth": {"mode": "none"}}, "auth.allowNone"),
             ({"auth": {"mode": "magic"}}, "auth.mode must be"),
-            ({"auth": {"secretKey": {"existingSecret": ""}}}, "secretKey"),
+            ({"secrets": {"sessionKey": {"existingSecret": ""}}}, "sessionKey"),
             ({"auth": {"publicUrl": ""}}, "auth.publicUrl"),
             ({"auth": {"oidc": {"issuer": ""}}}, "auth.oidc.issuer"),
             ({"reconcile": {"mode": "sometimes"}}, "reconcile.mode"),

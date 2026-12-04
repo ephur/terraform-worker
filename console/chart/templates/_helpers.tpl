@@ -34,10 +34,49 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) -}}
 {{- end -}}
 
+{{- /* secrets.<name> as JSON, with an existingSecret's default key filled in. */ -}}
+{{- define "console.secret" -}}
+{{- $root := index . 0 -}}
+{{- $name := index . 1 -}}
+{{- $secret := index $root.Values.secrets $name -}}
+{{- if and $secret.existingSecret $secret.awsSecret -}}
+{{- fail (printf "set secrets.%s.existingSecret or secrets.%s.awsSecret, not both" $name $name) -}}
+{{- end -}}
+{{- $key := $secret.key -}}
+{{- if $secret.existingSecret -}}
+{{- $key = $key | default (get (dict "database" "database-url" "sessionKey" "secret-key" "oidcClientSecret" "client-secret") $name) -}}
+{{- end -}}
+{{- dict "existingSecret" $secret.existingSecret "awsSecret" $secret.awsSecret "key" $key | toJson -}}
+{{- end -}}
+
+{{- /* A secret's env: the value from a Kubernetes Secret, or the Secrets Manager secret and field to read it from. */ -}}
+{{- define "console.secretEnv" -}}
+{{- $secret := include "console.secret" (list (index . 0) (index . 1)) | fromJson -}}
+{{- $variable := index . 2 -}}
+{{- if $secret.existingSecret }}
+- name: TFWORKER_CONSOLE_{{ $variable }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret.existingSecret }}
+      key: {{ $secret.key }}
+{{- else if $secret.awsSecret }}
+- name: TFWORKER_CONSOLE_{{ $variable }}_SECRET
+  value: {{ $secret.awsSecret | quote }}
+{{- with $secret.key }}
+- name: TFWORKER_CONSOLE_{{ $variable }}_FIELD
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
 {{/* Refuse settings the console would refuse, before anything is installed. */}}
 {{- define "console.validate" -}}
-{{- if not .Values.database.existingSecret -}}
-{{- fail "database.existingSecret is required: a Secret holding the database URL" -}}
+{{- $database := include "console.secret" (list . "database") | fromJson -}}
+{{- if and $database.awsSecret (not .Values.database.url) -}}
+{{- fail "secrets.database.awsSecret needs database.url, the URL without its password" -}}
+{{- end -}}
+{{- if eq (empty $database.existingSecret) (empty .Values.database.url) -}}
+{{- fail "set one of secrets.database.existingSecret (a Secret holding the database URL) or database.url" -}}
 {{- end -}}
 {{- $mode := .Values.auth.mode -}}
 {{- if not (has $mode (list "oidc" "local" "none")) -}}
@@ -46,9 +85,11 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if and (eq $mode "none") (not .Values.auth.allowNone) -}}
 {{- fail "auth.mode none lets everyone who reaches the console act as an admin; set auth.allowNone=true for a development install" -}}
 {{- end -}}
-{{- if and (ne $mode "none") (not .Values.auth.secretKey.existingSecret) -}}
-{{- fail "auth.secretKey.existingSecret is required to sign session cookies" -}}
+{{- $sessionKey := include "console.secret" (list . "sessionKey") | fromJson -}}
+{{- if and (ne $mode "none") (not (or $sessionKey.existingSecret $sessionKey.awsSecret)) -}}
+{{- fail "set secrets.sessionKey.existingSecret or secrets.sessionKey.awsSecret to sign session cookies" -}}
 {{- end -}}
+{{- $_ := include "console.secret" (list . "oidcClientSecret") -}}
 {{- if eq $mode "oidc" -}}
 {{- if not .Values.auth.publicUrl -}}
 {{- fail "auth.publicUrl is required with oidc, for the redirect" -}}
@@ -126,19 +167,30 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{/* Settings every console container shares: the web app, the CronJob and the migration Job. */}}
-{{- define "console.commonEnv" -}}
+{{- define "console.databaseEnv" -}}
+{{- $database := include "console.secret" (list . "database") | fromJson -}}
+{{- if $database.existingSecret }}
+{{- include "console.secretEnv" (list . "database" "DATABASE_URL") }}
+{{- else }}
 - name: TFWORKER_CONSOLE_DATABASE_URL
-  valueFrom:
-    secretKeyRef:
-      name: {{ .Values.database.existingSecret }}
-      key: {{ .Values.database.key }}
-{{- range (include "console.files" . | fromJsonArray) }}
-- name: TFWORKER_CONSOLE_{{ index . 2 }}
-  value: /config/{{ index . 0 }}/{{ index . 0 }}
+  value: {{ .Values.database.url | quote }}
+{{- include "console.secretEnv" (list . "database" "DATABASE_PASSWORD") }}
+{{- end }}
+{{- with .Values.secrets.awsRegion }}
+- name: TFWORKER_CONSOLE_SECRETS_REGION
+  value: {{ . | quote }}
 {{- end }}
 {{- with .Values.awsRoleArn }}
 - name: TFWORKER_CONSOLE_AWS_ROLE_ARN
   value: {{ . | quote }}
+{{- end }}
+{{- end -}}
+
+{{- define "console.commonEnv" -}}
+{{ include "console.databaseEnv" . }}
+{{- range (include "console.files" . | fromJsonArray) }}
+- name: TFWORKER_CONSOLE_{{ index . 2 }}
+  value: /config/{{ index . 0 }}/{{ index . 0 }}
 {{- end }}
 {{- if .Values.awsProfiles.existingSecret }}
 - name: AWS_CONFIG_FILE
