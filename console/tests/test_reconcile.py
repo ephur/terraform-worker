@@ -967,6 +967,17 @@ class TestCli:
         result = CliRunner().invoke(main, ["reconcile", "--store", "dev"])
         assert result.exit_code == 1
 
+    def test_store_errors_without_failing(self, env, two_stores):
+        boto3.client("s3", region_name="us-west-2").put_object(
+            Bucket="dev-state", Key="tf/sandbox/_tfworker/status/bad.json", Body=b"{}"
+        )
+        result = CliRunner().invoke(main, ["reconcile", "--no-fail-on-store-errors"])
+        assert result.exit_code == 0, result.output
+        summaries = {s["store"]: s for s in json.loads(result.stdout)}
+        assert summaries["dev"]["errors"]
+        assert not summaries["prod"]["errors"]
+        assert "stores with errors, exiting 0: dev" in result.stderr
+
 
 class TestScheduler:
     def test_runs_until_stopped(self, two_stores, sessions):

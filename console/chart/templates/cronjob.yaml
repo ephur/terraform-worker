@@ -45,7 +45,7 @@ spec:
             - name: reconcile
               image: {{ include "console.image" . }}
               imagePullPolicy: {{ .Values.image.pullPolicy }}
-              args: ["reconcile"]
+              args: ["reconcile"{{ if not .Values.reconcile.failOnStoreErrors }}, "--no-fail-on-store-errors"{{ end }}]
               env:
                 {{- include "console.commonEnv" . | nindent 16 }}
               securityContext:

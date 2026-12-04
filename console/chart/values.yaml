@@ -82,6 +82,9 @@ reconcile:
   startingDeadlineSeconds: 300
   # a run is stopped after this long, so a hung one can't hold up the rest
   activeDeadlineSeconds: 1800
+  # false: a run where some stores had errors still succeeds; their errors are
+  # logged and recorded on each store (tfworker_console_store_reconcile_ok)
+  failOnStoreErrors: true
   # the CronJob's own resources
   resources: {}
 

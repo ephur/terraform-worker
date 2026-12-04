@@ -286,6 +286,15 @@ class TestReconcile:
         assert container["args"] == ["reconcile"]
         assert "TFWORKER_CONSOLE_STORES_FILE" in env(container)
 
+    def test_store_errors_without_failing(self):
+        cron = render(reconcile={"failOnStoreErrors": False})[
+            ("CronJob", "t-tfworker-console-reconcile")
+        ]
+        (container,) = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"][
+            "containers"
+        ]
+        assert container["args"] == ["reconcile", "--no-fail-on-store-errors"]
+
     def test_long_release_names(self):
         result = helm(OIDC, name="a" * 53)
         assert result.returncode == 0, result.stderr

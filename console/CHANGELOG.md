@@ -1,3 +1,8 @@
+# Unreleased
+
+## Features
+- `tfworker-console reconcile --no-fail-on-store-errors` exits 0 when the only errors were store errors (#358), so the chart's reconcile CronJob doesn't fail on every run while one store is unreachable or denied. Each store's errors are still logged, printed in the summary and recorded on the store, for `tfworker_console_store_reconcile_ok`. The chart sets it with `reconcile.failOnStoreErrors: false`; the default, exit 1, is unchanged. Configuration and database errors still exit 1.
+
 # 1.0.0 (2026-12-03)
 
 The console's first release. Entries from before this file existed were moved here from the repository's CHANGELOG.
