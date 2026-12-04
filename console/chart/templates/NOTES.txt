@@ -1,7 +1,7 @@
 The console is installed as {{ include "console.fullname" . }}.
 {{- if .Values.migrations.enabled }}
 
-The schema was brought up by the {{ include "console.fullname" . }}-migrate Job.
+Each web pod's migrate init container brings the schema up before the console starts.
 {{- else }}
 
 Migrations are off: run `tfworker-console db upgrade` against the database.

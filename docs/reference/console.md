@@ -15,13 +15,17 @@ from `values.yaml`; `extraEnv` sets the rest.
 | `TFWORKER_CONSOLE_HOST` | string | `127.0.0.1` | Interface to listen on. |
 | `TFWORKER_CONSOLE_PORT` | integer | `8000` | Port to listen on. |
 | `TFWORKER_CONSOLE_DATABASE_URL` | string |  | SQLAlchemy URL of the projection database, such as `mysql+pymysql://console@db/console`, `postgresql+psycopg://console@db/console` or `sqlite:////data/console.db`. |
+| `TFWORKER_CONSOLE_DATABASE_PASSWORD_SECRET` | string |  | Secrets Manager secret (name or ARN) holding the database password, used in place of one in the URL. It is read when a connection opens, and again after a connection fails, so a rotated password is picked up without a restart. |
+| `TFWORKER_CONSOLE_DATABASE_PASSWORD_FIELD` | string |  | Field of a JSON `database_password_secret` holding the password, such as `password` for an RDS-managed secret; unset, the whole secret is the password. |
 | `TFWORKER_CONSOLE_STORES_FILE` | string |  | YAML file listing the backend stores to read. |
 | `TFWORKER_CONSOLE_GROUPS_FILE` | string |  | YAML file defining deployment groups. |
 | `TFWORKER_CONSOLE_AUTO_MIGRATE` | boolean | `false` | Apply pending database migrations at startup. The image turns this on. |
 | `TFWORKER_CONSOLE_DEMO` | boolean | `false` | Seed sample data into an empty database, so the console can be tried without any stores. |
 | `TFWORKER_CONSOLE_RECONCILE_INTERVAL` | number | `300` | Seconds between scheduled reconciles while serving; `0` turns them off. |
+| `TFWORKER_CONSOLE_AWS_ROLE_ARN` | string |  | Base role, assumed from the ambient credentials. Stores assume their `role_arn` from it and use it when they set no credentials, and so does the event queue reader. |
+| `TFWORKER_CONSOLE_SECRETS_REGION` | string |  | Region of Secrets Manager secrets named without an ARN; the usual AWS region settings otherwise. An ARN's own region always wins. |
 | `TFWORKER_CONSOLE_EVENTS_QUEUE_URL` | string |  | SQS queue the worker's `sqs` handler sends CloudEvents to. When set, events are applied as they arrive. |
-| `TFWORKER_CONSOLE_EVENTS_ROLE_ARN` | string |  | Role to assume to read the queue; the ambient credentials otherwise. |
+| `TFWORKER_CONSOLE_EVENTS_ROLE_ARN` | string |  | Role to assume to read the queue; the base role or the ambient credentials otherwise. |
 | `TFWORKER_CONSOLE_EVENTS_REGION` | string |  | The queue's region, when its URL does not name one. |
 | `TFWORKER_CONSOLE_METRICS` | `off` \| `token` \| `port` | `off` | `GET /metrics`: `token` serves it on the console's port to a bearer token with the `metrics` role; `port` serves it without auth on its own listener. |
 | `TFWORKER_CONSOLE_METRICS_HOST` | string | `0.0.0.0` | Where the `port` metrics listener binds. |
@@ -31,6 +35,8 @@ from `values.yaml`; `extraEnv` sets the rest.
 | `TFWORKER_CONSOLE_LOCK_STALE_AFTER` | number | `7200` | Seconds after which a lock with no fresh worker lease is shown as stale. |
 | `TFWORKER_CONSOLE_AUTH` | `local` \| `oidc` \| `none` | `local` | `local`: accounts in the database; `oidc`: single sign-on plus local accounts; `none`: no sign-in, everyone is an admin (development only). |
 | `TFWORKER_CONSOLE_SECRET_KEY` | string |  | Long random string that signs session cookies; required unless `auth` is `none`. |
+| `TFWORKER_CONSOLE_SECRET_KEY_SECRET` | string |  | Secrets Manager secret (name or ARN) holding `secret_key`, read at startup in place of it. |
+| `TFWORKER_CONSOLE_SECRET_KEY_FIELD` | string |  | Field of a JSON `secret_key_secret` holding the key; unset, the whole secret is the key. |
 | `TFWORKER_CONSOLE_SESSION_MAX_AGE` | integer | `28800` | Seconds a sign-in session lasts. |
 | `TFWORKER_CONSOLE_SECURE_COOKIES` | boolean | `true` | Send the session cookie over HTTPS only; plain-HTTP testing needs `false`. |
 | `TFWORKER_CONSOLE_SSO_ENFORCED` | boolean | `false` | With `oidc`, only break-glass accounts may sign in with a password. |
@@ -38,6 +44,8 @@ from `values.yaml`; `extraEnv` sets the rest.
 | `TFWORKER_CONSOLE_OIDC_ISSUER` | string |  | The OIDC provider's issuer URL. |
 | `TFWORKER_CONSOLE_OIDC_CLIENT_ID` | string |  | The OIDC client id. |
 | `TFWORKER_CONSOLE_OIDC_CLIENT_SECRET` | string |  | The OIDC client secret; leave unset for a public client. |
+| `TFWORKER_CONSOLE_OIDC_CLIENT_SECRET_SECRET` | string |  | Secrets Manager secret (name or ARN) holding `oidc_client_secret`, read at startup in place of it. |
+| `TFWORKER_CONSOLE_OIDC_CLIENT_SECRET_FIELD` | string |  | Field of a JSON `oidc_client_secret_secret` holding the client secret; unset, the whole secret is the client secret. |
 | `TFWORKER_CONSOLE_OIDC_SCOPES` | string | `openid profile email groups` | Scopes requested at sign-in. |
 | `TFWORKER_CONSOLE_OIDC_GROUPS_CLAIM` | string | `groups` | ID token claim holding the user's groups. |
 | `TFWORKER_CONSOLE_OIDC_USERNAME_CLAIM` | string | `preferred_username` | ID token claim holding the username; falls back to `sub`. |
@@ -248,10 +256,10 @@ An assumed role, a named profile, or the ambient credentials when both are unset
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `role_arn` | string |  | Role to assume, from the ambient credentials. |
+| `role_arn` | string |  | Role to assume, from the base role when one is set, the ambient credentials otherwise. |
 | `external_id` | string |  | External id for the assumed role; needs `role_arn`. |
 | `session_name` | string | `tfworker-console` | Session name for the assumed role. |
-| `profile` | string |  | Named AWS profile; not with `role_arn`. |
+| `profile` | string |  | Named AWS profile; not with `role_arn`. Never uses the base role. |
 
 ## Groups file
 
