@@ -710,6 +710,7 @@ class TestFailures:
         mocker.patch.object(Reconciler, "_locks", locks)
         summary = reconciler.reconcile("prod")
         assert summary.errors == ["terraform/state/alpha: IntegrityError"]
+        assert summary.database_errors == 1
         # skipping rolls nothing back, so a failed deployment's skips count
         assert (summary.deployments, summary.skipped) == (1, 6)
         with sessions() as session:
@@ -786,6 +787,7 @@ class TestFailures:
         mocker.patch.object(Reconciler, "reconcile", reconcile)
         summaries = Reconciler(two_stores, sessions).reconcile_all()
         assert summaries[0].errors == ["database went away"]
+        assert summaries[0].database_errors == 1
         assert summaries[1].fetched == 3
 
     def test_a_failing_store_does_not_stop_the_others(self, two_stores, sessions):
@@ -794,6 +796,7 @@ class TestFailures:
         )
         summaries = Reconciler([broken] + two_stores, sessions).reconcile_all()
         assert summaries[0].errors and "NoSuchBucket" in summaries[0].errors[0]
+        assert summaries[0].database_errors == 0
         assert summaries[1].fetched == 6
         with sessions() as session:
             assert "NoSuchBucket" in session.get(db.Store, "broken").last_error
@@ -977,6 +980,41 @@ class TestCli:
         assert summaries["dev"]["errors"]
         assert not summaries["prod"]["errors"]
         assert "stores with errors, exiting 0: dev" in result.stderr
+
+    def test_one_store_with_errors_without_failing(self, env):
+        boto3.client("s3", region_name="us-west-2").put_object(
+            Bucket="dev-state", Key="tf/sandbox/_tfworker/status/bad.json", Body=b"{}"
+        )
+        result = CliRunner().invoke(
+            main, ["reconcile", "--store", "dev", "--no-fail-on-store-errors"]
+        )
+        assert result.exit_code == 0, result.output
+
+    def test_database_errors_fail_without_failing_on_store_errors(self, env, mocker):
+        mocker.patch.object(
+            Reconciler,
+            "_forget_deployment",
+            side_effect=lambda session, store, name: _poison(session, store),
+        )
+        CliRunner().invoke(main, ["reconcile", "--store", "dev"])
+        s3 = boto3.client("s3", region_name="us-west-2")
+        for item in s3.list_objects_v2(Bucket="dev-state")["Contents"]:
+            s3.delete_object(Bucket="dev-state", Key=item["Key"])
+        result = CliRunner().invoke(
+            main, ["reconcile", "--store", "dev", "--no-fail-on-store-errors"]
+        )
+        assert result.exit_code == 1
+        (summary,) = json.loads(result.stdout)
+        assert summary["database_errors"] == 1
+
+    def test_configuration_errors_fail_without_failing_on_store_errors(
+        self, env, tmp_path, monkeypatch
+    ):
+        path = tmp_path / "broken.yaml"
+        path.write_text("stores: [")
+        monkeypatch.setenv("TFWORKER_CONSOLE_STORES_FILE", str(path))
+        result = CliRunner().invoke(main, ["reconcile", "--no-fail-on-store-errors"])
+        assert result.exit_code == 1
 
 
 class TestScheduler:

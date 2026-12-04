@@ -77,7 +77,7 @@ tfworker-console reconcile [OPTIONS]
 
 | Option | Environment variable | Default | Description |
 | --- | --- | --- | --- |
-| `--fail-on-store-errors` / `--no-fail-on-store-errors` |  | `--fail-on-store-errors` | Exit 1 when any store had errors |
+| `--fail-on-store-errors` / `--no-fail-on-store-errors` |  | `--fail-on-store-errors` | Exit 1 when any store had errors; database errors exit 1 either way |
 | `--rebuild` |  |  | Empty the projection first, then reconcile all |
 | `--store` (repeatable) |  |  | Only this store |
 

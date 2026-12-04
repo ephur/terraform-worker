@@ -158,7 +158,7 @@ def db_upgrade() -> None:
     "--fail-on-store-errors/--no-fail-on-store-errors",
     default=True,
     show_default=True,
-    help="Exit 1 when any store had errors",
+    help="Exit 1 when any store had errors; database errors exit 1 either way",
 )
 def reconcile(stores, rebuild, fail_on_store_errors) -> None:
     """Project the stores' run records, status, plans and locks into the database."""
@@ -190,6 +190,8 @@ def reconcile(stores, rebuild, fail_on_store_errors) -> None:
         summaries = reconciler.reconcile_all()
     click.echo(json.dumps([asdict(summary) for summary in summaries], indent=2))
     failed = [summary.store for summary in summaries if summary.errors]
+    if any(summary.database_errors for summary in summaries):
+        raise SystemExit(1)
     if failed and fail_on_store_errors:
         raise SystemExit(1)
     if failed:

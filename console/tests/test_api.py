@@ -1077,6 +1077,7 @@ class TestReconcileEndpoint:
                 "removed": 0,
                 "locks": 1,
                 "errors": [],
+                "database_errors": 0,
             }
         ]
         reconciler.reconcile.assert_called_once_with("prod")

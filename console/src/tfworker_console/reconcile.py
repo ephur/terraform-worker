@@ -34,6 +34,7 @@ from urllib.parse import quote
 
 import botocore.exceptions
 from sqlalchemy import delete, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 from tfworker.backends.lock import LockInfo, WorkerLease
 from tfworker.report import DefinitionStatus, PlanManifest, RunRecord
@@ -76,6 +77,8 @@ class StoreSummary:
     removed: int = 0
     locks: int = 0
     errors: List[str] = field(default_factory=list)
+    # errors of the console's database rather than the store's
+    database_errors: int = 0
 
     def add(self, other: "StoreSummary") -> None:
         self.deployments += other.deployments
@@ -85,6 +88,7 @@ class StoreSummary:
         self.removed += other.removed
         self.locks += other.locks
         self.errors.extend(other.errors)
+        self.database_errors += other.database_errors
 
 
 @dataclass
@@ -153,7 +157,9 @@ class Reconciler:
                     e,
                     store=name,
                 )
-                summaries.append(StoreSummary(store=name, errors=[describe(e)]))
+                summaries.append(
+                    StoreSummary(store=name, errors=[describe(e)], database_errors=1)
+                )
         return summaries
 
     @contextmanager
@@ -222,6 +228,7 @@ class Reconciler:
                 session.rollback()
                 error = f"{e.__class__.__name__}: {describe(e)}"
                 summary.errors.append(error)
+                summary.database_errors += isinstance(e, SQLAlchemyError)
                 row = session.get(db.Store, name)
                 row.last_error = error[:2048]
                 row.reconciled_at = self.now()
@@ -277,6 +284,7 @@ class Reconciler:
                 summary.errors.extend(counts.errors)
                 summary.discarded += counts.fetched
                 summary.skipped += counts.skipped
+                summary.database_errors += isinstance(e, SQLAlchemyError)
                 kept.add(segment)
                 summary.errors.append(
                     f"{store.render(segment)}: {e.__class__.__name__}"
