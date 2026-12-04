@@ -885,6 +885,19 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "up to date" in result.output
 
+    def test_reconcile_needs_the_schema_at_head(
+        self, two_stores, tmp_path, monkeypatch
+    ):
+        path = tmp_path / "stores.yaml"
+        path.write_text(json.dumps({"stores": [s.model_dump() for s in two_stores]}))
+        monkeypatch.setenv("TFWORKER_CONSOLE_STORES_FILE", str(path))
+        monkeypatch.setenv(
+            "TFWORKER_CONSOLE_DATABASE_URL", f"sqlite:///{tmp_path}/new.db"
+        )
+        result = CliRunner().invoke(main, ["reconcile"])
+        assert result.exit_code == 1
+        assert "database: the database schema is not migrated" in result.output
+
     def test_needs_a_database(self, monkeypatch):
         monkeypatch.delenv("TFWORKER_CONSOLE_DATABASE_URL", raising=False)
         result = CliRunner().invoke(main, ["db", "upgrade"])

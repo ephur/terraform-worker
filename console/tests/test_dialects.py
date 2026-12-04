@@ -180,3 +180,31 @@ def test_replicas_take_turns_migrating():  # pragma: no cover
     with first.connect() as connection:
         version = connection.execute(text("SELECT version_num FROM alembic_version"))
         assert version.scalar_one() == head
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TFWORKER_CONSOLE_TEST_DATABASE_URL"),
+    reason="needs a database server shared by several connections",
+)
+def test_waiting_for_the_migration_lock_times_out(monkeypatch):  # pragma: no cover
+    from sqlalchemy import text
+
+    from tfworker_console import migrate
+    from tfworker_console.db import engine_for
+
+    url = os.environ["TFWORKER_CONSOLE_TEST_DATABASE_URL"]
+    engine = engine_for(url)
+    with engine.begin() as connection:
+        Base.metadata.drop_all(connection)
+        connection.execute(text("DROP TABLE IF EXISTS alembic_version"))
+    monkeypatch.setattr(migrate, "MIGRATION_LOCK_TIMEOUT", 1)
+    with engine.connect() as holder:
+        if holder.dialect.name == "postgresql":
+            holder.execute(
+                text("SELECT pg_advisory_lock(:key)"), {"key": migrate.MIGRATION_LOCK}
+            )
+        else:
+            holder.execute(text(f"SELECT GET_LOCK({migrate._MYSQL_LOCK_NAME}, 0)"))
+        holder.commit()
+        with pytest.raises(migrate.MigrationError, match="timed out waiting"):
+            migrate.upgrade(engine_for(url))

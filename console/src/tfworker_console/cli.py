@@ -28,7 +28,7 @@ from .auth import (
 )
 from .db import engine_from, session_factory
 from .groups import load_groups
-from .migrate import upgrade
+from .migrate import MigrationError, check_head, upgrade
 from .reconcile import Reconciler
 from .security import sign_out_everywhere
 from .settings import ConfigError, ConsoleSettings, load_settings
@@ -57,6 +57,8 @@ class ConsoleGroup(click.Group):
             raise
         except ConfigError as e:
             log.error(f"configuration: {e}")
+        except MigrationError as e:
+            log.error(f"database: {e}")
         except DBAPIError as e:
             log.error(
                 f"database: {logs.describe(e)}",
@@ -176,9 +178,12 @@ def reconcile(stores, rebuild) -> None:
     unknown = sorted(set(stores) - {store.name for store in configured})
     if unknown:
         raise click.UsageError(f"unknown store: {', '.join(unknown)}")
+    engine = _engine(settings)
+    # a rollout's new pods may not have migrated yet
+    check_head(engine)
     reconciler = Reconciler(
         configured,
-        session_factory(_engine(settings)),
+        session_factory(engine),
         groups=load_groups(settings.groups_file),
     )
     if rebuild:

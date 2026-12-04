@@ -374,6 +374,11 @@ class TestMigrations:
         values = env(web(objects)["containers"][0])
         assert values["TFWORKER_CONSOLE_AUTO_MIGRATE"] == "false"
 
+    def test_existing_service_account(self):
+        objects = render(serviceAccount={"create": False, "name": "console"})
+        assert ("ServiceAccount", "t-tfworker-console") not in objects
+        assert web(objects)["serviceAccountName"] == "console"
+
     def test_resources(self):
         limits = {"limits": {"memory": "256Mi"}}
         assert migrate(render(migrations={"resources": limits}))["resources"] == limits
