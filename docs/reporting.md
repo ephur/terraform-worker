@@ -9,6 +9,8 @@ terraform:
     state_serials: true       # read state lineage and serial around plan and apply
     status_retries: 5
     backend_plans_only: true  # record only runs with --backend-plans
+    metadata:                 # recorded verbatim with each run and saved plan
+      pipeline: {{ env.CI_PIPELINE_ID | default(none) | tojson }}
 ```
 
 Reporting is part of the worker, configured by a `reporting` block under `terraform:` (beside `worker_options` and `definitions`, like `locking`), and off when the block is absent. A `reporting` key at the root of the file, outside `terraform:`, belongs to whatever else shares the file and is ignored (see [Configuration](configuration.md)). All fields are optional; `reporting: {}` under `terraform:` turns it on with the defaults. It needs a backend that can store reports (S3); with another backend the worker warns and runs without it. Handlers are not involved, and a failure to record never changes the outcome of a run.
@@ -64,12 +66,37 @@ The latest plan, apply or destroy, and failure for a definition, plus:
 The worker can't reliably know why a plan was made: people validate locally with module sources pointing at local paths, and then open pull requests from that same work. Runs therefore record observable facts instead of a purpose:
 
 - labels from `--run-label key=value` (repeatable or comma separated; `WORKER_RUN_LABELS`), such as `origin=ci` or `origin=laptop`
+- `metadata` from the `reporting` block (see [Metadata](#metadata))
 - where plans are kept: `backend`, a `local` plan file path, or only for the `run`
 - the git commit and branch of the checkout holding the config, and whether it has local changes (untracked files included; local git data only, nothing is fetched)
 - each module's source: `git` (with the ref asked for and the commit fetched), `registry` (with version), `bundled` (a path inside the definition or inside a fetched module), or `local` (a path outside the definition, such as a mounted module checkout)
 - the worker and terraform versions, host and user
 
 A definition applied while any of its modules came from a `local` path is tagged `local-module-paths`. The tag is meant for tracking a trend over time, not for alerting.
+
+### Metadata
+
+`metadata` is a map of facts the worker can't know by itself, such as the pipeline or job that started a run, a link back to it, or a pull request number. The worker never interprets it: the map is rendered with the rest of the configuration and recorded verbatim as `provenance.metadata` in each run record and in the manifest of each plan the run saves, so it also travels in the run and plan events, and anything acting on a saved plan later can read it back.
+
+``` yaml
+terraform:
+  reporting:
+    metadata:
+      pipeline: {{ env.CI_PIPELINE_ID | default(none) | tojson }}
+      pull_request: {{ env.PR_NUMBER | default(none) | tojson }}
+      requested_by: {{ env.BUILD_USER | default('') | tojson }}
+{% if 'TICKET' in env %}
+      ticket: {{ env.TICKET | tojson }}
+{% endif %}
+```
+
+- Values are strings, numbers or booleans; a mapping or list is refused when the configuration loads.
+- A key whose value is null is dropped, so `default(none)` leaves no key behind when the variable is unset. An empty string is kept as a value.
+- The configuration is rendered with strict undefined variables, so an `env.X` that may be unset needs `default(...)` or an `{% if 'X' in env %}` guard.
+- `tojson` quotes the value so YAML reads it back unchanged whatever characters it holds; without it, an unset variable can also be dropped with an unquoted `default('~')`.
+- Metadata is stored in plain text in the state bucket and sent on the event bus. Never put secrets in it.
+
+`--run-label` is the command line's way to tag a run; `metadata` is the configuration's.
 
 ## JSON Schema
 

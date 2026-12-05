@@ -1,7 +1,16 @@
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    field_validator,
+)
 
 from tfworker.definitions.model import DefinitionRemoteOptions
 from tfworker.util.duration import parse_duration
@@ -102,6 +111,9 @@ class LockingOptions(FreezableBaseModel):
         return value
 
 
+MetadataValue = Union[StrictStr, StrictBool, StrictInt, StrictFloat]
+
+
 class ReportingOptions(FreezableBaseModel):
     """
     What run reporting records beside each run's state.
@@ -122,6 +134,27 @@ class ReportingOptions(FreezableBaseModel):
         True,
         description="Record only runs that keep their plans in the backend (--backend-plans)",
     )
+    metadata: Dict[str, MetadataValue] = Field(
+        default_factory=dict,
+        description="Free-form facts recorded verbatim with each run and saved plan; "
+        "scalar values only, keys set to null are dropped. Never put secrets here.",
+    )
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _metadata(cls, value: Any) -> Any:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            return value
+        out = {}
+        for key, item in value.items():
+            if item is None:
+                continue
+            if isinstance(item, (dict, list)):
+                raise ValueError(f"{key}: values must be strings, numbers or booleans")
+            out[str(key)] = item
+        return out
 
 
 class GlobalVars(FreezableBaseModel):

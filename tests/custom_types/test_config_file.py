@@ -65,6 +65,41 @@ class TestReporting:
         with pytest.raises(ValidationError):
             ConfigFile(reporting={"status_retries": 0})
 
+    def test_metadata_defaults_to_empty(self):
+        assert ConfigFile(reporting={}).reporting.metadata == {}
+        assert ConfigFile(reporting={"metadata": None}).reporting.metadata == {}
+
+    def test_metadata_drops_nulls_and_keeps_empty_strings(self):
+        reporting = ConfigFile(
+            reporting={
+                "metadata": {
+                    "pipeline": "4821",
+                    "unset": None,
+                    "requested_by": "",
+                    "attempt": 2,
+                    "ratio": 0.5,
+                    "retry": False,
+                }
+            }
+        ).reporting
+        assert reporting.metadata == {
+            "pipeline": "4821",
+            "requested_by": "",
+            "attempt": 2,
+            "ratio": 0.5,
+            "retry": False,
+        }
+        assert reporting.metadata["retry"] is False
+
+    @pytest.mark.parametrize("value", [{"nested": 1}, [1, 2]])
+    def test_metadata_refuses_nested_values(self, value):
+        with pytest.raises(ValidationError, match="strings, numbers or booleans"):
+            ConfigFile(reporting={"metadata": {"key": value}})
+
+    def test_metadata_must_be_a_map(self):
+        with pytest.raises(ValidationError):
+            ConfigFile(reporting={"metadata": ["a"]})
+
     def test_frozen_with_the_config(self):
         config = ConfigFile(reporting={"resources": False}).freeze()
         with pytest.raises(Exception):

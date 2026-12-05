@@ -170,6 +170,26 @@
           "title": "Labels",
           "type": "object"
         },
+        "metadata": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "title": "Metadata",
+          "type": "object"
+        },
         "plan_storage": {
           "default": "run",
           "enum": [
