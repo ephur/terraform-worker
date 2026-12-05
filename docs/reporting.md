@@ -5,7 +5,7 @@ Run reporting leaves a durable record of each run next to the state it touched (
 ``` yaml
 terraform:
   reporting:
-    resources: true           # record changed resource addresses in run records
+    resources: true           # record changed resource addresses and output names in run records
     state_serials: true       # read state lineage and serial around plan and apply
     status_retries: 5
     backend_plans_only: true  # record only runs with --backend-plans
@@ -41,7 +41,7 @@ Each status file is updated with a conditional write; when two runs update the s
 
 ## What is recorded
 
-Records hold resource addresses, actions, counts and timings. They never hold attribute values from plans or state.
+Records hold resource addresses, output names, actions, counts and timings. They never hold attribute values or output values from plans or state, sensitive or not.
 
 ### `tfworker.run/v1`
 
@@ -49,7 +49,7 @@ The run id (`--run-id`, or a generated ULID), deployment, start and finish, over
 
 - where its state lives
 - each phase (init, plan, apply, destroy) with status, start, finish, duration, exit code, time spent waiting for the state lock, and the first error line on failure; phases the worker passed over are recorded as skipped with the reason. The failure reason is only the summary line of terraform's first error; the detail lines, which can carry provider values, are left out
-- plan change counts and changed addresses (`resources: false` keeps counts only)
+- plan change counts, changed resource addresses, and the names of changed outputs with their action (create, update, delete); `resources: false` keeps counts only
 - the state lineage and serial the plan was based on, and the serial after apply
 - the modules terraform installed, with their source kind, ref and commit
 
@@ -83,7 +83,7 @@ Regenerate them with `python -m tfworker.report.schema docs/schemas`; a test fai
 
 ## Saved plans and the apply gate
 
-Every plan the worker saves, in the backend with `--backend-plans` or on disk with `--plan-file-path`, gets a `tfworker.plan/v1` manifest. The manifest records the run that made the plan and its provenance, the definition, whether it is a destroy plan, the lineage, serial and S3 version id of the state it was made against, the plan's sha256 and size, its change counts and addresses, the modules it was made with (`module_sources`, shaped like the run record's; `null` when they could not be read, as in manifests from older workers), when it was made and when it expires (`--plan-ttl`, default `7d`; `0` means it never expires), and its status with a history of every change.
+Every plan the worker saves, in the backend with `--backend-plans` or on disk with `--plan-file-path`, gets a `tfworker.plan/v1` manifest. The manifest records the run that made the plan and its provenance, the definition, whether it is a destroy plan, the lineage, serial and S3 version id of the state it was made against, the plan's sha256 and size, its change counts, changed resource addresses and changed output names (never values), the modules it was made with (`module_sources`, shaped like the run record's; `null` when they could not be read, as in manifests from older workers), when it was made and when it expires (`--plan-ttl`, default `7d`; `0` means it never expires), and its status with a history of every change.
 
 In the backend each manifest is a record of its own at `<prefix>/_tfworker/plans/<definition>/<plan_id>.json`, so a plan's history survives a newer plan made for the same definition. The plan's slot holds a small pointer, `terraform.tfplan.manifest.json`, naming the record of the plan currently in the slot. The record is written before the plan is uploaded, so a plan file never sits in the bucket without one. On disk the manifest sits beside the plan as `<definition>.tfplan.manifest.json`.
 

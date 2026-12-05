@@ -60,14 +60,23 @@ class ResourceChange(_Model):
     importing: bool = False
 
 
+class OutputChange(_Model):
+    name: str
+    actions: List[str]
+
+
 class ChangeSummary(_Model):
-    """Counts as terraform prints them, plus the address and actions of each change."""
+    """
+    Counts as terraform prints them, the address and actions of each changed
+    resource, and the name and actions of each changed output.
+    """
 
     add: int = 0
     change: int = 0
     destroy: int = 0
     import_: int = Field(0, alias="import")
     resources: List[ResourceChange] = Field(default_factory=list)
+    outputs: List[OutputChange] = Field(default_factory=list)
 
     @property
     def total(self) -> int:
@@ -96,10 +105,14 @@ class ChangeSummary(_Model):
                     address=rc.get("address", ""), actions=actions, importing=importing
                 )
             )
+        for name, oc in sorted((plan.get("output_changes") or {}).items()):
+            actions = list((oc or {}).get("actions") or [])
+            if actions and actions != ["no-op"]:
+                summary.outputs.append(OutputChange(name=name, actions=actions))
         return summary
 
     def counts_only(self) -> "ChangeSummary":
-        return self.model_copy(update={"resources": []})
+        return self.model_copy(update={"resources": [], "outputs": []})
 
 
 class PhaseResult(_Model):

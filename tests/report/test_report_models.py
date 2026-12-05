@@ -83,6 +83,28 @@ class TestChangeSummary:
         assert '"import":1' in dumped
         assert summary.counts_only().resources == []
 
+    def test_from_plan_json_outputs(self):
+        plan = {
+            "output_changes": {
+                "zone_id": {"actions": ["update"], "before": "a", "after": "b"},
+                "added": {"actions": ["create"], "after": "secret-ish"},
+                "removed": {"actions": ["delete"], "before": "x"},
+                "same": {"actions": ["no-op"], "before": "y", "after": "y"},
+                "odd": None,
+            }
+        }
+        summary = ChangeSummary.from_plan_json(plan)
+        assert [(o.name, o.actions) for o in summary.outputs] == [
+            ("added", ["create"]),
+            ("removed", ["delete"]),
+            ("zone_id", ["update"]),
+        ]
+        assert summary.total == 0
+        dumped = summary.model_dump_json(by_alias=True)
+        for value in ('"a"', '"b"', "secret-ish", '"x"', '"y"'):
+            assert value not in dumped
+        assert summary.counts_only().outputs == []
+
     def test_empty_plan(self):
         assert ChangeSummary.from_plan_json({}).total == 0
 

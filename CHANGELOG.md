@@ -1,3 +1,8 @@
+# Unreleased
+
+## Features
+- Plan manifests and run records list the names of changed outputs with their actions (`changes.outputs`, from terraform's `output_changes`), so a plan that only changes outputs no longer looks empty (#290). Output values are never recorded, sensitive or not. Like resource addresses, output names are always in plan manifests and in run records only with `reporting.resources` on. Additive within `tfworker.plan/v1` and `tfworker.run/v1`.
+
 # 2.0.0 (2026-12-03)
 
 ## Breaking changes

@@ -58,7 +58,7 @@
     },
     "ChangeSummary": {
       "additionalProperties": true,
-      "description": "Counts as terraform prints them, plus the address and actions of each change.",
+      "description": "Counts as terraform prints them, the address and actions of each changed\nresource, and the name and actions of each changed output.",
       "properties": {
         "add": {
           "default": 0,
@@ -79,6 +79,13 @@
           "default": 0,
           "title": "Import",
           "type": "integer"
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/OutputChange"
+          },
+          "title": "Outputs",
+          "type": "array"
         },
         "resources": {
           "items": {
@@ -145,6 +152,28 @@
         "kind"
       ],
       "title": "ModuleSource",
+      "type": "object"
+    },
+    "OutputChange": {
+      "additionalProperties": true,
+      "properties": {
+        "actions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "actions"
+      ],
+      "title": "OutputChange",
       "type": "object"
     },
     "Provenance": {
