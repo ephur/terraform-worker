@@ -1,3 +1,8 @@
+# Unreleased
+
+## Features
+- `reporting.metadata` records free-form facts from the configuration with each run and saved plan (#360). The map is rendered with the rest of the config, usually from `env`, and recorded verbatim as `provenance.metadata` in run records and plan manifests (and so in their events), for tools that act on a plan later. Values are strings, numbers or booleans; keys set to null are dropped and empty strings are kept. It is stored in plain text, so never put secrets in it. See "Metadata" under "Run reporting".
+
 # 2.0.0 (2026-12-03)
 
 ## Breaking changes

@@ -65,7 +65,8 @@ def make_handler(backend, tmp_path, run_id=None, plan=True, apply=False, **opts)
         ),
         terraform_version=(1, 13, 0),
     )
-    handler = RunRecorder(ReportingOptions(**opts), app_state)
+    app_state.loaded_config = SimpleNamespace(reporting=ReportingOptions(**opts))
+    handler = RunRecorder(app_state.loaded_config.reporting, app_state)
     handler._now = Clock()
     handler.setup("test-deployment")
     return handler
@@ -142,7 +143,12 @@ def put_state(backend, serial):
 class TestRuns:
     def test_plan_only_run(self, backend, tmp_path):
         put_state(backend, 3)
-        handler = make_handler(backend, tmp_path, run_id="run-1")
+        handler = make_handler(
+            backend,
+            tmp_path,
+            run_id="run-1",
+            metadata={"pipeline": "4821", "unset": None, "attempt": 2},
+        )
         definition = make_definition(tmp_path)
         run_phase(handler, INIT, definition, tmp_path, lock_wait=12.5)
         plan_with_changes(handler, definition, tmp_path)
@@ -153,6 +159,7 @@ class TestRuns:
         assert record.actions == ["plan"]
         assert record.run_id_generated is False
         assert record.provenance.labels == {"origin": "ci"}
+        assert record.provenance.metadata == {"pipeline": "4821", "attempt": 2}
         assert record.provenance.plan_storage == "backend"
         assert record.provenance.terraform_version == "1.13.0"
         (result_,) = record.definitions
