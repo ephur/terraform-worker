@@ -29,14 +29,16 @@ from typing import Callable, Dict, Optional, Tuple
 from urllib.parse import quote
 
 import botocore.exceptions
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from tfworker.backends.lock import LockInfo, WorkerLease
 from tfworker.exceptions import BackendError
 from tfworker.report import PlanManifest
+from tfworker.report.ulid import new_ulid
 from tfworker.util.plan_manifest import S3ManifestStore, move
 
-from . import db
+from . import db, triggers
 from .auth import Principal
 from .groups import Groups
 from .logs import describe, failure
@@ -113,12 +115,16 @@ class Actions:
         groups: Groups,
         stale_after: float,
         client_for: Optional[Callable[[StoreConfig], object]] = None,
+        policy: Optional[triggers.Policy] = None,
+        queue_client_for: Optional[Callable[[triggers.TriggerSpec], object]] = None,
     ):
         self.stores = stores
         self.sessions = sessions
         self.groups = groups
         self.stale_after = stale_after
         self._client_for = client_for or (lambda store: store.session().client("s3"))
+        self.policy = policy or triggers.Policy()
+        self._queue_client_for = queue_client_for
 
     # plans
 
@@ -424,6 +430,154 @@ class Actions:
                 f"unable to drop the lock on {target.definition} now: {describe(e)}"
             )
 
+    # triggers
+
+    def trigger_preview(
+        self,
+        principal: Principal,
+        store: str,
+        plan_id: str,
+        action: str,
+        now: datetime,
+        console_url: str,
+    ) -> "TriggerCheck":
+        """
+        What sending this trigger would do, without sending it: why it would
+        be refused, or the message it would send. Reads the plan from the
+        store, like the send itself.
+        """
+        target, row = self._trigger_target(principal, store, plan_id, action)
+        try:
+            spec, manifest = self._trigger_check(principal, target, action, now)
+        except ActionError as e:
+            return TriggerCheck(action, target, refused=str(e))
+        context = trigger_context(
+            action, target, manifest, principal, console_url, new_ulid(), new_ulid()
+        )
+        try:
+            message = triggers.render_message(action, spec, context)
+        except triggers.TemplateError as e:
+            return TriggerCheck(
+                action, target, refused=f"the message can't be rendered: {e}"
+            )
+        return TriggerCheck(action, target, message=message, queue=spec.queue_url)
+
+    def trigger(
+        self,
+        principal: Principal,
+        store: str,
+        plan_id: str,
+        action: str,
+        now: datetime,
+        console_url: str,
+        new_run_id: Optional[str] = None,
+    ) -> ActionResult:
+        """Send an apply or re-plan message for one plan's definition; audited."""
+        target, _ = self._trigger_target(principal, store, plan_id, action)
+        return self._audited(
+            principal,
+            f"plan.{triggers.VERBS[action]}",
+            target,
+            "",
+            now,
+            lambda: self._trigger(
+                principal, target, action, now, console_url, new_run_id or new_ulid()
+            ),
+        )
+
+    def _trigger_target(self, principal, store, plan_id, action):
+        if action not in triggers.ACTIONS:
+            raise NotFound(f"no trigger named {action}")
+        with self.sessions() as session:
+            row = session.get(db.Plan, (store, plan_id))
+            target = row and self._target(store, row.deployment, row.definition)
+        if row is None or not principal.allows("viewer", target.group):
+            raise NotFound(f"no plan {plan_id} in {store}")
+        target.target = plan_id
+        return target, row
+
+    def _trigger_check(self, principal, target, action, now):
+        """The trigger's spec and the plan's manifest, or why it can't be sent."""
+        why = self.policy.denied(
+            principal,
+            action,
+            target.store,
+            target.deployment,
+            target.definition,
+            target.group,
+        )
+        if why:
+            raise Denied(why)
+        config = self._store(target.store)
+        spec = config.triggers.spec(action)
+        if spec is None:
+            raise Refused(
+                f"no {triggers.LABELS[action].lower()} trigger is configured for "
+                f"store {target.store}"
+            )
+        client = self._client_for(config)
+        plans = S3ManifestStore(client, config.bucket, config.render(target.deployment))
+        found = plans.read(plans.record_key(target.definition, target.target))
+        if found is None or found[0] is None:
+            raise Refused("the plan's manifest is gone or unreadable")
+        manifest = found[0]
+        if action == "apply":
+            self._check_apply(client, config, target, manifest, now)
+        return spec, manifest
+
+    def _check_apply(self, client, config, target, manifest, now) -> None:
+        if manifest.status != "pending":
+            self._project_plan(target.store, manifest)
+            raise Refused(f"the plan is {manifest.status}, not pending")
+        if manifest.storage != "backend":
+            raise Refused(f"the plan is kept {manifest.storage}, not in the backend")
+        why = self._past_ttl(target, manifest, now)
+        if why:
+            raise Refused(f"the plan is {why}")
+        newer = self._newer_pending(target, manifest)
+        if newer:
+            raise Refused(f"superseded by the newer pending plan {newer}")
+        verdict = self._verdict(client, config, target, manifest, now)
+        if verdict is not None:
+            raise Refused(f"the plan is {verdict[0]}: {verdict[1]}")
+
+    def _newer_pending(self, target, manifest) -> Optional[str]:
+        with self.sessions() as session:
+            return session.scalar(
+                select(db.Plan.plan_id)
+                .where(
+                    db.Plan.store == target.store,
+                    db.Plan.deployment == target.deployment,
+                    db.Plan.definition == target.definition,
+                    db.Plan.status == "pending",
+                    db.Plan.created_at > manifest.created_at,
+                    db.Plan.plan_id != manifest.plan_id,
+                )
+                .order_by(db.Plan.created_at.desc())
+                .limit(1)
+            )
+
+    def _trigger(self, principal, target, action, now, console_url, new_run_id):
+        spec, manifest = self._trigger_check(principal, target, action, now)
+        context = trigger_context(
+            action, target, manifest, principal, console_url, new_run_id, new_ulid()
+        )
+        try:
+            message = triggers.render_message(action, spec, context)
+        except triggers.TemplateError as e:
+            raise Refused(f"the message can't be rendered: {e}") from None
+        message_id = triggers.send(spec, message, self._queue_client_for)
+        label = triggers.LABELS[action].lower()
+        detail = f"{label} requested for {target.definition} in {target.deployment}"
+        if action == "plan":
+            detail += f" as run {new_run_id}"
+        return ActionResult(
+            triggers.VERBS[action],
+            "done",
+            f"{detail}; sent to {spec.queue_url} as message {message_id}",
+            manifest.status,
+        )
+
     # shared
 
     def _target(self, store: str, deployment: str, definition: str) -> _Target:
@@ -487,6 +641,51 @@ class Actions:
             row.outcome = outcome
             row.detail = detail[:TEXT]
             session.commit()
+
+
+@dataclass
+class TriggerCheck:
+    """A trigger's preview: why it would be refused, or what it would send."""
+
+    action: str
+    target: _Target
+    refused: Optional[str] = None
+    message: Optional[triggers.Rendered] = None
+    queue: Optional[str] = None
+
+
+def trigger_context(
+    action: str,
+    target: _Target,
+    manifest: PlanManifest,
+    principal: Principal,
+    console_url: str,
+    new_run_id: str,
+    event_id: str,
+) -> Dict[str, object]:
+    """The variables a trigger message is rendered with; see triggers.VARIABLES."""
+    provenance = manifest.provenance
+    repo = provenance.repository
+    return {
+        "action": action,
+        "deployment": target.deployment,
+        "definition": target.definition,
+        "store": target.store,
+        "run_id": manifest.run_id,
+        "plan_id": manifest.plan_id,
+        "new_run_id": new_run_id if action == "plan" else None,
+        "event_id": event_id,
+        "console_url": console_url,
+        "user": principal.name,
+        "commit": repo.sha if repo else None,
+        "branch": repo.branch if repo else None,
+        "labels": dict(provenance.labels),
+        "metadata": dict(getattr(provenance, "metadata", None) or {}),
+        "plan_created_at": manifest.created_at.isoformat(),
+        "plan_expires_at": (
+            manifest.expires_at.isoformat() if manifest.expires_at else None
+        ),
+    }
 
 
 def _describe(error: Exception) -> str:

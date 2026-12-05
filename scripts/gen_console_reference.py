@@ -9,6 +9,8 @@ import argparse
 import os
 import sys
 
+import yaml
+
 from gen_reference import (
     REPO_ROOT,
     _command_section,
@@ -23,6 +25,12 @@ from tfworker_console.groups import Group, GroupsFile, Rule
 from tfworker_console.logs import LogSettings
 from tfworker_console.settings import ENV_PREFIX, ConsoleSettings
 from tfworker_console.stores import Credentials, StoreConfig, StoresFile
+from tfworker_console.triggers import (
+    DEFAULT_MESSAGES,
+    TriggerConfig,
+    TriggerSpec,
+    variables_table,
+)
 
 PAGE = REPO_ROOT / "docs" / "reference" / "console.md"
 HEADER = (
@@ -45,6 +53,40 @@ def _settings_table() -> list[str]:
             f"| {_field_default(field)} | {_escape(field.description or '')} |"
         )
     return lines + [""]
+
+
+def _triggers() -> list[str]:
+    lines = [
+        "## Triggers",
+        "",
+        "`trigger` at the top of the stores file applies to every store, and a",
+        "store's own `trigger` is deep-merged over it. See",
+        "[Apply and re-plan triggers](../console/actions.md#apply-and-re-plan-triggers).",
+        "",
+    ]
+    lines += _model_table(TriggerConfig)
+    lines += ["### trigger.apply, trigger.plan", ""]
+    lines += [_escape(TriggerSpec.__doc__ or ""), ""]
+    lines += _model_table(TriggerSpec)
+    lines += [
+        "`credentials` takes the fields of [stores[].credentials](#storescredentials).",
+        "",
+        "### Message variables",
+        "",
+    ]
+    lines += variables_table() + [""]
+    for action, message in DEFAULT_MESSAGES.items():
+        lines += [
+            f"### Default {action} message",
+            "",
+            "``` yaml",
+            yaml.safe_dump(
+                {"message": message}, sort_keys=False, default_flow_style=False
+            ).rstrip(),
+            "```",
+            "",
+        ]
+    return lines
 
 
 def render() -> str:
@@ -84,6 +126,7 @@ def render() -> str:
     lines += ["### stores[].credentials", ""]
     lines += [_escape(Credentials.__doc__ or ""), ""]
     lines += _model_table(Credentials)
+    lines += _triggers()
     lines += [
         "## Groups file",
         "",

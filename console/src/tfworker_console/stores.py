@@ -27,10 +27,17 @@ Sessions come from :mod:`.aws`, so with a base role, stores assume their
 ``role_arn`` from it, and stores without credentials use it.
 """
 
-from typing import Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import boto3
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 from tfworker.constants import DEFAULT_BACKEND_PREFIX
 
 from .aws import sessions
@@ -106,6 +113,12 @@ class StoreConfig(BaseModel):
         default_factory=Credentials,
         description="How to reach the bucket; boto3's usual chain when left out.",
     )
+    trigger: Optional[Dict[str, Any]] = Field(
+        None,
+        description="This store's apply and re-plan triggers, deep-merged over the "
+        "top-level `trigger`; `~` removes an inherited key.",
+    )
+    _triggers: Any = PrivateAttr(default=None)
 
     @field_validator("prefix")
     @classmethod
@@ -140,6 +153,15 @@ class StoreConfig(BaseModel):
         """A boto3 session with this store's credentials."""
         return self.credentials.session(self.region)
 
+    @property
+    def triggers(self):
+        """The merged, validated triggers; a store loaded on its own merges with nothing."""
+        if self._triggers is None:
+            from .triggers import build
+
+            self._triggers = build(None, self.trigger)
+        return self._triggers
+
 
 class StoresFile(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -147,6 +169,25 @@ class StoresFile(BaseModel):
     stores: List[StoreConfig] = Field(
         default_factory=list, description="The stores; names must be unique."
     )
+    trigger: Optional[Dict[str, Any]] = Field(
+        None,
+        description="Apply and re-plan triggers for every store; see "
+        "[Triggers](#triggers).",
+    )
+
+    @model_validator(mode="after")
+    def _triggers(self) -> "StoresFile":
+        from pydantic import ValidationError
+
+        from .settings import problems
+        from .triggers import build
+
+        for store in self.stores:
+            try:
+                store._triggers = build(self.trigger, store.trigger)
+            except ValidationError as e:
+                raise ValueError(f"trigger for store {store.name}: {problems(e)}")
+        return self
 
     @field_validator("stores")
     @classmethod
