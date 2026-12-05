@@ -91,9 +91,10 @@ terraform:
 ```
 
 - Values are strings, numbers or booleans; a mapping or list is refused when the configuration loads.
-- A key whose value is null is dropped, so `default(none)` leaves no key behind when the variable is unset. An empty string is kept as a value.
+- A key whose value is null is dropped, so `default(none)` leaves no key behind when the variable is unset. An empty string is kept as a value; `default(none, true)` also drops a variable that is set but empty, which CI systems often export.
 - The configuration is rendered with strict undefined variables, so an `env.X` that may be unset needs `default(...)` or an `{% if 'X' in env %}` guard.
-- `tojson` quotes the value so YAML reads it back unchanged whatever characters it holds; without it, an unset variable can also be dropped with an unquoted `default('~')`.
+- `tojson` quotes the value so YAML reads it back as the same string whatever characters it holds. Without it, YAML decides the type (`4821` becomes a number, a date is refused) and values holding `: `, ` #` or a newline break the file.
+- Keys must be strings, numbers must be finite, and a date must be quoted.
 - Metadata is stored in plain text in the state bucket and sent on the event bus. Never put secrets in it.
 
 `--run-label` is the command line's way to tag a run; `metadata` is the configuration's.

@@ -139,6 +139,20 @@ class TestManifestWritten:
             f"prefix/_tfworker/pending/net/{m.plan_id}"
         ]
 
+    def test_records_reporting_metadata(self, env, tmp_path):
+        from tfworker.custom_types.config_file import ReportingOptions
+
+        app_state, s3 = env
+        app_state.loaded_config.reporting = ReportingOptions(
+            metadata={"pipeline": "4821", "retry": False, "note": "deploy \U0001f680"}
+        )
+        save_plan(app_state, tmp_path)
+        assert stored(s3).provenance.metadata == {
+            "pipeline": "4821",
+            "retry": False,
+            "note": "deploy \U0001f680",
+        }
+
     def test_records_the_modules_the_plan_was_made_with(self, env, tmp_path):
         app_state, s3 = env
         d = definition(tmp_path / "planner")

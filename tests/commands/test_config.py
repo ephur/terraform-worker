@@ -179,18 +179,37 @@ class TestProcessTemplate:
             "      tilde: {{ env.MISSING | default('~') }}\n"
             "      empty: {{ env.EMPTY | default('') | tojson }}\n"
             "      odd: {{ env.ODD | tojson }}\n"
-            "{% if 'TICKET' in env %}"
+            "      emoji: {{ env.EMOJI | tojson }}\n"
+            "      blank: {{ env.EMPTY | default(none, true) | tojson }}\n"
+            "{% if 'TICKET' in env %}\n"
             "      ticket: {{ env.TICKET | tojson }}\n"
-            "{% endif %}"
+            "{% endif %}\n"
         )
-        env = {"PIPELINE": "4821", "EMPTY": "", "ODD": "a: b # c"}
+        env = {
+            "PIPELINE": "4821",
+            "EMPTY": "",
+            "ODD": "a: b # c",
+            "EMOJI": "go \U0001f680",
+        }
         rendered = c._process_template(str(tpl), {"var": {}, "env": env})
         config = ConfigFile(**yaml.safe_load(rendered)["terraform"])
         assert config.reporting.metadata == {
             "pipeline": "4821",
             "empty": "",
             "odd": "a: b # c",
+            "emoji": "go \U0001f680",
         }
+
+    def test_bare_reporting_metadata_key(self, tmp_path):
+        import yaml
+
+        from tfworker.custom_types.config_file import ConfigFile
+
+        tpl = tmp_path / "cfg.yaml"
+        tpl.write_text("terraform:\n  reporting:\n    metadata:\n")
+        rendered = c._process_template(str(tpl), {"var": {}, "env": {}})
+        config = ConfigFile(**yaml.safe_load(rendered)["terraform"])
+        assert config.reporting.metadata == {}
 
 
 class TestParameterSource:

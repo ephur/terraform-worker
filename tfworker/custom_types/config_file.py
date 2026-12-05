@@ -1,3 +1,4 @@
+import math
 from enum import Enum
 from typing import Any, Dict, List, Optional, Union
 
@@ -149,12 +150,29 @@ class ReportingOptions(FreezableBaseModel):
             return value
         out = {}
         for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError(f"{key!r}: keys must be strings; quote the key")
             if item is None:
                 continue
-            if isinstance(item, (dict, list)):
-                raise ValueError(f"{key}: values must be strings, numbers or booleans")
-            out[str(key)] = item
+            out[key] = _metadata_value(key, item)
         return out
+
+
+def _metadata_value(key: str, item: Any) -> Any:
+    if not isinstance(item, (str, bool, int, float)):
+        raise ValueError(
+            f"{key}: values must be strings, numbers or booleans; "
+            "quote dates and other values YAML would convert"
+        )
+    if isinstance(item, float) and not math.isfinite(item):
+        raise ValueError(f"{key}: numbers must be finite")
+    if isinstance(item, str):
+        # PyYAML reads a JSON-escaped character outside the BMP as two surrogates
+        try:
+            item = item.encode("utf-16", "surrogatepass").decode("utf-16")
+        except UnicodeDecodeError:
+            raise ValueError(f"{key}: not valid unicode") from None
+    return item
 
 
 class GlobalVars(FreezableBaseModel):

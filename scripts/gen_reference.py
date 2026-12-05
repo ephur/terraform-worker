@@ -44,6 +44,7 @@ HEADER = (
 # Fields whose validators accept less than their annotation.
 TYPE_OVERRIDES = {
     (LockingOptions, "actions"): "list of `plan` \\| `apply` \\| `destroy`",
+    (ReportingOptions, "metadata"): "map of string, number or boolean",
 }
 
 # Map keys named in nested handler section titles; "key" otherwise.

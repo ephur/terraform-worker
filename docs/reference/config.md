@@ -141,7 +141,7 @@ Writes run records and per-definition status beside each state; off when the blo
 | `state_serials` | boolean | `true` | Read state lineage and serial around plan and apply |
 | `status_retries` | integer | `5` | Attempts at a status update another run raced |
 | `backend_plans_only` | boolean | `true` | Record only runs that keep their plans in the backend (--backend-plans) |
-| `metadata` | map of typing.Annotated[str, Strict(strict=True)] or typing.Annotated[bool, Strict(strict=True)] or typing.Annotated[int, Strict(strict=True)] or typing.Annotated[float, Strict(strict=True)] |  | Free-form facts recorded verbatim with each run and saved plan; scalar values only, keys set to null are dropped. Never put secrets here. |
+| `metadata` | map of string, number or boolean |  | Free-form facts recorded verbatim with each run and saved plan; scalar values only, keys set to null are dropped. Never put secrets here. |
 
 ## Handlers
 
