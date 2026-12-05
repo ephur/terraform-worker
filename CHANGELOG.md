@@ -1,7 +1,10 @@
 # Unreleased
 
 ## Features
-- Plan manifests and run records list the names of changed outputs with their actions (`changes.outputs`, from terraform's `output_changes`), so a plan that only changes outputs no longer looks empty (#290). Output values are never recorded, sensitive or not. Like resource addresses, output names are always in plan manifests and in run records only with `reporting.resources` on. Additive within `tfworker.plan/v1` and `tfworker.run/v1`.
+- Plan manifests and run records list the names of changed outputs with their actions (`changes.outputs`, from terraform's `output_changes`), and count them in `changes.output_changes`, so a plan that only changes outputs no longer looks empty (#290). Output values are never recorded, sensitive or not. Like resource addresses, output names are always in plan manifests and in run records only with `reporting.resources` on; the count is always kept. `worker plans list` shows the count. Additive within `tfworker.plan/v1`, `tfworker.run/v1` and `tfworker.status/v1`.
+
+## Fixes
+- A saved plan that changes only outputs now becomes the definition's `pending_plan` in status (#290). Before, it was treated as a plan with no changes and cleared any older pending plan.
 
 # 2.0.0 (2026-12-03)
 

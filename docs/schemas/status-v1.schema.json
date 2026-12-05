@@ -80,6 +80,11 @@
           "title": "Import",
           "type": "integer"
         },
+        "output_changes": {
+          "default": 0,
+          "title": "Output Changes",
+          "type": "integer"
+        },
         "outputs": {
           "items": {
             "$ref": "#/$defs/OutputChange"
@@ -99,7 +104,6 @@
       "type": "object"
     },
     "OutputChange": {
-      "additionalProperties": true,
       "properties": {
         "actions": {
           "items": {

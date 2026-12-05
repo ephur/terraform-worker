@@ -49,7 +49,7 @@ The run id (`--run-id`, or a generated ULID), deployment, start and finish, over
 
 - where its state lives
 - each phase (init, plan, apply, destroy) with status, start, finish, duration, exit code, time spent waiting for the state lock, and the first error line on failure; phases the worker passed over are recorded as skipped with the reason. The failure reason is only the summary line of terraform's first error; the detail lines, which can carry provider values, are left out
-- plan change counts, changed resource addresses, and the names of changed outputs with their action (create, update, delete); `resources: false` keeps counts only
+- plan change counts, changed resource addresses, and the names of changed outputs with their list of actions (`create`, `update` or `delete`); `resources: false` keeps counts only, including `output_changes`, the number of changed outputs
 - the state lineage and serial the plan was based on, and the serial after apply
 - the modules terraform installed, with their source kind, ref and commit
 
@@ -57,7 +57,7 @@ The run id (`--run-id`, or a generated ULID), deployment, start and finish, over
 
 The latest plan, apply or destroy, and failure for a definition, plus:
 
-- `pending_plan`: a successful plan with changes, stored in the backend (`--backend-plans`). A later successful apply or destroy, or a later plan with no changes, clears it. A plan whose changes could not be read leaves it alone.
+- `pending_plan`: a successful plan with changes to resources or outputs, stored in the backend (`--backend-plans`). A later successful apply or destroy, or a later plan with no changes, clears it. A plan whose changes could not be read leaves it alone.
 
 ## Provenance
 

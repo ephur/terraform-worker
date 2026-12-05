@@ -9,6 +9,7 @@ from tfworker.report import (
     ChangeSummary,
     DefinitionResult,
     DefinitionStatus,
+    OutputChange,
     PhaseResult,
     Provenance,
     RunRecord,
@@ -93,17 +94,49 @@ class TestChangeSummary:
                 "odd": None,
             }
         }
+        plan["output_changes"].update(
+            {
+                "nested": {
+                    "actions": ["create"],
+                    "after": {"key": "nested-value"},
+                    "after_unknown": {"key": False},
+                    "after_sensitive": {"key": True},
+                },
+                "empty": {"actions": []},
+                "missing": {"before": "z"},
+                "bad_actions": {"actions": "update"},
+            }
+        )
         summary = ChangeSummary.from_plan_json(plan)
         assert [(o.name, o.actions) for o in summary.outputs] == [
             ("added", ["create"]),
+            ("nested", ["create"]),
             ("removed", ["delete"]),
             ("zone_id", ["update"]),
         ]
         assert summary.total == 0
-        dumped = summary.model_dump_json(by_alias=True)
-        for value in ('"a"', '"b"', "secret-ish", '"x"', '"y"'):
-            assert value not in dumped
-        assert summary.counts_only().outputs == []
+        assert summary.output_changes == 4
+        assert summary.has_changes
+        dumped = summary.model_dump(mode="json", by_alias=True)
+        assert all(set(o) == {"name", "actions"} for o in dumped["outputs"])
+        text = summary.model_dump_json(by_alias=True)
+        for value in ('"a"', '"b"', "secret-ish", '"x"', '"y"', "nested-value"):
+            assert value not in text
+        counts = summary.counts_only()
+        assert counts.outputs == []
+        assert counts.output_changes == 4
+
+    @pytest.mark.parametrize("outputs", [None, [], ["x"], "x", {"x": "update"}])
+    def test_from_plan_json_odd_outputs(self, outputs):
+        summary = ChangeSummary.from_plan_json({"output_changes": outputs})
+        assert summary.outputs == []
+        assert not summary.has_changes
+
+    def test_output_change_drops_values(self):
+        change = OutputChange.model_validate(
+            {"name": "n", "actions": ["update"], "after": "v"}
+        )
+        assert change.model_dump() == {"name": "n", "actions": ["update"]}
 
     def test_empty_plan(self):
         assert ChangeSummary.from_plan_json({}).total == 0
@@ -166,6 +199,15 @@ class TestMergeStatus:
     def test_not_pending(self, storage):
         run, result = _run(storage=storage, plan="succeeded", changes=CHANGES)
         assert merge_status(None, run, result, T0).pending_plan is None
+
+    def test_output_only_plan_is_pending(self):
+        changes = ChangeSummary.from_plan_json(
+            {"output_changes": {"zone_id": {"actions": ["update"]}}}
+        ).counts_only()
+        run, result = _run(plan="succeeded", changes=changes)
+        status = merge_status(None, run, result, T0)
+        assert status.pending_plan.run_id == "r1"
+        assert status.pending_plan.changes.output_changes == 1
 
     def test_no_changes_not_pending(self):
         run, result = _run(plan="succeeded", changes=ChangeSummary())
