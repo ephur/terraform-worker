@@ -434,6 +434,43 @@ class Actions:
 
     # triggers
 
+    def trigger_preview(
+        self,
+        principal: Principal,
+        store: str,
+        plan_id: str,
+        action: str,
+        now: datetime,
+        console_url: Optional[str],
+    ) -> "TriggerCheck":
+        """
+        What sending this trigger would do, without sending it: why it would
+        be refused, or the message it would send. Reads the plan from the
+        store, like the send itself.
+        """
+        target, _ = self._trigger_target(principal, store, plan_id, action)
+        try:
+            spec, manifest = self._trigger_check(
+                principal, target, action, now, project=False
+            )
+        except ActionError as e:
+            return TriggerCheck(action, target, refused=str(e))
+        except CLIENT_ERRORS as e:
+            log.warning(f"previewing {action} of {plan_id} failed: {e}")
+            return TriggerCheck(
+                action, target, refused=f"the store could not be read: {_describe(e)}"
+            )
+        context = trigger_context(
+            action, target, manifest, principal, console_url, new_ulid(), new_ulid()
+        )
+        try:
+            message = triggers.render_message(action, spec, context)
+        except triggers.TemplateError as e:
+            return TriggerCheck(
+                action, target, refused=f"the message can't be rendered: {e}"
+            )
+        return TriggerCheck(action, target, message=message, queue=spec.queue_url)
+
     def trigger(
         self,
         principal: Principal,
@@ -651,6 +688,17 @@ class Actions:
             row.outcome = outcome
             row.detail = detail[:TEXT]
             session.commit()
+
+
+@dataclass
+class TriggerCheck:
+    """A trigger's preview: why it would be refused, or what it would send."""
+
+    action: str
+    target: _Target
+    refused: Optional[str] = None
+    message: Optional[triggers.Rendered] = None
+    queue: Optional[str] = None
 
 
 def trigger_context(

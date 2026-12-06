@@ -1,0 +1,31 @@
+{% extends "base.html" %}{% from "_event.html" import changes %}
+{% block title %}{{ label }} {{ view.plan.definition }} · tfworker console{% endblock %}
+{% block content %}{% set p = view.plan %}{% set plan_link = link('/plans/' ~ (p.store | urlencode) ~ '/' ~ (p.plan_id | urlencode)) %}
+<div class="page-head"><div><nav class="crumbs" aria-label="Breadcrumb"><a href="{{ link('/plans') }}">Plans</a> / <a class="mono" href="{{ plan_link }}">{{ p.plan_id }}</a> / {{ label | lower }}</nav></div></div>
+<section class="card confirm" aria-labelledby="confirm-title">
+  <h1 id="confirm-title" style="font-size: 20px">{{ label }} <span class="mono">{{ p.definition }}</span> in {{ p.deployment }}?</h1>
+  <dl class="facts two" style="margin: 0; padding: 0; border: 0">
+    <div><dt>Plan</dt><dd class="mono">{{ p.plan_id }} <span class="muted">· {{ p.status }}</span></dd></div>
+    <div><dt>Changes</dt><dd>{{ changes(p.add, p.change, p.destroy_count) }}</dd></div>
+    <div><dt>Deployment</dt><dd>{{ p.deployment }} <span class="muted">· {{ p.group }} · store {{ p.store }}</span></dd></div>
+    <div><dt>Queue</dt><dd class="mono" style="overflow-wrap: anywhere; font-size: 11.5px">{{ check.queue or '-' }}</dd></div>
+  </dl>
+  {% if check.refused %}
+  <p class="notice bad" role="alert">This can't be sent: {{ check.refused }}.</p>
+  <div class="row"><a class="btn" href="{{ plan_link }}">Back to the plan</a></div>
+  {% else %}
+  {% if check.action == 'apply' %}
+  <p class="hint">Checked against the store just now: the plan is pending, unexpired, the newest for its definition, and its state has not moved. Only this definition is sent; the worker checks the plan again before applying it.</p>
+  {% else %}
+  <p class="hint">Asks for a new plan made with the inputs recorded on this plan: its commit, branch, labels and metadata. This plan is left as it is. The new plan gets its own run id.</p>
+  {% endif %}
+  <details open><summary class="muted" style="cursor: pointer; font-size: 12px">Message to be sent</summary><pre>{{ message_text }}</pre></details>
+  <p class="hint">The ids in the message are made again when it is sent.</p>
+  <form class="row" method="post" action="/plans/{{ p.store | urlencode }}/{{ p.plan_id | urlencode }}/{{ verb }}{% if scope_query %}?{{ scope_query }}{% endif %}">
+    <input type="hidden" name="back" value="plan">
+    <a class="btn btn-ghost" href="{{ plan_link }}">Cancel</a>
+    <button class="btn {% if check.action == 'apply' %}btn-apply{% else %}btn-primary{% endif %}" type="submit">Send {{ label | lower }}</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

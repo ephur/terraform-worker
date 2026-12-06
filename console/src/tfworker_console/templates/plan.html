@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_event.html" import changes %}{% from "_plan.html" import resource, symbol, label, siblings_badge %}
+{% extends "base.html" %}{% from "_triggers.html" import trigger_buttons with context %}{% from "_event.html" import changes %}{% from "_plan.html" import resource, symbol, label, siblings_badge %}
 {% block title %}{{ view.plan.definition }} plan {{ view.plan.plan_id }} · tfworker console{% endblock %}
 {% block content %}{% set p = view.plan %}
 <div class="page-head">
@@ -73,6 +73,7 @@
         <div><dt>Origin</dt><dd>{{ view.provenance.get('user') or '-' }}{% if view.provenance.get('host') %} <span class="muted">@ {{ view.provenance.host }}</span>{% endif %}</dd></div>
         <div><dt>Size</dt><dd>{{ (view.size / 1024) | round(1) }} KiB</dd></div>
       </dl>
+      {% if trigger_states(p, newer) %}<div style="margin-top: 14px">{{ trigger_buttons(p, newer) }}</div>{% endif %}
       {% if actions_enabled and p.status == 'pending' and p.storage != 'preview' and principal and principal.allows('operator', p.group) %}
       {% set base = '/plans/' ~ (p.store | urlencode) ~ '/' ~ (p.plan_id | urlencode) %}
       {% set q = ('?' ~ scope_query) if scope_query else '' %}
