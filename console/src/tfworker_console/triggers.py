@@ -24,13 +24,14 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Literal, Mapping, Optional
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional
 from urllib.parse import quote
 
 from jinja2 import TemplateSyntaxError, Undefined, UndefinedError
 from jinja2.sandbox import SandboxedEnvironment
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .auth import Principal
 from .stores import Credentials
 
 Action = Literal["apply", "plan"]
@@ -350,6 +351,44 @@ def render_message(
         group_id = str(group)
     dedup_id = f"apply-{context['plan_id']}"[:128] if action == "apply" else None
     return Rendered(body, group_id, context["event_id"], dedup_id)
+
+
+def send(
+    spec: TriggerSpec, message: Rendered, client_for: Optional[Callable] = None
+) -> str:
+    """Send a rendered message; returns the SQS message id."""
+    client = (client_for or _client)(spec)
+    params = {"QueueUrl": spec.queue_url, "MessageBody": message.text()}
+    if spec.fifo:
+        params["MessageGroupId"] = message.group_id or "tfworker"
+        params["MessageDeduplicationId"] = message.dedup_id or message.event_id
+    return client.send_message(**params)["MessageId"]
+
+
+def _client(spec: TriggerSpec):
+    return spec.credentials.session(spec.region).client("sqs")
+
+
+class Policy:
+    """
+    Who may ask for which action on which definition. Every trigger check
+    goes through :meth:`denied`, so a narrower policy can replace this one
+    without touching the screens or the API.
+    """
+
+    def denied(
+        self,
+        principal: Optional[Principal],
+        action: str,
+        store: str,
+        deployment: str,
+        definition: str,
+        group: str,
+    ) -> Optional[str]:
+        """None when allowed, otherwise why not."""
+        if principal is None or not principal.allows("operator", group):
+            return f"needs the operator role on {group}"
+        return None
 
 
 def variables_table() -> List[str]:
