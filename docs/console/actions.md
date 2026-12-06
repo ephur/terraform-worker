@@ -51,6 +51,17 @@ Operators see **Apply** on a pending plan and **Re-plan** on any plan, on the pl
 - **Apply** reads the plan's manifest from the store again and refuses a plan that is not pending, is kept outside the backend, has expired or passed its group's plan TTL, has a newer pending plan for the same definition (read from the store's pending index, so a plan saved since the last reconcile counts), or whose state has moved since it was made (the same check as Re-check). It also holds back a second apply of the same plan for 15 minutes after one was sent, so a double click or two operators don't queue two runs; the console never marks the plan, so after that the worker's apply gate is what refuses a repeat.
 - **Re-plan** works from a plan in any status. Its message carries the source plan's run id, commit, branch, labels and [metadata](../reporting.md#metadata), so the new plan replaces the source plan in its run, and handlers that track the run, such as the GitHub check run, update it. A message that should start a separate run can send `{{ new_run_id }}` instead. A second re-plan of the same plan is held back for 15 minutes too.
 
+### A whole run
+
+A run's page, `/runs/{run_id}` (linked from the runs list), lists every plan the run id made, grouped by deployment across stores, with the labels and metadata recorded with it. It offers two bulk actions:
+
+- **Apply all current** sends an apply for each plan that passes the Apply checks above; the rest are skipped with the reason.
+- **Re-plan all** sends a re-plan for each plan, each in its source plan's run, so the new plans replace these on the run's page. A message that sends `new_run_id` gets one id shared by every message of the batch.
+
+A run is acted on whole: the page, the confirmation and the send ignore the store, deployment, group and definitions filters, and cover every plan of the run in the groups you can see. The counts on the buttons come from the console's database; the confirmation checks every plan against its store again, so a plan whose state has moved since the last reconcile is skipped there. The confirmation renders every message: the fields all messages share are shown once, with `‹per message›` where they differ, then one row per message with the differing fields as columns (leaving out each message's own event id and links), each row expandable to its full message. Click a column heading to sort by it, in the browser. Skipped plans are listed with why. Type `apply N` (or `replan N`) to confirm.
+
+Each message is sent and audited on its own, like a single send, with the reason `apply all for run <run_id>` or `re-plan all for run <run_id>`. Nothing is sent when any message fails to render, or when the plans that pass the checks at send time are not exactly the ones confirmed; review the run again then. A re-plan's `new_run_id` is the one shown on the confirmation. A send that fails is reported (the first few by name; the audit log has them all) and the rest still go; the outcome is then `partial`.
+
 Who may send is decided by one check, given the user, the action, and the plan's store, deployment, definition and group. Today it allows the operator role on the plan's group.
 
 ### Messages

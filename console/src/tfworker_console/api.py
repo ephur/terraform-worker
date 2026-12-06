@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from . import queries, triggers
-from .actions import ActionError, Actions
+from .actions import ActionError, Actions, BatchCheck
 from .auth import Principal
 from .queries import Scope
 from .security import require_admin, require_operator, require_viewer
@@ -319,6 +319,34 @@ def _apply_blocked(plan: queries.PlanView, newer: bool) -> Optional[str]:
 def whole_run(scope: Scope) -> Scope:
     """A scope for a whole run: what the caller may see, whatever filters are set."""
     return Scope(resolver=scope.resolver, allowed=scope.allowed)
+
+
+def run_preview(
+    request: Request,
+    session: Session,
+    scope: Scope,
+    run_id: str,
+    action: str,
+    now: datetime,
+) -> Tuple[queries.RunPlans, BatchCheck, List[Tuple[queries.PlanView, str]]]:
+    """A run, the batch a bulk trigger would send, and every skipped plan with why."""
+    run = queries.run_plans(session, scope, run_id, now)
+    if run is None:
+        raise HTTPException(404, f"no plans for run {run_id}")
+    actions = request.app.state.actions
+    ready, skipped = run_candidates(actions, request.state.principal, run, action)
+    batch = actions.batch_preview(
+        request.state.principal,
+        [(i.plan.store, i.plan.plan_id) for i in ready],
+        action,
+        now,
+        lambda store, plan_id: _plan_url(request, store, plan_id),
+    )
+    by_plan = {(i.plan.store, i.plan.plan_id): i.plan for i in run.plans}
+    skipped = [(i.plan, why) for i, why in skipped] + [
+        (by_plan[(c.target.store, c.target.target)], c.refused) for c in batch.skipped
+    ]
+    return run, batch, skipped
 
 
 def run_candidates(
