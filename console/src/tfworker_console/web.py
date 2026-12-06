@@ -15,9 +15,10 @@ from sqlalchemy.orm import Session
 from tfworker.util.duration import format_duration
 
 from . import db, queries, triggers
-from .actions import ActionError
+from .actions import ActionError, BatchCheck
 from .api import (
     _filter_text,
+    _fleet_text,
     _plan_url,
     fleet_filters,
     fleet_set,
@@ -194,13 +195,6 @@ def _trigger_states(request: Request):
     return states
 
 
-def _matches(item: queries.DefinitionHealth, needle: str) -> bool:
-    return any(
-        needle in value.lower()
-        for value in (item.definition, item.deployment, item.group, item.store)
-    )
-
-
 @router.get("/", response_class=HTMLResponse)
 def fleet_page(
     request: Request,
@@ -219,7 +213,7 @@ def fleet_page(
         changes = None
     scoped = queries.definition_healths(session, scope, now)
     needle = q.strip().lower()
-    everything = [h for h in scoped if _matches(h, needle)] if needle else scoped
+    everything = queries.search_healths(scoped, needle)
     items = queries.fleet_matches(everything, health, changes, unreported=unreported)
     change_counts = {}
     if health == "changes":
@@ -849,7 +843,10 @@ def _bulk_page(request, session, scope, now, plans, verb, **page):
     action = triggers.BY_VERB.get(verb)
     if action is None or request.app.state.actions is None:
         raise HTTPException(404, f"no bulk action {verb}")
-    batch, skipped = set_preview(request, plans, action, now)
+    if plans.truncated:
+        batch, skipped = BatchCheck(action=action, checks=[]), []
+    else:
+        batch, skipped = set_preview(request, plans, action, now)
     return _render(
         request,
         "bulk_trigger.html",
@@ -978,7 +975,7 @@ def fleet_trigger_page(
         source="fleet",
         back="/",
         args=_fleet_args(filters),
-        filter_text=_filter_text(scope, **filters),
+        filter_text=_fleet_text(scope, filters),
     )
 
 
@@ -1001,7 +998,7 @@ def fleet_trigger(
         form,
         now,
         "/",
-        f"matching definitions ({_filter_text(scope, **filters)})",
+        f"matching definitions ({_fleet_text(scope, filters)})",
     )
 
 
