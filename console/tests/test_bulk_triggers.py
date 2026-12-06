@@ -290,7 +290,13 @@ class TestScreens:
         assert "health=changes, changes=outputs" in confirm
         done = client.post(
             "/bulk/fleet/replan?health=changes&changes=outputs",
-            data={"expected": "1", "confirm": "replan 1"},
+            data={
+                "expected": "1",
+                "confirm": "replan 1",
+                "digest": _digest(
+                    client, "fleet/replan", "health=changes&changes=outputs"
+                ),
+            },
         )
         assert done.url.path == "/"
         assert "re-plan requested for 1 of 1 plan" in done.text
