@@ -1,7 +1,8 @@
 import json
+import re
 
 import pytest
-from test_actions import BUCKET, HOUR, NOW, OPERATOR, manifest, refused
+from test_actions import BUCKET, HOUR, NOW, OPERATOR, VIEWER, manifest, refused
 from test_reconcile import aws  # noqa: F401
 from test_reconcile import engine  # noqa: F401
 from test_reconcile import sessions  # noqa: F401
@@ -256,12 +257,83 @@ class TestBatch:
             )
 
 
+class TestShared:
+    def test_marks_what_differs(self):
+        common, varying = triggers.shared(
+            [{"a": 1, "d": {"x": 1, "y": 2}}, {"a": 1, "d": {"x": 2, "y": 2}, "z": 3}]
+        )
+        assert common == {"a": 1, "d": {"x": triggers.PER_MESSAGE, "y": 2}}
+        assert varying == ["d.x", "z"]
+        assert triggers.shared([]) == (None, [])
+
+    def test_columns_leave_out_event_ids_and_links(self):
+        messages = [
+            triggers.Rendered(
+                {"id": f"e{i}", "source": f"https://c/{i}", "data": {"d": i}},
+                None,
+                f"e{i}",
+            )
+            for i in range(2)
+        ]
+        _, varying = triggers.shared([m.body for m in messages])
+        assert triggers.columns(messages, varying) == ["data.d"]
+
+
 class TestScreens:
     def test_run_page(self, world, client):  # noqa: F811
         page = client.get("/runs/run-1").text
+        # the projection has not seen dns go stale; the confirm page checks the store
+        assert "Apply all current (3)" in page and "Re-plan all (3)" in page
+        assert 'href="/runs/run-1/apply"' in page
         assert "pipeline=4821" in page and 'commit <span class="mono">4be1c09' in page
-        assert "p-west-net" in page
         assert client.get("/runs/nope").status_code == 404
+
+    def test_confirm_sort_and_send(self, world, client):  # noqa: F811
+        confirm = client.get("/runs/run-1/apply").text
+        assert "Apply 2 current plans from this run?" in confirm
+        assert triggers.PER_MESSAGE in confirm
+        assert 'Type <span class="mono">apply 2</span> to confirm' in confirm
+        assert '<span class="mono">dns</span> in east: the plan is stale' in confirm
+        assert "Also different in each message" in confirm
+        assert '<script src="/static/sort.js" defer></script>' in confirm
+        assert "data-sort>deployment</button>" in confirm
+        assert "data-v='\"west\"'" in confirm
+        script = client.get("/static/sort.js")
+        assert script.headers["content-type"].startswith("text/javascript")
+        assert "data-sort" in script.text
+        digest = re.search(r'name="digest" value="(\w+)"', confirm).group(1)
+        wrong = client.post(
+            "/runs/run-1/apply",
+            data={"expected": "2", "confirm": "apply 3", "digest": digest},
+        )
+        assert "type apply 2 to confirm" in wrong.text
+        assert received(world.sqs, world.apply_url) == []
+        done = client.post(
+            "/runs/run-1/apply",
+            data={"expected": "2", "confirm": " apply  2 ", "digest": digest},
+        )
+        assert done.url.path == "/runs/run-1"
+        assert "apply requested for 2 of 2 plans" in done.text
+        assert len(received(world.sqs, world.apply_url)) == 2
+
+    def test_replan_confirm(self, world, client):  # noqa: F811
+        confirm = client.get("/runs/run-1/replan").text
+        assert "Re-plan 3 definitions from this run?" in confirm
+        assert "replan 3" in confirm
+
+    def test_unknown_confirm_pages(self, world, client):  # noqa: F811
+        assert client.get("/runs/run-1/destroy").status_code == 404
+        assert client.get("/runs/nope/apply").status_code == 404
+        assert client.post("/runs/run-1/destroy", data={}).status_code == 404
+        assert client.post("/runs/nope/apply", data={}).status_code == 404
+
+    def test_nothing_to_send_page(self, world, client, monkeypatch):  # noqa: F811
+        monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", VIEWER)
+        page = client.get("/runs/run-1").text
+        assert "Apply all current (0)" in page
+        confirm = client.get("/runs/run-1/apply").text
+        assert "No plan in this run can be sent" in confirm
+        assert "needs the operator role" in confirm
 
 
 def test_trigger_why_for_an_unconfigured_store(world, client):  # noqa: F811
@@ -355,8 +427,42 @@ class TestPartial:
         assert result.outcome == "partial" and "locked" in result.message
         assert len(received(world.sqs, world.apply_url)) == 1
 
+    def test_partial_is_not_a_success_notice(
+        self, world, client, monkeypatch  # noqa: F811
+    ):  # noqa: F811
+        monkeypatch.setattr(
+            client.app.state.actions, "_queue_client_for", self.failing({1})
+        )
+        confirm = client.get("/runs/run-1/apply").text
+        digest = re.search(r'name="digest" value="(\w+)"', confirm).group(1)
+        done = client.post(
+            "/runs/run-1/apply",
+            data={"expected": "2", "confirm": "apply 2", "digest": digest},
+        )
+        assert 'class="notice bad"' in done.text and "1 failed" in done.text
+
+    def test_long_notices_are_cut(self, world, client, monkeypatch):  # noqa: F811
+        from tfworker_console.actions import ActionResult
+
+        monkeypatch.setattr(
+            client.app.state.actions,
+            "trigger_batch",
+            lambda *a, **k: ActionResult("apply-all", "done", "x" * 5000),
+        )
+        done = client.post(
+            "/runs/run-1/apply", data={"expected": "2", "confirm": "apply 2"}
+        )
+        assert "x" * 1000 in done.text and "x" * 1001 not in done.text
+
 
 class TestWholeRun:
+    def test_filters_are_ignored(self, world, client):  # noqa: F811
+        page = client.get("/runs/run-1?deployment=east").text
+        assert "p-west-net" in page
+        confirm = client.get("/runs/run-1/apply?deployment=east").text
+        assert "Apply 2 current plans" in confirm
+        assert "<option" in confirm and "Sandbox" in confirm
+
     def test_odd_provenance_does_not_break_the_page(self, world):
         from tfworker_console import db
 

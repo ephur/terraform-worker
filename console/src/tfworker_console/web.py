@@ -8,7 +8,7 @@ from typing import Optional
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -22,6 +22,7 @@ from .api import (
     get_scope,
     get_session,
     run_candidates,
+    run_preview,
     stale_after,
     trigger_why,
     whole_run,
@@ -40,6 +41,8 @@ ACTIVITY_ROWS = 50
 PLANS_PAGE_SIZE = 50
 # resources a plan page lists per action before offering the rest
 PLAN_GROUP_ROWS = 200
+NOTICE_CHARS = 1000
+SORT_SCRIPT = (resources.files("tfworker_console") / "static" / "sort.js").read_text()
 
 
 def _scope_pairs(scope: Scope) -> list:
@@ -477,9 +480,12 @@ def _act(request: Request, page: str, act) -> RedirectResponse:
         notice = {"ok": False, "text": "the console is not connected to any stores"}
     else:
         try:
-            notice = {"ok": True, "text": act(actions).message}
+            result = act(actions)
+            notice = {"ok": result.outcome != "partial", "text": result.message}
         except ActionError as e:
             notice = {"ok": False, "text": str(e)}
+    # the notice rides in the session cookie, which browsers cap at 4 KB
+    notice["text"] = notice["text"][:NOTICE_CHARS]
     request.session["notice"] = notice
     target = page + (f"?{request.url.query}" if request.url.query else "")
     return RedirectResponse(target, status_code=303)
@@ -583,6 +589,16 @@ def audit_page(
     )
 
 
+@router.get("/static/sort.js", include_in_schema=False)
+def sort_script():
+    """Sorts a table by a column heading's button; no data leaves the page."""
+    return Response(
+        SORT_SCRIPT,
+        media_type="text/javascript",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
 @router.get("/runs/{run_id}", response_class=HTMLResponse)
 def run_page(
     run_id: str,
@@ -608,6 +624,7 @@ def run_page(
         session,
         scope,
         run=run,
+        apply_why={(i.plan.store, i.plan.plan_id): why for i, why in bulk["apply"][1]},
         counts={action: len(ready) for action, (ready, _) in bulk.items()},
         statuses=_count_by(run.plans),
         triggers_on=any(_trigger_states(request)(i.plan, i.newer) for i in run.plans),
@@ -625,6 +642,104 @@ def _count_by(items) -> dict:
         )
         counts[status] = counts.get(status, 0) + 1
     return counts
+
+
+def bulk_preview(batch) -> dict:
+    """
+    What a bulk confirm page shows of a batch's messages: the fields they
+    share, then one row per message with the fields that differ as columns.
+    """
+    sendable = batch.ready
+    common, varying = triggers.shared([c.message.body for c in sendable])
+    cols = triggers.columns([c.message for c in sendable], varying)
+    return {
+        "rows": [
+            {
+                "check": c,
+                "fields": triggers.fields(c.message.body),
+                "text": json.dumps(c.message.body, indent=2, ensure_ascii=False),
+            }
+            for c in sendable
+        ],
+        "columns": cols,
+        "hidden": [p for p in varying if p not in cols],
+        "common_text": common is not None
+        and json.dumps(common, indent=2, ensure_ascii=False),
+    }
+
+
+@router.get("/runs/{run_id}/{verb}", response_class=HTMLResponse)
+def run_trigger_page(
+    run_id: str,
+    verb: str,
+    request: Request,
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    """Confirm Apply all current or Re-plan all, with every message to be sent."""
+    action = triggers.BY_VERB.get(verb)
+    if action is None or request.app.state.actions is None:
+        raise HTTPException(404, f"no page {verb} for run {run_id}")
+    scope = whole_run(scope)
+    run, batch, skipped = run_preview(request, session, scope, run_id, action, now)
+    return _render(
+        request,
+        "run_trigger.html",
+        session,
+        scope,
+        run=run,
+        batch=batch,
+        bulk=bulk_preview(batch),
+        skipped=skipped,
+        touched_groups=sorted({c.target.group for c in batch.ready}),
+        label=triggers.LABELS[action],
+        verb=verb,
+        action=action,
+        phrase=f"{verb} {len(batch.ready)}",
+    )
+
+
+@router.post("/runs/{run_id}/{verb}", response_class=HTMLResponse)
+def run_trigger(
+    run_id: str,
+    verb: str,
+    request: Request,
+    expected: int = Form(0),
+    confirm: str = Form(""),
+    digest: str = Form("", max_length=64),
+    new_run_id: str = Form("", max_length=64),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    page = f"/runs/{quote(run_id, safe='')}"
+    action = triggers.BY_VERB.get(verb)
+    if action is None:
+        raise HTTPException(404, f"no run action {verb}")
+    run = queries.run_plans(session, whole_run(scope), run_id, now)
+    if run is None:
+        raise HTTPException(404, f"no plans for run {run_id}")
+    # the sends write the audit log, which a reader left open would block
+    session.close()
+
+    def act(actions):
+        if " ".join(confirm.split()) != f"{verb} {expected}":
+            raise ActionError(f"type {verb} {expected} to confirm")
+        ready, _ = run_candidates(actions, request.state.principal, run, action)
+        return actions.trigger_batch(
+            request.state.principal,
+            [(i.plan.store, i.plan.plan_id) for i in ready],
+            action,
+            now,
+            lambda store, plan_id: _plan_url(request, store, plan_id),
+            expected,
+            f"{triggers.LABELS[action].lower()} all for run {run_id}",
+            digest=digest or None,
+            new_run_id=new_run_id or None,
+        )
+
+    return _act(request, page, act)
 
 
 @router.get("/runs", response_class=HTMLResponse)
