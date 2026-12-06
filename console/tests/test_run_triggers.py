@@ -336,6 +336,23 @@ class TestScreens:
         assert "needs the operator role" in confirm
 
 
+class TestApi:
+    def test_apply_all(self, world, client):  # noqa: F811
+        done = client.post("/api/v1/runs/run-1/apply", json={"expected": 2})
+        assert done.status_code == 200, done.text
+        assert done.json()["action"] == "apply-all"
+        again = client.post("/api/v1/runs/run-1/replan", json={"expected": 2})
+        assert again.status_code == 409
+        assert (
+            client.post("/api/v1/runs/run-1/destroy", json={"expected": 1}).status_code
+            == 404
+        )
+        assert (
+            client.post("/api/v1/runs/nope/apply", json={"expected": 1}).status_code
+            == 404
+        )
+
+
 def test_trigger_why_for_an_unconfigured_store(world, client):  # noqa: F811
     from tfworker_console.api import trigger_why
 
@@ -474,3 +491,29 @@ class TestWholeRun:
             session.commit()
         run = world.run()
         assert run.labels == {"n": "1"} and run.commit is None
+
+
+class TestPreviewApi:
+    def test_preview_then_send_exactly_that(self, world, client):  # noqa: F811
+        preview = client.get("/api/v1/runs/run-1/replan/preview").json()
+        assert preview["expected"] == 3 and preview["skipped"] == []
+        assert preview["broken"] == []
+        done = client.post(
+            "/api/v1/runs/run-1/replan",
+            json={
+                "expected": preview["expected"],
+                "digest": preview["digest"],
+                "new_run_id": preview["new_run_id"],
+            },
+        )
+        assert done.status_code == 200, done.text
+        bodies = received(world.sqs, world.plan_url)
+        assert {b["data"]["run_id"] for b in bodies} == {preview["new_run_id"]}
+
+    def test_preview_lists_skipped_plans(self, world, client):  # noqa: F811
+        preview = client.get("/api/v1/runs/run-1/apply/preview").json()
+        assert [p["plan_id"] for p in preview["send"]] == ["p-east-net", "p-west-net"]
+        (skipped,) = preview["skipped"]
+        assert skipped["plan_id"] == "p-east-dns" and "stale" in skipped["reason"]
+        assert client.get("/api/v1/runs/run-1/destroy/preview").status_code == 404
+        assert client.get("/api/v1/runs/nope/apply/preview").status_code == 404
