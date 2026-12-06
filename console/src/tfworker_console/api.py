@@ -363,7 +363,9 @@ def set_candidates(
     rest with why not. Each definition gets one message, from its newest
     plan that can be sent.
     """
-    return _candidates(actions, principal, plans.plans, action, once=True)
+    ready, skipped = _candidates(actions, principal, plans.plans, action, once=True)
+    skipped.extend((h, "it has no pending plan") for h in plans.without_plan)
+    return ready, skipped
 
 
 def _candidates(actions, principal, items, action, once):
@@ -378,7 +380,6 @@ def _candidates(actions, principal, items, action, once):
         else:
             sent[key] = "re-planned" if action == "plan" else "applied"
             ready.append(item)
-    skipped.extend((h, "it has no pending plan") for h in plans.without_plan)
     return ready, skipped
 
 
