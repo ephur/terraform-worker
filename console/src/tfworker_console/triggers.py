@@ -19,7 +19,9 @@ that renders to null or uses an undefined variable is left out. The result
 is sent as JSON.
 """
 
+import datetime
 import json
+import math
 import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional
@@ -54,9 +56,9 @@ VARIABLES: Dict[str, str] = {
     "store": "The console store the plan is in.",
     "run_id": "The run id of the source plan.",
     "plan_id": "The source plan's id.",
-    "new_run_id": "Re-plan only: a new ULID run id, one per click or per batch.",
+    "new_run_id": "Re-plan only: a new ULID run id for the new plan.",
     "event_id": "A new ULID for this message.",
-    "console_url": "Link to the source plan's page in the console.",
+    "console_url": "Link to the source plan's page; needs `TFWORKER_CONSOLE_PUBLIC_URL`.",
     "user": "The console user who asked.",
     "commit": "The commit of the configuration checkout recorded on the plan.",
     "branch": "The branch of that checkout.",
@@ -124,7 +126,9 @@ SAMPLE_CONTEXT: Dict[str, Any] = {
     "plan_expires_at": "2026-12-12T14:03:00+00:00",
 }
 
-_ONE_EXPRESSION = re.compile(r"^\s*\{\{(?P<expr>(?:(?!\}\}|\{\{).)*)\}\}\s*$", re.S)
+_ONE_EXPRESSION = re.compile(
+    r"^\s*\{\{-?(?P<expr>(?:(?!-?\}\}|\{\{).)*)-?\}\}\s*$", re.S
+)
 
 
 class _Missing(Undefined):
@@ -170,8 +174,8 @@ class TriggerSpec(BaseModel):
     )
     message_group_id: Optional[str] = Field(
         None,
-        description="FIFO queues: a Jinja string for the message group id. The "
-        "deduplication id is the message's `event_id`.",
+        description="FIFO queues: a Jinja string for the message group id. An "
+        "apply is deduplicated per plan, a re-plan per message.",
     )
 
     @field_validator("queue_url")
@@ -185,12 +189,12 @@ class TriggerSpec(BaseModel):
     def _templates(self) -> "TriggerSpec":
         try:
             if self.message is not None:
-                render(self.message, SAMPLE_CONTEXT)
+                json.dumps(render(self.message, SAMPLE_CONTEXT), allow_nan=False)
             if self.message_group_id:
                 render_value(self.message_group_id, SAMPLE_CONTEXT)
         except _Omit:
             pass
-        except TemplateError as e:
+        except (TemplateError, ValueError) as e:
             raise ValueError(str(e)) from None
         return self
 
@@ -224,7 +228,8 @@ def resolve(action: str, spec: TriggerSpec) -> Dict[str, Any]:
 def merge(base: Any, override: Any) -> Any:
     """
     A store's trigger over the global one: mappings merge key by key,
-    anything else replaces, and a None (``~``) value removes the key.
+    anything else replaces, and a None (``~``) value removes the key. A
+    ``message`` is replaced whole, as it replaces the default.
     """
     if not isinstance(base, Mapping) or not isinstance(override, Mapping):
         return override
@@ -232,7 +237,7 @@ def merge(base: Any, override: Any) -> Any:
     for key, value in override.items():
         if value is None:
             out.pop(key, None)
-        elif key in out:
+        elif key in out and key != "message":
             out[key] = merge(out[key], value)
         else:
             out[key] = value
@@ -254,6 +259,8 @@ def build(
 
 
 def _jsonable(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        raise TemplateError(f"{value!r} is not a JSON number")
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
     if isinstance(value, Mapping):
@@ -275,8 +282,10 @@ def render_value(value: Any, context: Mapping[str, Any]) -> Any:
             except _Omit:
                 continue
         return out
+    if isinstance(value, (datetime.date, datetime.time)):
+        raise TemplateError(f"{value!r} is not JSON; quote dates and times")
     if not isinstance(value, str):
-        return value
+        return _jsonable(value)
     names = _strict(context)
     try:
         match = _ONE_EXPRESSION.match(value)
@@ -322,9 +331,11 @@ class Rendered:
     body: Dict[str, Any]
     group_id: Optional[str]
     event_id: str
+    # an apply is the same request however often it is sent
+    dedup_id: Optional[str] = None
 
     def text(self) -> str:
-        return json.dumps(self.body, separators=(",", ":"), sort_keys=False)
+        return json.dumps(self.body, separators=(",", ":"), allow_nan=False)
 
 
 def render_message(
@@ -338,7 +349,8 @@ def render_message(
         except _Omit:
             raise TemplateError("message_group_id rendered to nothing") from None
         group_id = str(group)
-    return Rendered(body, group_id, context["event_id"])
+    dedup_id = f"apply-{context['plan_id']}"[:128] if action == "apply" else None
+    return Rendered(body, group_id, context["event_id"], dedup_id)
 
 
 def send(
@@ -349,7 +361,7 @@ def send(
     params = {"QueueUrl": spec.queue_url, "MessageBody": message.text()}
     if spec.fifo:
         params["MessageGroupId"] = message.group_id or "tfworker"
-        params["MessageDeduplicationId"] = message.event_id
+        params["MessageDeduplicationId"] = message.dedup_id or message.event_id
     return client.send_message(**params)["MessageId"]
 
 

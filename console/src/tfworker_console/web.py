@@ -16,7 +16,7 @@ from tfworker.util.duration import format_duration
 
 from . import db, queries, triggers
 from .actions import ActionError
-from .api import get_now, get_scope, get_session, stale_after
+from .api import _plan_url, get_now, get_scope, get_session, stale_after
 from .queries import Scope
 
 templates = Jinja2Templates(
@@ -145,11 +145,6 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
     )
     response.headers["Vary"] = "HX-Request"
     return response
-
-
-def _plan_url(request: Request, store: str, plan_id: str) -> str:
-    base = request.app.state.settings.public_url or str(request.base_url)
-    return triggers.plan_url(base, store, plan_id)
 
 
 def _trigger_states(request: Request):

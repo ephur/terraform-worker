@@ -79,12 +79,14 @@ class TestMerge:
         assert config.spec("apply") is None
         assert config.spec("destroy") is None
 
-    def test_messages_merge_between_global_and_store(self):
+    def test_a_store_message_replaces_the_global_one(self):
         config = triggers.build(
             {"apply": spec(message={"kind": "apply", "who": "{{ user }}"})},
-            {"apply": {"message": {"who": None, "where": "{{ store }}"}}},
+            {"apply": {"message": {"where": "{{ store }}"}}},
         )
-        assert config.apply.message == {"kind": "apply", "where": "{{ store }}"}
+        assert config.apply.message == {"where": "{{ store }}"}
+        inherited = triggers.build({"apply": spec(message={"kind": "x"})}, {})
+        assert inherited.apply.message == {"kind": "x"}
 
     def test_a_user_message_replaces_the_default(self):
         mine = triggers.TriggerSpec(**spec(message={"only": "{{ definition }}"}))
@@ -99,6 +101,8 @@ class TestMerge:
             ({"message": {"a": "{{ oops"}}, "oops"),
             ({"message_group_id": "{% if %}"}, "message_group_id|if"),
             ({"bogus": 1}, "bogus|extra"),
+            ({"message": {"when": __import__("datetime").date(2026, 1, 1)}}, "JSON"),
+            ({"message": {"n": float("nan")}}, "JSON number"),
             ({"credentials": {"role_arn": "a", "profile": "b"}}, "not both"),
         ],
     )
@@ -154,6 +158,13 @@ class TestRender:
     def test_values_that_are_not_json_become_strings(self):
         context = dict(self.context, when=NOW)
         assert triggers.render({"when": "{{ when }}"}, context) == {"when": str(NOW)}
+
+    def test_whitespace_control(self):
+        out = triggers.render(
+            {"a": "{{- labels -}}", "b": "{{ store -}}", "c": " {{- 1 }} "},
+            self.context,
+        )
+        assert out == {"a": {"origin": "ci"}, "b": "prod", "c": 1}
 
     def test_tuples_and_loops(self):
         context = dict(self.context, pair=("a", 1))
@@ -303,8 +314,10 @@ class Triggers(World):
     def actions(self, **kw) -> Actions:
         return Actions({"prod": self.store}, self.sessions, GROUPS, STALE_AFTER, **kw)
 
-    def send(self, action="apply", who=OPERATOR, plan_id="plan-1", **kw):
-        return self.actions(**kw).trigger(who, "prod", plan_id, action, NOW, URL)
+    def send(
+        self, action="apply", who=OPERATOR, plan_id="plan-1", now=NOW, url=URL, **kw
+    ):
+        return self.actions(**kw).trigger(who, "prod", plan_id, action, now, url)
 
 
 @pytest.fixture
@@ -441,6 +454,70 @@ class TestApply:
         )
         assert world.audit()[-1].outcome == "failed"
 
+    def test_a_queue_that_refuses(self, world):
+        world.store = store_with(
+            {"apply": spec(queue_url=QUEUE.replace("apply", "missing"))}
+        )
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        refused(lambda: world.send(), 502, "message could not be sent")
+
+    def test_a_second_apply_is_held_back(self, world):
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        world.send()
+        held = refused(lambda: world.send(now=NOW + HOUR / 6), 409, "olga asked")
+        assert "15 minutes" in str(held)
+        world.send(now=NOW + HOUR / 2)
+        assert len(received(world.sqs, world.apply_url)) == 2
+
+    def test_newer_plans_that_cannot_apply_do_not_supersede(self, world):
+        world.add_plan(manifest())
+        for plan_id, fields in (
+            ("plan-2", dict(expires_at=NOW - HOUR / 4)),
+            ("plan-3", dict(storage="preview")),
+        ):
+            world.add_plan(
+                manifest(
+                    plan_id=plan_id,
+                    run_id=plan_id,
+                    created=NOW - HOUR / 2,
+                    plan_key=f"tf/east/{plan_id}/network/terraform.tfplan",
+                    **fields,
+                )
+            )
+        world.state()
+        world.reconcile()
+        world.send()
+
+    def test_supersession_is_read_from_the_store(self, world):
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        newer = manifest(
+            plan_id="plan-2",
+            run_id="run-2",
+            created=NOW - HOUR / 2,
+            plan_key="tf/east/run-2/network/terraform.tfplan",
+        )
+        key = world.add_plan(newer)
+        # saved after the last reconcile, and still counted
+        refused(lambda: world.send(), 409, "newer pending plan plan-2")
+        # discarded in the store but still pending in the projection
+        world.reconcile()
+        world.plans().write(key, newer.moved("discarded", NOW))
+        world.send()
+
+    def test_without_a_console_url(self, world):
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        world.send(url=None)
+        (body,) = received(world.sqs, world.apply_url)
+        assert "source" not in body
+
     def test_fifo_queues(self, world):
         sqs = boto3.client("sqs", region_name="us-east-1")
         url = sqs.create_queue(
@@ -453,10 +530,25 @@ class TestApply:
         world.state()
         world.reconcile()
         world.send()
-        messages = sqs.receive_message(QueueUrl=url, AttributeNames=["MessageGroupId"])[
-            "Messages"
-        ]
+        messages = sqs.receive_message(QueueUrl=url, AttributeNames=["All"])["Messages"]
         assert messages[0]["Attributes"]["MessageGroupId"] == "east"
+        assert messages[0]["Attributes"]["MessageDeduplicationId"] == "apply-plan-1"
+
+    def test_fifo_defaults(self, world):
+        sqs = boto3.client("sqs", region_name="us-east-1")
+        url = sqs.create_queue(QueueName="plan.fifo", Attributes={"FifoQueue": "true"})[
+            "QueueUrl"
+        ]
+        world.store = store_with({"plan": spec(queue_url=url)})
+        world.add_plan(manifest())
+        world.reconcile()
+        world.send(action="plan")
+        world.send(action="plan")
+        messages = sqs.receive_message(
+            QueueUrl=url, AttributeNames=["All"], MaxNumberOfMessages=10
+        )["Messages"]
+        assert {m["Attributes"]["MessageGroupId"] for m in messages} == {"tfworker"}
+        assert len(messages) == 2
 
 
 class TestReplan:
@@ -508,6 +600,31 @@ class TestPreview:
             VIEWER, "prod", "plan-1", "plan", NOW, URL
         )
         assert "operator" in denied.refused
+
+    def test_a_store_error(self, world):
+        world.add_plan(manifest())
+        world.reconcile()
+        world.state()
+        world.s3.put_object(
+            Bucket=BUCKET, Key="tf/east/network/terraform.tfstate", Body=b"[1]"
+        )
+        check = world.actions().trigger_preview(
+            OPERATOR, "prod", "plan-1", "apply", NOW, URL
+        )
+        assert "could not be read" in check.refused
+
+    def test_previewing_does_not_project(self, world, mocker):
+        world.add_plan(manifest())
+        world.reconcile()
+        world.plans().write(
+            world.plans().record_key("network", "plan-1"),
+            manifest().moved("discarded", NOW),
+        )
+        check = world.actions().trigger_preview(
+            OPERATOR, "prod", "plan-1", "apply", NOW, URL
+        )
+        assert "discarded" in check.refused
+        assert world.row().status == "pending"
 
     def test_a_message_that_does_not_render(self, world):
         world.store = store_with(
@@ -669,6 +786,16 @@ class TestScreens:
         plan = PlanView(**{**values, **fields})
         assert why in _apply_blocked(plan, False)
         assert _apply_blocked(PlanView(**values), False) is None
+
+    def test_viewers_are_refused_on_screens_and_api(self, world, client, monkeypatch):
+        world.add_plan(manifest())
+        world.reconcile()
+        monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", VIEWER)
+        page = client.post("/plans/prod/plan-1/apply", data={"back": "plan"})
+        assert 'class="notice bad"' in page.text and "operator role" in page.text
+        api = client.post("/api/v1/plans/prod/plan-1/replan")
+        assert api.status_code == 403
+        assert received(world.sqs, world.plan_url) == []
 
     def test_api(self, world, client):
         world.add_plan(manifest())

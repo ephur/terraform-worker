@@ -270,6 +270,12 @@ def get_actions(request: Request) -> Actions:
     return actions
 
 
+def _plan_url(request: Request, store: str, plan_id: str) -> Optional[str]:
+    """A plan's link for messages; only from the public URL, never the request's host."""
+    base = request.app.state.settings.public_url
+    return base and triggers.plan_url(base, store, plan_id)
+
+
 class PlanAction(BaseModel):
     reason: str = Field("", max_length=1000, description="Required to discard")
 
@@ -289,7 +295,7 @@ def plan_action(
     request: Request,
     body: Optional[PlanAction] = None,
     actions: Actions = Depends(get_actions),
-    principal: Principal = Depends(require_operator),
+    principal: Principal = Depends(require_viewer),
     now: datetime = Depends(get_now),
 ) -> dict:
     """
@@ -308,11 +314,7 @@ def plan_action(
                 plan_id,
                 triggers.BY_VERB[action],
                 now,
-                triggers.plan_url(
-                    request.app.state.settings.public_url or str(request.base_url),
-                    store,
-                    plan_id,
-                ),
+                _plan_url(request, store, plan_id),
             )
             return asdict(result)
         reason = body.reason if body else ""

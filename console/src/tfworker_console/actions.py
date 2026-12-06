@@ -57,6 +57,8 @@ CLIENT_ERRORS = (
     botocore.exceptions.BotoCoreError,
 )
 TEXT = 2048
+# a second apply of the same plan inside this window is held back
+RESEND_AFTER = timedelta(minutes=15)
 
 
 class ActionError(Exception):
@@ -439,18 +441,25 @@ class Actions:
         plan_id: str,
         action: str,
         now: datetime,
-        console_url: str,
+        console_url: Optional[str],
     ) -> "TriggerCheck":
         """
         What sending this trigger would do, without sending it: why it would
         be refused, or the message it would send. Reads the plan from the
         store, like the send itself.
         """
-        target, row = self._trigger_target(principal, store, plan_id, action)
+        target, _ = self._trigger_target(principal, store, plan_id, action)
         try:
-            spec, manifest = self._trigger_check(principal, target, action, now)
+            spec, manifest = self._trigger_check(
+                principal, target, action, now, project=False
+            )
         except ActionError as e:
             return TriggerCheck(action, target, refused=str(e))
+        except CLIENT_ERRORS as e:
+            log.warning(f"previewing {action} of {plan_id} failed: {e}")
+            return TriggerCheck(
+                action, target, refused=f"the store could not be read: {_describe(e)}"
+            )
         context = trigger_context(
             action, target, manifest, principal, console_url, new_ulid(), new_ulid()
         )
@@ -469,7 +478,7 @@ class Actions:
         plan_id: str,
         action: str,
         now: datetime,
-        console_url: str,
+        console_url: Optional[str],
         new_run_id: Optional[str] = None,
     ) -> ActionResult:
         """Send an apply or re-plan message for one plan's definition; audited."""
@@ -496,7 +505,7 @@ class Actions:
         target.target = plan_id
         return target, row
 
-    def _trigger_check(self, principal, target, action, now):
+    def _trigger_check(self, principal, target, action, now, project=True):
         """The trigger's spec and the plan's manifest, or why it can't be sent."""
         why = self.policy.denied(
             principal,
@@ -522,40 +531,71 @@ class Actions:
             raise Refused("the plan's manifest is gone or unreadable")
         manifest = found[0]
         if action == "apply":
-            self._check_apply(client, config, target, manifest, now)
+            self._check_apply(client, config, plans, target, manifest, now, project)
         return spec, manifest
 
-    def _check_apply(self, client, config, target, manifest, now) -> None:
+    def _check_apply(self, client, config, plans, target, manifest, now, project):
         if manifest.status != "pending":
-            self._project_plan(target.store, manifest)
+            if project:
+                self._project_plan(target.store, manifest)
             raise Refused(f"the plan is {manifest.status}, not pending")
         if manifest.storage != "backend":
             raise Refused(f"the plan is kept {manifest.storage}, not in the backend")
         why = self._past_ttl(target, manifest, now)
         if why:
             raise Refused(f"the plan is {why}")
-        newer = self._newer_pending(target, manifest)
+        newer = self._newer_pending(plans, target, manifest, now)
         if newer:
             raise Refused(f"superseded by the newer pending plan {newer}")
         verdict = self._verdict(client, config, target, manifest, now)
         if verdict is not None:
             raise Refused(f"the plan is {verdict[0]}: {verdict[1]}")
+        recent = self._recent_apply(target, now)
+        if recent:
+            raise Refused(recent)
 
-    def _newer_pending(self, target, manifest) -> Optional[str]:
+    @staticmethod
+    def _newer_pending(plans, target, manifest, now) -> Optional[str]:
+        """A newer plan for the definition that could be applied, read from the store."""
+        newer = []
+        for key in plans.keys_for(target.definition, prune=False):
+            found = plans.read(key)
+            other = found and found[0]
+            if (
+                other is None
+                or other.plan_id == manifest.plan_id
+                or other.status != "pending"
+                or other.storage == "preview"
+                or other.is_expired(now)
+                or other.created_at <= manifest.created_at
+            ):
+                continue
+            newer.append(other)
+        return max(newer, key=lambda m: m.created_at).plan_id if newer else None
+
+    def _recent_apply(self, target, now) -> Optional[str]:
+        """Why a second apply of the same plan is held back, if it was asked for recently."""
         with self.sessions() as session:
-            return session.scalar(
-                select(db.Plan.plan_id)
+            entry_id = session.scalar(
+                select(db.AuditEntry.id)
                 .where(
-                    db.Plan.store == target.store,
-                    db.Plan.deployment == target.deployment,
-                    db.Plan.definition == target.definition,
-                    db.Plan.status == "pending",
-                    db.Plan.created_at > manifest.created_at,
-                    db.Plan.plan_id != manifest.plan_id,
+                    db.AuditEntry.action == "plan.apply",
+                    db.AuditEntry.outcome == "done",
+                    db.AuditEntry.store == target.store,
+                    db.AuditEntry.target == target.target,
+                    db.AuditEntry.at >= now - RESEND_AFTER,
                 )
-                .order_by(db.Plan.created_at.desc())
+                .order_by(db.AuditEntry.id.desc())
                 .limit(1)
             )
+            entry = entry_id and session.get(db.AuditEntry, entry_id)
+        if not entry:
+            return None
+        return (
+            f"{entry.actor} asked for this apply at {entry.at:%Y-%m-%d %H:%M} UTC; "
+            "wait for that run, or try again after "
+            f"{int(RESEND_AFTER.total_seconds() // 60)} minutes"
+        )
 
     def _trigger(self, principal, target, action, now, console_url, new_run_id):
         spec, manifest = self._trigger_check(principal, target, action, now)
@@ -566,7 +606,10 @@ class Actions:
             message = triggers.render_message(action, spec, context)
         except triggers.TemplateError as e:
             raise Refused(f"the message can't be rendered: {e}") from None
-        message_id = triggers.send(spec, message, self._queue_client_for)
+        try:
+            message_id = triggers.send(spec, message, self._queue_client_for)
+        except CLIENT_ERRORS as e:
+            raise Failed(f"the message could not be sent: {_describe(e)}") from e
         label = triggers.LABELS[action].lower()
         detail = f"{label} requested for {target.definition} in {target.deployment}"
         if action == "plan":

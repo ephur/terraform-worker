@@ -286,7 +286,7 @@ Where one action's messages go, and what they say.
 | `region` | string | required | The queue's region. |
 | `credentials` | object |  | How to reach the queue, the same shapes as a store's; never taken from the store. The base role or ambient credentials when left out. |
 | `message` | map of any |  | The message as a YAML mapping of Jinja string values; replaces the built-in default when set. |
-| `message_group_id` | string |  | FIFO queues: a Jinja string for the message group id. The deduplication id is the message's `event_id`. |
+| `message_group_id` | string |  | FIFO queues: a Jinja string for the message group id. An apply is deduplicated per plan, a re-plan per message. |
 
 `credentials` takes the fields of [stores[].credentials](#storescredentials).
 
@@ -300,9 +300,9 @@ Where one action's messages go, and what they say.
 | `store` | The console store the plan is in. |
 | `run_id` | The run id of the source plan. |
 | `plan_id` | The source plan's id. |
-| `new_run_id` | Re-plan only: a new ULID run id, one per click or per batch. |
+| `new_run_id` | Re-plan only: a new ULID run id for the new plan. |
 | `event_id` | A new ULID for this message. |
-| `console_url` | Link to the source plan's page in the console. |
+| `console_url` | Link to the source plan's page; needs `TFWORKER_CONSOLE_PUBLIC_URL`. |
 | `user` | The console user who asked. |
 | `commit` | The commit of the configuration checkout recorded on the plan. |
 | `branch` | The branch of that checkout. |
