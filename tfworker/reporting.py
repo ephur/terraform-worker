@@ -13,8 +13,8 @@ Two kinds of object are written under ``<prefix>/_tfworker/``:
   each definition, updated with a conditional write and retried when another
   run updated it first.
 
-Records hold resource addresses, actions, counts and timings. They never hold
-attribute values from plans or state.
+Records hold resource addresses, output names, actions, counts and timings.
+They never hold attribute or output values from plans or state.
 
 Reporting is core, configured by the ``reporting`` block under ``terraform:``
 and off when it is absent. By default only runs with ``--backend-plans`` are
