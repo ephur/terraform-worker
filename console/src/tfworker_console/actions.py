@@ -880,7 +880,7 @@ def trigger_context(
     target: _Target,
     manifest: PlanManifest,
     principal: Principal,
-    console_url: str,
+    console_url: Optional[str],
     new_run_id: str,
     event_id: str,
 ) -> Dict[str, object]:
