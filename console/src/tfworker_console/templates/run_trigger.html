@@ -8,7 +8,7 @@
   <p class="hint">Each plan was checked against its store just now. One message per definition, each for that definition only; the worker checks each plan again before applying it.</p>
   {% else %}
   <h1 id="confirm-title" style="font-size: 20px">Re-plan {{ n }} definition{{ '' if n == 1 else 's' }} from this run?</h1>
-  <p class="hint">One message per definition, each asking for a new plan made with the inputs recorded on its plan. They share the new run id <span class="mono">{{ batch.new_run_id }}</span>, so the new plans appear together on one run page.</p>
+  <p class="hint">One message per definition, each asking for a new plan made with the inputs recorded on its plan. Each re-plans in its source plan's run; a message that sends <span class="mono">new_run_id</span> starts run <span class="mono">{{ batch.new_run_id }}</span> instead, shared by all of them.</p>
   {% endif %}
   {% if batch.broken %}
   <p class="notice bad" role="alert">{{ batch.broken | length }} message{{ '' if batch.broken | length == 1 else 's' }} can't be rendered, so nothing can be sent. {{ batch.broken[0].target.definition }} in {{ batch.broken[0].target.deployment }}: {{ batch.broken[0].refused }}.</p>
