@@ -14,7 +14,6 @@ type; null or undefined values are left out.
 
 import datetime
 import json
-import math
 import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Tuple
@@ -253,15 +252,10 @@ def build(
 
 
 def _jsonable(value: Any) -> Any:
-    if isinstance(value, float) and not math.isfinite(value):
-        raise TemplateError(f"{value!r} is not a JSON number")
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    if isinstance(value, Mapping):
-        return {str(k): _jsonable(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(v) for v in value]
-    return str(value)
+    try:
+        return json.loads(json.dumps(value, default=str, allow_nan=False))
+    except (TypeError, ValueError) as e:
+        raise TemplateError(f"{value!r} is not JSON: {e}") from None
 
 
 def render_value(value: Any, context: Mapping[str, Any]) -> Any:

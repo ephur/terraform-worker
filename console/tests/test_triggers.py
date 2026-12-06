@@ -135,6 +135,16 @@ class TestRender:
             "fixed": 3,
         }
 
+    def test_values_become_json(self):
+        out = triggers.render(
+            {"pair": "{{ (1, 2) }}", "keys": "{{ {1: 'a'} }}", "r": "{{ range(2) }}"},
+            self.context,
+        )
+        assert out == {"pair": [1, 2], "keys": {"1": "a"}, "r": "range(0, 2)"}
+        for bad in (float("inf"), float("nan")):
+            with pytest.raises(triggers.TemplateError, match="is not JSON"):
+                triggers.render({"v": bad}, self.context)
+
     def test_nulls_and_undefined_are_left_out(self):
         out = triggers.render(
             {
