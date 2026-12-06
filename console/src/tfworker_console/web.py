@@ -871,6 +871,8 @@ def _bulk_send(request, plans, verb, form, now, back, what):
             raise ActionError(
                 f"more than {queries.BULK_LIMIT} matches; narrow the filters"
             )
+        if not form["digest"]:
+            raise ActionError("the confirmation is incomplete; review the plans again")
         ready, _ = set_candidates(actions, request.state.principal, plans, action)
         return actions.trigger_batch(
             request.state.principal,
@@ -880,7 +882,7 @@ def _bulk_send(request, plans, verb, form, now, back, what):
             lambda store, plan_id: _plan_url(request, store, plan_id),
             expected,
             f"{triggers.LABELS[action].lower()} all {what}",
-            digest=form["digest"] or None,
+            digest=form["digest"],
             new_run_id=form["new_run_id"] or None,
         )
 

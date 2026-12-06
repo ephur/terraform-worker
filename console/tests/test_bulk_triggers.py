@@ -62,6 +62,10 @@ def seed_outputs(world):  # noqa: F811
     world.reconcile()
 
 
+def _digest(client, path, query):
+    return client.get(f"/api/v1/bulk/{path}/preview?{query}").json()["digest"]
+
+
 def plan_set(world, **filters):  # noqa: F811
     with world.sessions() as session:
         return queries.plan_set(session, Scope(resolver=_resolver()), NOW, **filters)
@@ -155,9 +159,18 @@ class TestScreens:
             "/bulk/plans/apply", data={"expected": "2", "confirm": "apply 3"}
         )
         assert "type apply 2 to confirm" in wrong.text
+        bare = client.post(
+            "/bulk/plans/apply", data={"expected": "2", "confirm": "apply 2"}
+        )
+        assert "review the plans again" in bare.text
+        assert received(world.sqs, world.apply_url) == []
         done = client.post(
             "/bulk/plans/apply?siblings=false",
-            data={"expected": "2", "confirm": "apply 2"},
+            data={
+                "expected": "2",
+                "confirm": "apply 2",
+                "digest": _digest(client, "plans/apply", "siblings=false"),
+            },
         )
         assert done.url.path == "/plans"
         assert "apply requested for 2 of 2 plans" in done.text
@@ -206,7 +219,11 @@ class TestScreens:
         assert 'action="/bulk/plans/apply?deployment=east"' in confirm
         done = client.post(
             "/bulk/plans/apply?deployment=east",
-            data={"expected": "1", "confirm": "apply 1"},
+            data={
+                "expected": "1",
+                "confirm": "apply 1",
+                "digest": _digest(client, "plans/apply", "deployment=east"),
+            },
         )
         assert "apply requested for 1 of 1 plan" in done.text
         audit = client.get("/api/v1/audit").json()
