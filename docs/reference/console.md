@@ -300,7 +300,7 @@ Where one action's messages go, and what they say.
 | `store` | The console store the plan is in. |
 | `run_id` | The run id of the source plan. |
 | `plan_id` | The source plan's id. |
-| `new_run_id` | Re-plan only: a new ULID run id for the new plan. |
+| `new_run_id` | Re-plan only: a new ULID run id, for a message that starts a new run instead of re-planning in the source plan's run. |
 | `event_id` | A new ULID for this message. |
 | `console_url` | Link to the source plan's page; needs `TFWORKER_CONSOLE_PUBLIC_URL`. |
 | `user` | The console user who asked. |
@@ -347,8 +347,7 @@ message:
   subject: '{{ deployment }}/{{ definition }}'
   datacontenttype: application/json
   data:
-    run_id: '{{ new_run_id }}'
-    source_run_id: '{{ run_id }}'
+    run_id: '{{ run_id }}'
     source_plan_id: '{{ plan_id }}'
     deployment: '{{ deployment }}'
     definition: '{{ definition }}'
