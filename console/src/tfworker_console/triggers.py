@@ -56,7 +56,7 @@ VARIABLES: Dict[str, str] = {
     "store": "The console store the plan is in.",
     "run_id": "The run id of the source plan.",
     "plan_id": "The source plan's id.",
-    "new_run_id": "Re-plan only: a new ULID run id for the new plan.",
+    "new_run_id": "Re-plan only: a new ULID run id for the new plan; one id is shared by every message of a Re-plan all.",
     "event_id": "A new ULID for this message.",
     "console_url": "Link to the source plan's page; needs `TFWORKER_CONSOLE_PUBLIC_URL`.",
     "user": "The console user who asked.",

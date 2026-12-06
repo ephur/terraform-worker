@@ -1,14 +1,15 @@
 import json
 
 import pytest
-from test_actions import BUCKET, HOUR, NOW, OPERATOR, manifest
+from test_actions import BUCKET, HOUR, NOW, OPERATOR, manifest, refused
 from test_reconcile import aws  # noqa: F401
 from test_reconcile import engine  # noqa: F401
 from test_reconcile import sessions  # noqa: F401
 from test_reconcile import put, record
 from test_triggers import PROVENANCE, Triggers, client, received  # noqa: F401
 
-from tfworker_console import queries
+from tfworker_console import queries, triggers
+from tfworker_console.actions import ActionError
 from tfworker_console.queries import Scope
 
 
@@ -53,6 +54,33 @@ class Run(Triggers):
     def run_of(self, run_id):
         with self.sessions() as session:
             return queries.run_plans(session, Scope(resolver=_resolver()), run_id, NOW)
+
+    def batch(
+        self,
+        action="apply",
+        who=OPERATOR,
+        expected=None,
+        plans=None,
+        digest=None,
+        new_run_id=None,
+        **kw,
+    ):
+        plans = plans or [(i.plan.store, i.plan.plan_id) for i in self.run().plans]
+        actions = self.actions(**kw)
+        if expected is None:
+            preview = actions.batch_preview(who, plans, action, NOW, lambda s, p: None)
+            expected = len(preview.ready)
+        return actions.trigger_batch(
+            who,
+            plans,
+            action,
+            NOW,
+            lambda s, p: f"https://c/{p}",
+            expected,
+            "bulk",
+            digest=digest,
+            new_run_id=new_run_id,
+        )
 
 
 def _resolver():
@@ -110,6 +138,124 @@ class TestRunPlans:
         assert "Apply all current" not in page
 
 
+class TestBatch:
+    def test_preview_skips_what_fails_its_checks(self, world):
+        plans = [(i.plan.store, i.plan.plan_id) for i in world.run().plans]
+        batch = world.actions().batch_preview(
+            OPERATOR, plans, "apply", NOW, lambda s, p: None
+        )
+        assert [c.target.target for c in batch.ready] == ["p-east-net", "p-west-net"]
+        assert [c.target.target for c in batch.skipped] == ["p-east-dns"]
+        assert "stale" in batch.skipped[0].refused
+        assert batch.new_run_id is None
+        assert received(world.sqs, world.apply_url) == []
+
+    def test_apply_all_sends_each_and_audits_each(self, world):
+        result = world.batch()
+        assert result.action == "apply-all"
+        assert "apply requested for 2 of 2 plans; 1 skipped" == result.message
+        bodies = received(world.sqs, world.apply_url)
+        assert sorted(b["data"]["plan_id"] for b in bodies) == [
+            "p-east-net",
+            "p-west-net",
+        ]
+        assert {b["source"] for b in bodies} == {
+            "https://c/p-east-net",
+            "https://c/p-west-net",
+        }
+        with world.sessions() as session:
+            from tfworker_console import db
+
+            rows = session.query(db.AuditEntry).filter_by(action="plan.apply").all()
+        assert sorted(r.target for r in rows) == ["p-east-net", "p-west-net"]
+        assert {r.outcome for r in rows} == {"done"} and {r.reason for r in rows} == {
+            "bulk"
+        }
+
+    def test_replan_all_shares_one_new_run_id(self, world):
+        result = world.batch("plan")
+        bodies = received(world.sqs, world.plan_url)
+        assert len(bodies) == 3
+        run_ids = {b["data"]["run_id"] for b in bodies}
+        assert len(run_ids) == 1 and run_ids.pop() in result.message
+        assert len({b["id"] for b in bodies}) == 3
+
+    def test_a_count_that_changed_sends_nothing(self, world):
+        e = refused(lambda: world.batch(expected=3), 409, "not the 3 confirmed")
+        assert "nothing was sent" in str(e)
+        assert received(world.sqs, world.apply_url) == []
+
+    def test_nothing_to_send(self, world):
+        refused(
+            lambda: world.batch(plans=[("prod", "p-east-dns")], expected=1),
+            409,
+            "none of these plans",
+        )
+
+    def test_one_render_error_blocks_the_batch(self, world):
+        world.store = world.store.model_copy()
+        bad = triggers.build(
+            None,
+            {
+                "apply": {
+                    "queue_url": world.apply_url,
+                    "region": "us-east-1",
+                    "message": {
+                        "n": "{{ metadata.attempt / 0 if deployment == 'west' else 1 }}"
+                    },
+                }
+            },
+        )
+        world.store._triggers = bad
+        refused(lambda: world.batch(expected=2), 409, "can't be rendered")
+        assert received(world.sqs, world.apply_url) == []
+
+    def test_failed_sends_are_reported(self, world):
+        class Flaky:
+            calls = 0
+
+            def send_message(self, **kw):
+                import botocore.exceptions
+
+                Flaky.calls += 1
+                if Flaky.calls == 1:
+                    raise botocore.exceptions.ClientError(
+                        {"Error": {"Code": "AccessDenied", "Message": "no"}},
+                        "SendMessage",
+                    )
+                return {"MessageId": "m-2"}
+
+        result = world.batch(queue_client_for=lambda spec: Flaky())
+        assert "1 of 2" in result.message and "AccessDenied" in result.message
+
+    def test_all_sends_failing_is_a_failure(self, world):
+        class Down:
+            def send_message(self, **kw):
+                import botocore.exceptions
+
+                raise botocore.exceptions.ClientError(
+                    {"Error": {"Code": "AccessDenied", "Message": "no"}}, "SendMessage"
+                )
+
+        refused(
+            lambda: world.batch(queue_client_for=lambda spec: Down()),
+            502,
+            "0 of 2",
+        )
+
+    def test_plans_out_of_sight_are_skipped(self, world):
+        batch = world.actions().batch_preview(
+            OPERATOR, [("prod", "nope")], "apply", NOW, lambda s, p: None
+        )
+        assert batch.skipped[0].refused == "no plan nope in prod"
+
+    def test_unknown_action(self, world):
+        with pytest.raises(ActionError):
+            world.actions().batch_preview(
+                OPERATOR, [], "destroy", NOW, lambda s, p: None
+            )
+
+
 class TestScreens:
     def test_run_page(self, world, client):  # noqa: F811
         page = client.get("/runs/run-1").text
@@ -128,6 +274,86 @@ def test_trigger_why_for_an_unconfigured_store(world, client):  # noqa: F811
     assert trigger_why(actions, OPERATOR, plan, "plan") == (
         "no re-plan trigger is configured for store quiet"
     )
+
+
+RUN_ID = "01JF5C2X7HJ0R3T8KQ4M6V9B2D"
+
+
+class TestExactly:
+    def test_a_different_set_of_plans_sends_nothing(self, world):
+        refused(lambda: world.batch(digest="0" * 20), 409, "not the ones confirmed")
+        assert received(world.sqs, world.apply_url) == []
+
+    def test_the_previewed_set_sends(self, world):
+        plans = [(i.plan.store, i.plan.plan_id) for i in world.run().plans]
+        preview = world.actions().batch_preview(
+            OPERATOR, plans, "apply", NOW, lambda s, p: None
+        )
+        assert world.batch(expected=2, digest=preview.digest).outcome == "done"
+
+    def test_replan_uses_the_previewed_run_id(self, world):
+        world.batch("plan", new_run_id=RUN_ID)
+        bodies = received(world.sqs, world.plan_url)
+        assert {b["data"]["run_id"] for b in bodies} == {RUN_ID}
+
+    def test_a_bad_run_id_is_refused(self, world):
+        refused(
+            lambda: world.batch("plan", new_run_id="nope", expected=3),
+            400,
+            "not a run id",
+        )
+
+    def test_a_replan_is_held_back(self, world):
+        world.batch("plan")
+        refused(lambda: world.batch("plan", expected=3), 409, "none of these plans")
+
+
+class TestPartial:
+    def failing(self, fail):
+        class Queue:
+            calls = 0
+
+            def send_message(self, **kw):
+                import botocore.exceptions
+
+                Queue.calls += 1
+                if Queue.calls in fail:
+                    raise botocore.exceptions.ClientError(
+                        {"Error": {"Code": "AccessDenied", "Message": "no"}},
+                        "SendMessage",
+                    )
+                return {"MessageId": "m"}
+
+        return lambda spec: Queue()
+
+    def test_failures_are_capped_and_partial(self, world):
+        for n in range(5):
+            world.add_plan(planned("east", f"svc-{n}", f"p-svc-{n}"))
+            state(world, "east", f"svc-{n}")
+        world.reconcile()
+        result = world.batch(queue_client_for=self.failing({1, 2, 3, 4, 5}))
+        assert result.outcome == "partial"
+        assert "5 failed" in result.message and "and 2 more" in result.message
+        assert result.message.endswith("see the audit log")
+
+    def test_a_database_error_is_one_failure(self, world, monkeypatch):
+        from sqlalchemy.exc import OperationalError
+
+        from tfworker_console.actions import Actions
+
+        real = Actions._audit_start
+        calls = []
+
+        def flaky(self, *args):
+            calls.append(1)
+            if len(calls) == 1:
+                raise OperationalError("insert", {}, Exception("locked"))
+            return real(self, *args)
+
+        monkeypatch.setattr(Actions, "_audit_start", flaky)
+        result = world.batch()
+        assert result.outcome == "partial" and "locked" in result.message
+        assert len(received(world.sqs, world.apply_url)) == 1
 
 
 class TestWholeRun:
