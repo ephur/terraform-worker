@@ -1,0 +1,41 @@
+{% extends "base.html" %}{% from "_triggers.html" import trigger_buttons with context %}{% from "_event.html" import changes %}
+{% block title %}Run {{ run.run_id }} · tfworker console{% endblock %}
+{% block content %}{% set base = '/runs/' ~ (run.run_id | urlencode) %}
+<div class="page-head">
+  <div>
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="{{ link('/runs') }}">Runs</a> / run</nav>
+    <h1 class="mono" style="font-size: 22px; font-weight: 600">{{ run.run_id }}</h1>
+    <p>Planned {{ run.planned_at.strftime('%Y-%m-%d %H:%M') }} · {{ run.deployments | length }} deployment{{ '' if run.deployments | length == 1 else 's' }} in {{ run.stores | length }} store{{ '' if run.stores | length == 1 else 's' }}{% if run.commit %} · commit <span class="mono">{{ run.commit[:7] }}</span>{% endif %}{% if run.branch %} on <span class="mono">{{ run.branch }}</span>{% endif %}</p>
+  </div>
+</div>
+{% include "_notice.html" %}
+<div class="kpis" aria-label="Plans in this run" style="margin-bottom: 16px">
+  <div class="kpi"><b>{{ run.plans | length }}</b>definitions planned</div>
+  {% if triggers_on %}<div class="kpi"><b>{{ counts.apply }}</b>current, can apply</div>{% endif %}
+  {% for status, n in statuses | dictsort %}<div class="kpi"><b>{{ n }}</b>{{ status }}</div>{% endfor %}
+</div>
+{% if run.labels or run.metadata %}
+<section class="card" aria-labelledby="recorded-title" style="margin-bottom: 16px">
+  <div class="card-head"><h2 id="recorded-title">Recorded with the run</h2><span class="muted" style="font-size: 12px">from its first plan; each message carries its own plan's <span class="mono">labels</span> and <span class="mono">metadata</span></span></div>
+  <div class="tags">{% for k, v in run.labels | dictsort %}<span class="tag mono">{{ k }}={{ v }}</span>{% endfor %}{% for k, v in run.metadata | dictsort %}<span class="tag mono">{{ k }}={{ v }}</span>{% endfor %}</div>
+</section>
+{% endif %}
+<div class="card table-card"><table>
+  <tr><th>Definition</th><th>Plan</th><th>Changes</th><th>Status</th>{% if triggers_on %}<th><span class="sr-only">Actions</span></th>{% endif %}</tr>
+  {% set ns = namespace(dep=None) %}
+  {% for item in run.plans %}{% set p = item.plan %}
+  {% if ns.dep != (p.store, p.deployment) %}{% set ns.dep = (p.store, p.deployment) %}
+  <tr class="dep"><td colspan="{{ 5 if triggers_on else 4 }}">{{ p.deployment }} <span class="muted" style="font-weight: 400">· {{ p.group }} · store {{ p.store }}</span></td></tr>
+  {% endif %}
+  <tr>
+    <td class="mono"><a href="/definitions/{{ p.definition | urlencode }}{% if scope_query %}?{{ scope_query }}{% endif %}">{{ p.definition }}</a></td>
+    <td><a class="mono" href="{{ link('/plans/' ~ (p.store | urlencode) ~ '/' ~ (p.plan_id | urlencode)) }}">{{ p.plan_id }}</a></td>
+    <td>{{ changes(p.add, p.change, p.destroy_count) }}</td>
+    <td><span class="pill s-{{ p.status }}">{{ p.status }}</span>{% if item.newer and p.status == 'pending' %} <span class="pill s-superseded">superseded</span>{% endif %}</td>
+    {% if triggers_on %}
+    <td>{{ trigger_buttons(p, item.newer, quiet=True) }}</td>
+    {% endif %}
+  </tr>
+  {% endfor %}
+</table></div>
+{% endblock %}
