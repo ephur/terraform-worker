@@ -336,20 +336,10 @@ def run_preview(
     run = queries.run_plans(session, scope, run_id, now)
     if run is None:
         raise HTTPException(404, f"no plans for run {run_id}")
-    actions = request.app.state.actions
-    ready, skipped = run_candidates(actions, request.state.principal, run, action)
-    batch = actions.batch_preview(
-        request.state.principal,
-        [(i.plan.store, i.plan.plan_id) for i in ready],
-        action,
-        now,
-        lambda store, plan_id: _plan_url(request, store, plan_id),
+    ready, skipped = run_candidates(
+        request.app.state.actions, request.state.principal, run, action
     )
-    by_plan = {(i.plan.store, i.plan.plan_id): i.plan for i in run.plans}
-    skipped = [(i.plan, why) for i, why in skipped] + [
-        (by_plan[(c.target.store, c.target.target)], c.refused) for c in batch.skipped
-    ]
-    return run, batch, skipped
+    return (run, *_batch_preview(request, run.plans, ready, skipped, action, now))
 
 
 def run_candidates(
@@ -357,16 +347,9 @@ def run_candidates(
     principal: Optional[Principal],
     run: queries.RunPlans,
     action: str,
-) -> Tuple[List[queries.RunPlan], List[Tuple[queries.RunPlan, str]]]:
+) -> Tuple[List[queries.RunPlan], List[Tuple[object, str]]]:
     """A run's plans a bulk trigger would check and send, and the rest with why not."""
-    ready, skipped = [], []
-    for item in run.plans:
-        why = trigger_why(actions, principal, item.plan, action, item.newer)
-        if why:
-            skipped.append((item, why))
-        else:
-            ready.append(item)
-    return ready, skipped
+    return _candidates(actions, principal, run.plans, action, once=False)
 
 
 def set_candidates(
@@ -380,37 +363,46 @@ def set_candidates(
     rest with why not. Each definition gets one message, from its newest
     plan that can be sent.
     """
+    ready, skipped = _candidates(actions, principal, plans.plans, action, once=True)
+    skipped.extend((h, "it has no pending plan") for h in plans.without_plan)
+    return ready, skipped
+
+
+def _candidates(actions, principal, items, action, once):
     ready, skipped, sent = [], [], {}
-    for item in plans.plans:
+    for item in items:
         key = (item.plan.store, item.plan.deployment, item.plan.definition)
         why = trigger_why(actions, principal, item.plan, action, item.newer)
-        if not why and key in sent:
+        if not why and once and key in sent:
             why = f"a newer plan of it is {sent[key]} instead"
         if why:
             skipped.append((item.plan, why))
         else:
             sent[key] = "re-planned" if action == "plan" else "applied"
             ready.append(item)
-    skipped.extend((h, "it has no pending plan") for h in plans.without_plan)
     return ready, skipped
 
 
 def set_preview(request: Request, plans: queries.PlanSet, action: str, now):
     """The batch a bulk trigger over a filtered set would send, and every skipped item with why."""
-    actions = request.app.state.actions
-    ready, skipped = set_candidates(actions, request.state.principal, plans, action)
-    batch = actions.batch_preview(
+    ready, skipped = set_candidates(
+        request.app.state.actions, request.state.principal, plans, action
+    )
+    return _batch_preview(request, plans.plans, ready, skipped, action, now)
+
+
+def _batch_preview(request, items, ready, skipped, action, now):
+    batch = request.app.state.actions.batch_preview(
         request.state.principal,
         [(i.plan.store, i.plan.plan_id) for i in ready],
         action,
         now,
         lambda store, plan_id: _plan_url(request, store, plan_id),
     )
-    by_plan = {(i.plan.store, i.plan.plan_id): i.plan for i in plans.plans}
-    skipped = skipped + [
+    by_plan = {(i.plan.store, i.plan.plan_id): i.plan for i in items}
+    return batch, skipped + [
         (by_plan[(c.target.store, c.target.target)], c.refused) for c in batch.skipped
     ]
-    return batch, skipped
 
 
 def _filter_text(scope: Optional[Scope] = None, **filters) -> str:
@@ -618,15 +610,21 @@ def run_trigger(
     ready, _ = run_candidates(actions, principal, run, trigger)
     # the sends write the audit log, which a reader left open would block
     session.close()
+    return _send_batch(
+        request, actions, principal, ready, trigger, body, now, f"for run {run_id}"
+    )
+
+
+def _send_batch(request, actions, principal, ready, action, body, now, what):
     try:
         result = actions.trigger_batch(
             principal,
             [(i.plan.store, i.plan.plan_id) for i in ready],
-            trigger,
+            action,
             now,
             lambda store, plan_id: _plan_url(request, store, plan_id),
             body.expected,
-            f"{triggers.LABELS[trigger].lower()} all for run {run_id}",
+            f"{triggers.LABELS[action].lower()} all {what}",
             digest=body.digest,
             new_run_id=body.new_run_id,
         )
@@ -644,21 +642,7 @@ def _send_set(request, actions, principal, plans, verb, body, now, what):
             422, f"more than {queries.BULK_LIMIT} matches; narrow the filters"
         )
     ready, _ = set_candidates(actions, principal, plans, action)
-    try:
-        result = actions.trigger_batch(
-            principal,
-            [(i.plan.store, i.plan.plan_id) for i in ready],
-            action,
-            now,
-            lambda store, plan_id: _plan_url(request, store, plan_id),
-            body.expected,
-            f"{triggers.LABELS[action].lower()} all {what}",
-            digest=body.digest,
-            new_run_id=body.new_run_id,
-        )
-    except ActionError as e:
-        raise HTTPException(e.status, str(e))
-    return asdict(result)
+    return _send_batch(request, actions, principal, ready, action, body, now, what)
 
 
 def _preview_set(request, plans, verb, now) -> RunTriggerPreview:
