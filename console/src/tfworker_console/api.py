@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from . import queries, triggers
-from .actions import ActionError, Actions
+from .actions import ActionError, Actions, BatchCheck
 from .auth import Principal
 from .queries import Scope
 from .security import require_admin, require_operator, require_viewer
@@ -322,8 +322,13 @@ def whole_run(scope: Scope) -> Scope:
 
 
 def run_preview(
-    request: Request, session: Session, scope: Scope, run_id: str, action: str, now
-):
+    request: Request,
+    session: Session,
+    scope: Scope,
+    run_id: str,
+    action: str,
+    now: datetime,
+) -> Tuple[queries.RunPlans, BatchCheck, List[Tuple[queries.PlanView, str]]]:
     """A run, the batch a bulk trigger would send, and every skipped plan with why."""
     run = queries.run_plans(session, scope, run_id, now)
     if run is None:

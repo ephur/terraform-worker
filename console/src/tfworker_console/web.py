@@ -607,7 +607,7 @@ def run_page(
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
 ):
-    """The plans a run id made, across deployments and stores."""
+    """The plans a run id made, with Apply all current and Re-plan all."""
     scope = whole_run(scope)
     run = queries.run_plans(session, scope, run_id, now)
     if run is None:
@@ -726,6 +726,8 @@ def run_trigger(
     def act(actions):
         if " ".join(confirm.split()) != f"{verb} {expected}":
             raise ActionError(f"type {verb} {expected} to confirm")
+        if not digest:
+            raise ActionError("the confirmation is incomplete; review the run again")
         ready, _ = run_candidates(actions, request.state.principal, run, action)
         return actions.trigger_batch(
             request.state.principal,
@@ -735,7 +737,7 @@ def run_trigger(
             lambda store, plan_id: _plan_url(request, store, plan_id),
             expected,
             f"{triggers.LABELS[action].lower()} all for run {run_id}",
-            digest=digest or None,
+            digest=digest,
             new_run_id=new_run_id or None,
         )
 
