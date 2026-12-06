@@ -62,6 +62,10 @@ def seed_outputs(world):  # noqa: F811
     world.reconcile()
 
 
+def _digest(http, path, query):
+    return http.get(f"/api/v1/bulk/{path}/preview?{query}").json()["digest"]
+
+
 def plan_set(world, **filters):  # noqa: F811
     with world.sessions() as session:
         return queries.plan_set(session, Scope(resolver=_resolver()), NOW, **filters)
@@ -130,6 +134,104 @@ class TestSets:
         sent = [i.plan.plan_id for i in ready if i.plan.definition == "network"]
         assert len([p for p in sent if p.startswith("p-east-net")]) == 1
         assert "a newer plan of it is applied instead" in [why for _, why in skipped]
+
+
+class TestScreens:
+    def test_plans_list_offers_bulk_actions(self, world, client):  # noqa: F811
+        seed_outputs(world)
+        page = client.get("/plans?outputs_only=true").text
+        assert "2 plans match these filters" in page
+        assert 'href="/bulk/plans/apply?outputs_only=true"' in page
+        assert "Re-plan all matching (2)" in page
+
+    def test_plans_confirm_sort_and_send(self, world, client):  # noqa: F811
+        confirm = client.get("/bulk/plans/apply").text
+        assert "Apply 2 plans for the plans the list matches?" in confirm
+        assert '<span class="mono">dns</span> in east: the plan is stale' in confirm
+        assert 'action="/bulk/plans/apply"' in confirm
+        assert 'name="digest"' in confirm and "/static/sort.js" in confirm
+        empty = client.get("/bulk/plans/apply?outputs_only=true").text
+        assert "Nothing these filters match" in empty
+        replan = client.get("/bulk/plans/replan?status=all").text
+        assert 'action="/bulk/plans/replan?status=all"' in replan
+        assert 'name="new_run_id"' in replan
+        wrong = client.post(
+            "/bulk/plans/apply", data={"expected": "2", "confirm": "apply 3"}
+        )
+        assert "type apply 2 to confirm" in wrong.text
+        bare = client.post(
+            "/bulk/plans/apply", data={"expected": "2", "confirm": "apply 2"}
+        )
+        assert "review the plans again" in bare.text
+        assert received(world.sqs, world.apply_url) == []
+        done = client.post(
+            "/bulk/plans/apply?siblings=false",
+            data={
+                "expected": "2",
+                "confirm": "apply 2",
+                "digest": _digest(client, "plans/apply", "siblings=false"),
+            },
+        )
+        assert done.url.path == "/plans"
+        assert "apply requested for 2 of 2 plans" in done.text
+        assert len(received(world.sqs, world.apply_url)) == 2
+
+    def test_too_many_matches(self, world, client, monkeypatch):  # noqa: F811
+        monkeypatch.setattr("tfworker_console.queries.BULK_LIMIT", 1)
+        monkeypatch.setattr(
+            queries.plan_set, "__defaults__", queries.plan_set.__defaults__[:-1] + (1,)
+        )
+        page = client.get("/plans").text
+        assert "more than one bulk action can cover" in page
+        monkeypatch.setattr(
+            "tfworker_console.web.set_preview",
+            lambda *a: pytest.fail("previewed a set over the limit"),
+        )
+        confirm = client.get("/bulk/plans/apply").text
+        assert "one bulk action covers at most 1." in confirm
+        refused = client.post(
+            "/bulk/plans/apply", data={"expected": "1", "confirm": "apply 1"}
+        )
+        assert "narrow the filters" in refused.text
+
+    def test_viewer_gets_nothing_to_send(
+        self, world, client, monkeypatch  # noqa: F811
+    ):
+        monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", VIEWER)
+        assert "Apply all matching (0)" in client.get("/plans").text
+        assert "Nothing these filters match" in client.get("/bulk/plans/apply").text
+
+    def test_definition_carries_into_the_send(self, world, client):  # noqa: F811
+        confirm = client.get("/bulk/plans/replan?definition=dns").text
+        assert 'action="/bulk/plans/replan?definition=dns"' in confirm
+        assert "1 plan matches these filters" in client.get("/plans?q=dns").text
+
+    def test_stale_digest_is_refused(self, world, client):  # noqa: F811
+        refused = client.post(
+            "/bulk/plans/apply",
+            data={"expected": "2", "confirm": "apply 2", "digest": "0" * 64},
+        )
+        assert "are not the ones confirmed" in refused.text
+        assert received(world.sqs, world.apply_url) == []
+
+    def test_scope_carries_into_the_send(self, world, client):  # noqa: F811
+        confirm = client.get("/bulk/plans/apply?deployment=east").text
+        assert 'action="/bulk/plans/apply?deployment=east"' in confirm
+        done = client.post(
+            "/bulk/plans/apply?deployment=east",
+            data={
+                "expected": "1",
+                "confirm": "apply 1",
+                "digest": _digest(client, "plans/apply", "deployment=east"),
+            },
+        )
+        assert "apply requested for 1 of 1 plan" in done.text
+        audit = client.get("/api/v1/audit").json()
+        assert any("deployment=east" in a["reason"] for a in audit)
+
+    def test_unknown_verbs(self, world, client):  # noqa: F811
+        assert client.get("/bulk/plans/destroy").status_code == 404
+        assert client.post("/bulk/plans/destroy", data={}).status_code == 404
 
 
 class TestApi:

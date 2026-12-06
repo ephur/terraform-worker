@@ -1,0 +1,9 @@
+{% macro bulk_bar(source, counts, args, noun) %}{% if counts and actions_enabled %}
+<div class="bulkbar">
+  <p><b>{{ counts.total }} {{ noun }}{{ ' matches' if counts.total == 1 else 's match' }} these filters.</b> <span class="muted">{% if counts.truncated %}That is more than one bulk action can cover; narrow the filters.{% else %}Apply all and Re-plan all cover every match, not just this page, and say why any are skipped.{% endif %}</span></p>
+  <div class="bulk">
+    {% if counts.apply and not counts.truncated %}<a class="btn btn-apply" href="{{ link('/bulk/' ~ source ~ '/apply', **args) }}">Apply all matching ({{ counts.apply }})</a>{% else %}<span class="btn" aria-disabled="true" title="Nothing these filters match can be applied by you now">Apply all matching ({{ counts.apply }})</span>{% endif %}
+    {% if counts.plan and not counts.truncated %}<a class="btn" href="{{ link('/bulk/' ~ source ~ '/replan', **args) }}">Re-plan all matching ({{ counts.plan }})</a>{% else %}<span class="btn" aria-disabled="true" title="Nothing these filters match can be re-planned by you now">Re-plan all matching ({{ counts.plan }})</span>{% endif %}
+  </div>
+</div>
+{% endif %}{% endmacro %}
