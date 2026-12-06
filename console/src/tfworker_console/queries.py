@@ -413,8 +413,8 @@ def _unapplied_changes(
     body: dict, counts=RESOURCE_COUNTS + ("output_changes",)
 ) -> bool:
     """
-    Whether the newest succeeded plan found changes, of the kinds `counts`
-    names, that no succeeded apply since has made.
+    Whether the newest succeeded plan found changes of the kinds in `counts`
+    and no apply has succeeded since.
     """
     plan = body.get("last_plan") or {}
     if plan.get("status") != "succeeded":

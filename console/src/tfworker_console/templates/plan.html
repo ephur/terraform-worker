@@ -51,7 +51,7 @@
     <p class="muted">The plan changes no resources.</p>
     {% endif %}
     {% if view.output_count > view.outputs | length %}
-    <p class="muted">{{ view.output_count }} output{{ ' changes' if view.output_count == 1 else 's change' }}; the worker that made this plan did not record their names.</p>
+    <p class="muted">{{ view.output_count }} changed output{{ '' if view.output_count == 1 else 's' }}; the worker that made this plan did not record their names.</p>
     {% elif p.outputs_only and not view.outputs %}
     <p class="muted">The worker that made this plan did not record output changes.</p>
     {% endif %}

@@ -698,7 +698,7 @@ class TestOutputsOnlyEdges:
         old = client.get("/plans/prod/old").text
         assert "outputs only" in old and "did not record output changes" in old
         counted = client.get("/plans/prod/counted").text
-        assert "2 outputs change; the worker" in counted
+        assert "2 changed outputs; the worker" in counted
 
     def test_values_are_never_shown(self, world, client):  # noqa: F811
         plan = output_only()
