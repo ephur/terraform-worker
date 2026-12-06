@@ -176,13 +176,14 @@ def fleet_page(
     change_counts = {}
     if health:
         items = [h for h in everything if h.health == health]
+    if health == "changes":
         change_counts = {
             "outputs": sum(h.outputs_only for h in items),
             "resources": sum(not h.outputs_only for h in items),
         }
         if changes:
             items = [h for h in items if h.outputs_only == (changes == "outputs")]
-    else:
+    elif not health:
         quiet = queries.QUIET - {"unreported"} if unreported else queries.QUIET
         items = [h for h in everything if h.health not in quiet]
     pages = max(1, -(-len(items) // FLEET_PAGE_SIZE))

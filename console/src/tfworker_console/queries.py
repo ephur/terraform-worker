@@ -315,6 +315,7 @@ class PlanDetail(BaseModel):
     changes: List[ResourceGroup]
     # names and actions only; output values are never recorded
     outputs: List[OutputChangeView] = []
+    output_count: int = 0
     # whether any group was cut short at the cap
     truncated: bool = False
     siblings: List[PlanView]
@@ -405,16 +406,21 @@ def _failing(body: dict) -> bool:
     return not successes or failure.at >= max(successes)
 
 
-def _unapplied_changes(body: dict) -> bool:
+RESOURCE_COUNTS = ("add", "change", "destroy", "import")
+
+
+def _unapplied_changes(
+    body: dict, counts=RESOURCE_COUNTS + ("output_changes",)
+) -> bool:
     """
-    Whether the newest succeeded plan found changes that no succeeded apply
-    since has made.
+    Whether the newest succeeded plan found changes, of the kinds `counts`
+    names, that no succeeded apply since has made.
     """
     plan = body.get("last_plan") or {}
     if plan.get("status") != "succeeded":
         return False
     changes = plan.get("changes") or {}
-    if not any(changes.get(k, 0) for k in ("add", "change", "destroy", "import")):
+    if not any(changes.get(k, 0) for k in counts):
         return False
     apply = _event(body.get("last_apply"))
     planned = _event(plan)
@@ -502,15 +508,14 @@ def _healths(session: Session, scope: Scope, now: datetime) -> List[DefinitionHe
     for key in keys:
         store, deployment, name = key
         body = statuses.get(key, {})
+        health = _health(body, key in locks, key in pending, state.get(key, False))
         healths.append(
             DefinitionHealth(
                 store=store,
                 deployment=deployment,
                 group=scope.group(store, deployment),
                 definition=name,
-                health=_health(
-                    body, key in locks, key in pending, state.get(key, False)
-                ),
+                health=health,
                 last_plan=_event(body.get("last_plan")),
                 last_apply=_event(body.get("last_apply")),
                 last_failure=_event(body.get("last_failure")),
@@ -519,8 +524,8 @@ def _healths(session: Session, scope: Scope, now: datetime) -> List[DefinitionHe
                 ),
                 pending_count=len(pending.get(key, [])),
                 locked=key in locks,
-                outputs_only=key in pending
-                and all(_changes_outputs_only(row) for row in pending[key]),
+                outputs_only=health == "changes"
+                and _outputs_only_health(body, pending.get(key, [])),
             )
         )
     return sorted(
@@ -699,6 +704,18 @@ def _ttl_expires(row: db.Plan, scope: Scope) -> Optional[datetime]:
     if policy.plan_ttl is None or row.storage == "preview":
         return None
     return row.created_at + timedelta(seconds=policy.plan_ttl)
+
+
+def _outputs_only_health(body: dict, pending: List[db.Plan]) -> bool:
+    """
+    Whether every change a definition has waiting is to outputs: its pending
+    plans change no resources, and neither does a newer unsaved plan.
+    """
+    if _unapplied_changes(body, RESOURCE_COUNTS):
+        return False
+    if pending:
+        return all(_changes_outputs_only(row) for row in pending)
+    return _unapplied_changes(body, ("output_changes",))
 
 
 def _changes_outputs_only(row: db.Plan) -> bool:
@@ -1073,12 +1090,21 @@ def _change_views(body: dict) -> List[Tuple[str, ResourceChangeView]]:
 
 
 def _output_views(body: dict) -> List[OutputChangeView]:
-    outputs = (body.get("changes") or {}).get("outputs") or []
+    outputs = (body.get("changes") or {}).get("outputs")
     return [
-        OutputChangeView(name=o.get("name", ""), actions=o.get("actions") or [])
-        for o in outputs
+        OutputChangeView(name=o["name"], actions=[str(a) for a in o["actions"]])
+        for o in (outputs if isinstance(outputs, list) else [])
         if isinstance(o, dict)
+        and isinstance(o.get("name"), str)
+        and isinstance(o.get("actions"), list)
     ]
+
+
+def _output_count(body: dict) -> int:
+    """Changed outputs, counted where the names were not recorded."""
+    changes = body.get("changes") or {}
+    count = changes.get("output_changes")
+    return max(len(_output_views(body)), count if isinstance(count, int) else 0)
 
 
 def _riskiest(body: dict, count: int) -> List[ResourceChangeView]:
@@ -1198,6 +1224,7 @@ def plan(
         history=body.get("history") or [],
         changes=groups,
         outputs=_output_views(body),
+        output_count=_output_count(body),
         truncated=any(len(g.resources) < g.total for g in groups),
         siblings=siblings,
         last_check=(

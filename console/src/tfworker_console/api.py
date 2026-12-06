@@ -188,8 +188,8 @@ def plans(
     definition and deployment with other pending plans, `deletes` plans that
     delete or replace something, `over_ttl` plans past their expiry or their
     group's plan TTL, `local_modules` plans from runs that used local
-    module paths, and `outputs_only` plans that change outputs but no
-    resources.
+    module paths, and `outputs_only` plans that change no resources (a
+    saved plan always has changes, so those are to outputs).
     """
     return queries.plans(
         session,

@@ -6,7 +6,13 @@ from test_actions import ADMIN, GROUPS, HOUR, NOW, manifest
 from test_reconcile import aws  # noqa: F401
 from test_reconcile import engine  # noqa: F401
 from test_reconcile import sessions  # noqa: F401
-from tfworker.report import ChangeSummary, DefinitionResult, PhaseResult, RunRecord
+from tfworker.report import (
+    ChangeSummary,
+    DefinitionResult,
+    PhaseResult,
+    PlanManifest,
+    RunRecord,
+)
 from tfworker.report.models import (
     LOCAL_MODULE_TAG,
     BackendLocation,
@@ -617,7 +623,7 @@ class TestOutputsOnly:
         assert 'href="/plans?outputs_only=true"' in client.get("/plans").text
         plan = client.get("/plans/prod/plan-9").text
         assert "Outputs · 2" in plan and "output.zone_id" in plan
-        assert "~2 outputs" in plan
+        assert "2 outputs" in plan
         assert "output.old_name" in client.get("/plans/prod/plan-9/changes").text
         rows = client.get("/api/v1/plans?outputs_only=true").json()
         assert sorted(r["plan_id"] for r in rows) == ["plan-8", "plan-9"]
@@ -643,3 +649,78 @@ class TestOutputsOnly:
             }
         )
         assert event.outputs == 3
+
+
+class TestOutputsOnlyEdges:
+    def test_scope_hides_them(self, outputs, sessions):  # noqa: F811
+        sandbox = Scope(resolver=GROUPS, allowed={"Sandbox"})
+        with sessions() as session:
+            assert queries.plan_preview(session, sandbox, "prod", "plan-9") is None
+            shown = queries.plan_page(session, sandbox, NOW, outputs_only=True)
+            healths = queries.definition_healths(session, sandbox, NOW)
+        assert (shown.total, shown.outputs_only) == (0, 0)
+        assert not any(h.outputs_only for h in healths)
+
+    def test_expired_plans_leave_fleet(self, world, sessions):  # noqa: F811
+        from test_actions import BUCKET
+        from test_reconcile import put
+
+        world.add_plan(output_only(expires_at=NOW - HOUR))
+        put(world.s3, BUCKET, "tf/east/dns/terraform.tfstate", "{}")
+        world.reconcile()
+        with sessions() as session:
+            (dns,) = [
+                h
+                for h in queries.definition_healths(session, Scope(), NOW)
+                if h.definition == "dns"
+            ]
+        assert not dns.outputs_only
+        assert page(sessions, outputs_only=True).outputs_only == 1
+
+    def test_names_not_recorded(self, world, client):  # noqa: F811
+        world.add_plan(
+            manifest(
+                plan_id="old",
+                created=NOW - HOUR,
+                changes=ChangeSummary(),
+                plan_key="tf/east/network/old.tfplan",
+            )
+        )
+        world.add_plan(
+            manifest(
+                plan_id="counted",
+                created=NOW - HOUR,
+                changes=ChangeSummary(output_changes=2),
+                plan_key="tf/east/network/counted.tfplan",
+            )
+        )
+        world.reconcile()
+        old = client.get("/plans/prod/old").text
+        assert "outputs only" in old and "did not record output changes" in old
+        counted = client.get("/plans/prod/counted").text
+        assert "2 outputs change; the worker" in counted
+
+    def test_values_are_never_shown(self, world, client):  # noqa: F811
+        plan = output_only()
+        body = plan.model_dump(mode="json", by_alias=True)
+        body["changes"]["outputs"][0]["after"] = "s3cr3t-value"
+        world.add_plan(PlanManifest.model_validate(body))
+        world.reconcile()
+        page_text = client.get("/plans/prod/plan-9").text
+        assert "output.zone_id" in page_text and "s3cr3t-value" not in page_text
+        assert "s3cr3t-value" not in client.get("/plans/prod/plan-9/changes").text
+
+    def test_fleet_paging_keeps_the_split(
+        self, outputs, client, monkeypatch  # noqa: F811
+    ):
+        monkeypatch.setattr("tfworker_console.web.FLEET_PAGE_SIZE", 1)
+        first = client.get("/?health=changes&changes=resources").text
+        assert "changes=resources" in first and "page=2" in first
+
+    def test_unsaved_output_changes_are_changes(self):
+        plan = {"run_id": "r", "at": NOW, "status": "succeeded"}
+        body = {"last_plan": {**plan, "changes": {"output_changes": 1}}}
+        assert queries._health(body, False, False) == "changes"
+        assert queries._outputs_only_health(body, [])
+        body["last_plan"]["changes"]["add"] = 1
+        assert not queries._outputs_only_health(body, [])

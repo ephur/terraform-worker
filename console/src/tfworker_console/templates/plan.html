@@ -11,7 +11,7 @@
     {% if p.destroy %}<span class="pill h-failing">destroy</span>{% endif %}
     {% if p.storage == 'preview' %}<span class="pill s-preview">preview</span>{% endif %}
     {% if p.expired %}<span class="pill h-failing">expired</span>{% elif p.over_ttl %}<span class="pill h-warn">over TTL</span>{% endif %}
-    {% if p.outputs_only and p.status == 'pending' %}<span class="otag">outputs only</span>{% endif %}
+    {% if p.outputs_only %}<span class="otag">outputs only</span>{% endif %}
     {{ siblings_badge(p) }}
   </div>
 </div>
@@ -21,7 +21,7 @@
   <section class="card" aria-labelledby="changes-title">
     <div class="card-head">
       <h2 id="changes-title">{% if view.apply and view.apply.status == 'applied' %}What it changed{% else %}What it changes{% endif %}</h2>
-      {{ changes(p.add, p.change, p.destroy_count, view.outputs | length) }}
+      {{ changes(p.add, p.change, p.destroy_count, view.output_count) }}
     </div>
     {% if view.apply %}
     <div class="verdict">
@@ -49,6 +49,11 @@
     <p class="muted">This plan's manifest has counts but no resource addresses; the worker that made it had resource reporting off.</p>
     {% else %}
     <p class="muted">The plan changes no resources.</p>
+    {% endif %}
+    {% if view.output_count > view.outputs | length %}
+    <p class="muted">{{ view.output_count }} output{{ ' changes' if view.output_count == 1 else 's change' }}; the worker that made this plan did not record their names.</p>
+    {% elif p.outputs_only and not view.outputs %}
+    <p class="muted">The worker that made this plan did not record output changes.</p>
     {% endif %}
     {% if view.outputs %}
     <div class="res-group">
