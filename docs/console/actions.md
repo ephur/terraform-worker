@@ -62,6 +62,8 @@ A run is acted on whole: the page, the confirmation and the send ignore the stor
 
 Each message is sent and audited on its own, like a single send, with the reason `apply all for run <run_id>` or `re-plan all for run <run_id>`. Nothing is sent when any message fails to render, or when the plans that pass the checks at send time are not exactly the ones confirmed; review the run again then. A re-plan's `new_run_id` is the one shown on the confirmation. A send that fails is reported (the first few by name; the audit log has them all) and the rest still go; the outcome is then `partial`.
 
+The API mirrors this. `GET /api/v1/runs/{run_id}/apply/preview` (or `.../replan/preview`) sends nothing and returns the plans that would be sent, the skipped ones with why, messages that can't be rendered, and the `expected` count, `digest` and re-plan `new_run_id`. `POST /api/v1/runs/{run_id}/apply` (or `.../replan`) takes `{"expected": N}`, and optionally the preview's `digest` and `new_run_id` to send exactly what was previewed; it answers with an outcome of `done` or `partial`.
+
 Who may send is decided by one check, given the user, the action, and the plan's store, deployment, definition and group. Today it allows the operator role on the plan's group.
 
 ### Messages
