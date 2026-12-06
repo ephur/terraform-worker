@@ -49,18 +49,18 @@ A store's `trigger` is deep-merged over the top-level one when the stores file l
 Operators see **Apply** on a pending plan and **Re-plan** on any plan, on the plan's page and on each plan of a definition's page; a definition with nothing pending offers Re-plan from its newest plan. Each opens a confirmation showing the exact message, and sends one message for that one definition. The API is `POST /api/v1/plans/{store}/{plan_id}/apply` and `.../replan`. Buttons that can't be used are greyed out with the reason.
 
 - **Apply** reads the plan's manifest from the store again and refuses a plan that is not pending, is kept outside the backend, has expired or passed its group's plan TTL, has a newer pending plan for the same definition (read from the store's pending index, so a plan saved since the last reconcile counts), or whose state has moved since it was made (the same check as Re-check). It also holds back a second apply of the same plan for 15 minutes after one was sent, so a double click or two operators don't queue two runs; the console never marks the plan, so after that the worker's apply gate is what refuses a repeat.
-- **Re-plan** works from a plan in any status, since it makes a new plan. Its message carries the source plan's commit, branch, labels and [metadata](../reporting.md#metadata), and a new run id (`new_run_id`) so the new plan gets its own slot instead of superseding the source plan. A message that sends `{{ run_id }}` instead reuses the source run id. A second re-plan of the same plan is held back for 15 minutes too.
+- **Re-plan** works from a plan in any status. Its message carries the source plan's run id, commit, branch, labels and [metadata](../reporting.md#metadata), so the new plan replaces the source plan in its run, and handlers that track the run, such as the GitHub check run, update it. A message that should start a separate run can send `{{ new_run_id }}` instead. A second re-plan of the same plan is held back for 15 minutes too.
 
 ### A whole run
 
 A run's page, `/runs/{run_id}` (linked from the runs list), lists every plan the run id made, grouped by deployment across stores, with the labels and metadata recorded with it. It offers two bulk actions:
 
 - **Apply all current** sends an apply for each plan that passes the Apply checks above; the rest are skipped with the reason.
-- **Re-plan all** sends a re-plan for each plan, all with one shared `new_run_id`, so the new plans appear together on one new run page.
+- **Re-plan all** sends a re-plan for each plan, each in its source plan's run, so the new plans replace these on the run's page. A message that sends `new_run_id` gets one id shared by every message of the batch.
 
 A run is acted on whole: the page, the confirmation and the send ignore the store, deployment, group and definitions filters, and cover every plan of the run in the groups you can see. The counts on the buttons come from the console's database; the confirmation checks every plan against its store again, so a plan whose state has moved since the last reconcile is skipped there. The confirmation renders every message: the fields all messages share are shown once, with `‹per message›` where they differ, then one row per message with the differing fields as columns (leaving out each message's own event id and links), each row expandable to its full message. Click a column heading to sort by it, in the browser. Skipped plans are listed with why. Type `apply N` (or `replan N`) to confirm.
 
-Each message is sent and audited on its own, like a single send, with the reason `apply all for run <run_id>` or `re-plan all for run <run_id>`. Nothing is sent when any message fails to render, or when the plans that pass the checks at send time are not exactly the ones confirmed; review the run again then. A re-plan uses the new run id shown on the confirmation. A send that fails is reported (the first few by name; the audit log has them all) and the rest still go; the outcome is then `partial`.
+Each message is sent and audited on its own, like a single send, with the reason `apply all for run <run_id>` or `re-plan all for run <run_id>`. Nothing is sent when any message fails to render, or when the plans that pass the checks at send time are not exactly the ones confirmed; review the run again then. A re-plan's `new_run_id` is the one shown on the confirmation. A send that fails is reported (the first few by name; the audit log has them all) and the rest still go; the outcome is then `partial`.
 
 The API mirrors this. `GET /api/v1/runs/{run_id}/apply/preview` (or `.../replan/preview`) sends nothing and returns the plans that would be sent, the skipped ones with why, messages that can't be rendered, and the `expected` count, `digest` and re-plan `new_run_id`. `POST /api/v1/runs/{run_id}/apply` (or `.../replan`) takes `{"expected": N}`, and optionally the preview's `digest` and `new_run_id` to send exactly what was previewed; it answers with an outcome of `done` or `partial`.
 
@@ -91,7 +91,7 @@ trigger:
 
 For a FIFO queue (a URL ending in `.fifo`), `message_group_id` is a Jinja string such as `"{{ deployment }}"` (`tfworker` when left out). An apply's deduplication id is `apply-<plan_id>`, so SQS drops a repeat within its 5-minute window; a re-plan's is its `event_id`.
 
-Every send, refused or not, is in the audit log as `plan.apply` or `plan.replan` with the queue and the SQS message id; the message body is not logged.
+Every send, refused or not, is in the audit log as `plan.apply` or `plan.replan`; a sent one also records the queue and the SQS message id. The message body is not logged.
 
 The trigger's credentials need `sqs:SendMessage` on the queue, and `kms:GenerateDataKey` and `kms:Decrypt` on its key when it is encrypted. Allow sending only to the console and whatever else may start runs.
 

@@ -102,7 +102,7 @@ class TestMerge:
             ({"message_group_id": "{% if %}"}, "message_group_id|if"),
             ({"bogus": 1}, "bogus|extra"),
             ({"message": {"when": __import__("datetime").date(2026, 1, 1)}}, "JSON"),
-            ({"message": {"n": float("nan")}}, "JSON number"),
+            ({"message": {"n": float("nan")}}, "is not JSON"),
             ({"credentials": {"role_arn": "a", "profile": "b"}}, "not both"),
         ],
     )
@@ -134,6 +134,16 @@ class TestRender:
             "text": "prod/network",
             "fixed": 3,
         }
+
+    def test_values_become_json(self):
+        out = triggers.render(
+            {"pair": "{{ (1, 2) }}", "keys": "{{ {1: 'a'} }}", "r": "{{ range(2) }}"},
+            self.context,
+        )
+        assert out == {"pair": [1, 2], "keys": {"1": "a"}, "r": "range(0, 2)"}
+        for bad in (float("inf"), float("nan")):
+            with pytest.raises(triggers.TemplateError, match="is not JSON"):
+                triggers.render({"v": bad}, self.context)
 
     def test_nulls_and_undefined_are_left_out(self):
         out = triggers.render(
@@ -191,9 +201,7 @@ class TestRender:
     def test_the_defaults_use_every_variable(self, action):
         text = json.dumps(triggers.DEFAULT_MESSAGES[action])
         used = {name for name in triggers.VARIABLES if "{{ " + name + " }}" in text}
-        expected = set(triggers.VARIABLES) - {"action"}
-        if action == "apply":
-            expected -= {"new_run_id"}
+        expected = set(triggers.VARIABLES) - {"action", "new_run_id"}
         assert used == expected
 
     def test_group_id_must_render(self):
@@ -473,6 +481,16 @@ class TestApply:
         world.send(now=NOW + HOUR / 2)
         assert len(received(world.sqs, world.apply_url)) == 2
 
+    def test_an_apply_still_sending_holds_back_another(self, world, monkeypatch):
+        from tfworker_console.actions import Actions
+
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        monkeypatch.setattr(Actions, "_audit_end", lambda *a: None)
+        world.send()
+        refused(lambda: world.send(now=NOW + HOUR / 6), 409, "olga asked")
+
     def test_newer_plans_that_cannot_apply_do_not_supersede(self, world):
         world.add_plan(manifest())
         for plan_id, fields in (
@@ -559,12 +577,11 @@ class TestReplan:
         world.state(serial=9)
         world.reconcile()
         result = world.send(action="plan")
-        assert "as run" in result.message
+        assert "as run" not in result.message
         (body,) = received(world.sqs, world.plan_url)
         assert body["type"] == "io.tfworker.plan.requested.v1"
         data = body["data"]
-        assert data["run_id"] != "run-1" and len(data["run_id"]) == 26
-        assert data["source_run_id"] == "run-1"
+        assert data["run_id"] == "run-1"
         assert data["source_plan_id"] == "plan-1"
         assert data["labels"] == {"origin": "ci"}
         assert data["metadata"] == {"pipeline": "4821", "attempt": 2}
