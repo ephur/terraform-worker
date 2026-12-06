@@ -802,7 +802,7 @@ class TestScreens:
         partial = client.get("/", headers={"HX-Request": "true"})
         # the screen reads the session for notices, so it varies on the cookie too
         vary = [v.strip() for v in partial.headers["Vary"].split(",")]
-        assert "HX-Request" in vary
+        assert "HX-Request" in vary and "Cookie" in vary
         restore = client.get(
             "/",
             headers={"HX-Request": "true", "HX-History-Restore-Request": "true"},
