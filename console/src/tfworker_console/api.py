@@ -336,6 +336,42 @@ def run_candidates(
     return ready, skipped
 
 
+def set_candidates(
+    actions: Optional[Actions],
+    principal: Optional[Principal],
+    plans: queries.PlanSet,
+    action: str,
+) -> Tuple[List[queries.RunPlan], List[Tuple[object, str]]]:
+    """
+    The plans of a filtered set a bulk trigger would check and send, and the
+    rest with why not. A definition is re-planned once, from its newest plan.
+    """
+    ready, skipped, seen = [], [], set()
+    for item in plans.plans:
+        key = (item.plan.store, item.plan.deployment, item.plan.definition)
+        if action == "plan" and key in seen:
+            skipped.append((item.plan, "a newer plan of it is re-planned instead"))
+            continue
+        seen.add(key)
+        why = trigger_why(actions, principal, item.plan, action, item.newer)
+        if why:
+            skipped.append((item.plan, why))
+        else:
+            ready.append(item)
+    skipped.extend((h, "it has no pending plan") for h in plans.without_plan)
+    return ready, skipped
+
+
+def _filter_text(**filters) -> str:
+    """The filters a bulk trigger used, for its audit entries."""
+    shown = [
+        k if v is True else f"{k}={v}"
+        for k, v in filters.items()
+        if v not in (None, "", False)
+    ]
+    return ", ".join(shown) or "no filters"
+
+
 class PlanAction(BaseModel):
     reason: str = Field("", max_length=1000, description="Required to discard")
 
@@ -434,6 +470,122 @@ def run_trigger(
     except ActionError as e:
         raise HTTPException(e.status, str(e))
     return asdict(result)
+
+
+def _send_set(request, actions, principal, plans, verb, expected, now, what):
+    if verb not in triggers.BY_VERB:
+        raise HTTPException(404, f"no bulk action {verb}")
+    action = triggers.BY_VERB[verb]
+    if plans.truncated:
+        raise HTTPException(
+            422, f"more than {queries.BULK_LIMIT} matches; narrow the filters"
+        )
+    ready, _ = set_candidates(actions, principal, plans, action)
+    try:
+        result = actions.trigger_batch(
+            principal,
+            [(i.plan.store, i.plan.plan_id) for i in ready],
+            action,
+            now,
+            lambda store, plan_id: _plan_url(request, store, plan_id),
+            expected,
+            f"{triggers.LABELS[action].lower()} all {what}",
+        )
+    except ActionError as e:
+        raise HTTPException(e.status, str(e))
+    return asdict(result)
+
+
+@router.post("/bulk/plans/{verb}", tags=["actions"])
+def plans_trigger(
+    verb: str,
+    body: RunTrigger,
+    request: Request,
+    status: Optional[str] = "pending",
+    q: str = Query("", max_length=200),
+    siblings: bool = False,
+    deletes: bool = False,
+    over_ttl: bool = False,
+    local_modules: bool = False,
+    outputs_only: bool = False,
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    actions: Actions = Depends(get_actions),
+    principal: Principal = Depends(require_viewer),
+    now: datetime = Depends(get_now),
+) -> dict:
+    """
+    `apply` or `replan` every plan the plans list matches with these filters,
+    every page of it, with the same checks as a run's Apply all current and
+    Re-plan all. A definition is re-planned once, from its newest plan.
+    """
+    status = None if status in ("", "all") else status
+    filters = dict(
+        status=status,
+        q=q.strip(),
+        siblings=siblings,
+        deletes=deletes,
+        over_ttl=over_ttl,
+        local_modules=local_modules,
+        outputs_only=outputs_only,
+    )
+    plans = queries.plan_set(session, scope, now, **filters)
+    session.close()
+    return _send_set(
+        request,
+        actions,
+        principal,
+        plans,
+        verb,
+        body.expected,
+        now,
+        f"matching plans ({_filter_text(**filters)})",
+    )
+
+
+@router.post("/bulk/fleet/{verb}", tags=["actions"])
+def fleet_trigger(
+    verb: str,
+    body: RunTrigger,
+    request: Request,
+    health: Optional[str] = None,
+    changes: Optional[str] = None,
+    q: str = Query("", max_length=200),
+    unreported: bool = False,
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    actions: Actions = Depends(get_actions),
+    principal: Principal = Depends(require_viewer),
+    now: datetime = Depends(get_now),
+) -> dict:
+    """
+    `apply` or `replan` the newest current pending plan of every definition
+    Fleet lists with these filters, every page of it. Definitions without a
+    pending plan are skipped.
+    """
+    matched = queries.fleet_matches(
+        queries.definition_healths(session, scope, now),
+        health,
+        changes,
+        q,
+        unreported,
+    )
+    plans = queries.fleet_set(session, scope, now, matched)
+    session.close()
+    return _send_set(
+        request,
+        actions,
+        principal,
+        plans,
+        verb,
+        body.expected,
+        now,
+        "matching definitions ("
+        + _filter_text(
+            health=health, changes=changes, q=q.strip(), unreported=unreported
+        )
+        + ")",
+    )
 
 
 @router.post(

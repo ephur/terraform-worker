@@ -1,11 +1,11 @@
-{# A batch's messages: the fields they share, then one sortable row per message. Needs bulk (web.bulk_preview) and n. #}
+{# A batch's messages: the fields they share, then one sortable row per message. Needs bulk (web.bulk_preview) and n; bulk_args, if set, are query parameters the sort links keep. #}
   <div class="card-head" style="margin: 0"><span class="muted" style="font-size: 12px">Same in all {{ n }} message{{ '' if n == 1 else 's' }}</span><span class="muted" style="font-size: 12px">rendered just now, nothing sent yet</span></div>
   <pre>{{ bulk.common_text }}</pre>
   <div class="table-card bulk"><table>
     <tr>
       <th>Plan</th>
       {% for c in bulk.columns %}{% set desc = bulk.sort == c and bulk.order == 'asc' %}
-      <th{% if bulk.sort == c %} aria-sort="{{ 'ascending' if bulk.order == 'asc' else 'descending' }}"{% endif %}><a class="sort" href="{{ link(request.url.path, sort=c, order='desc' if desc else 'asc') }}">{{ c[5:] if c.startswith('data.') else c }}{% if bulk.sort == c %} {{ '▲' if bulk.order == 'asc' else '▼' }}{% endif %}</a></th>
+      <th{% if bulk.sort == c %} aria-sort="{{ 'ascending' if bulk.order == 'asc' else 'descending' }}"{% endif %}><a class="sort" href="{{ link(request.url.path, **dict(bulk_args or {}, sort=c, order='desc' if desc else 'asc')) }}">{{ c[5:] if c.startswith('data.') else c }}{% if bulk.sort == c %} {{ '▲' if bulk.order == 'asc' else '▼' }}{% endif %}</a></th>
       {% endfor %}
       <th><span class="sr-only">Message</span></th>
     </tr>

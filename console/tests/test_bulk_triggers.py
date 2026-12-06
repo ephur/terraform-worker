@@ -1,0 +1,247 @@
+import pytest
+from test_actions import OPERATOR, VIEWER
+from test_reconcile import aws  # noqa: F401
+from test_reconcile import engine  # noqa: F401
+from test_reconcile import sessions  # noqa: F401
+from test_run_triggers import HOUR, NOW, Run, _resolver, planned, state
+from test_triggers import client, received  # noqa: F401
+from tfworker.report import ChangeSummary
+from tfworker.report.models import OutputChange, ResourceChange
+
+from tfworker_console import api, queries
+from tfworker_console.queries import Scope
+
+OUTPUTS = ChangeSummary(
+    outputs=[OutputChange(name="zone_id", actions=["update"])], output_changes=1
+)
+
+
+RESOURCES = ChangeSummary(
+    change=1, resources=[ResourceChange(address="aws_vpc.main", actions=["update"])]
+)
+
+
+class Bulk(Run):
+    """Run's plans, each changing a resource."""
+
+    def seed(self):
+        for deployment, definition, plan_id in (
+            ("east", "network", "p-east-net"),
+            ("east", "dns", "p-east-dns"),
+            ("west", "network", "p-west-net"),
+        ):
+            self.add_plan(planned(deployment, definition, plan_id, changes=RESOURCES))
+            state(self, deployment, definition, 8 if definition == "dns" else 3)
+        self.reconcile()
+        return self
+
+
+@pytest.fixture
+def world(aws, sessions):  # noqa: F811
+    return Bulk(sessions).seed()
+
+
+def seed_outputs(world):  # noqa: F811
+    """
+    west/network gets a newer plan that only changes outputs, and east/cache
+    a plan that only changes outputs.
+    """
+    world.add_plan(planned("east", "cache", "p-east-cache", changes=OUTPUTS))
+    state(world, "east", "cache")
+    world.add_plan(
+        planned(
+            "west",
+            "network",
+            "p-west-out",
+            run_id="run-2",
+            created=NOW - HOUR / 2,
+            changes=OUTPUTS,
+        )
+    )
+    world.reconcile()
+
+
+def plan_set(world, **filters):  # noqa: F811
+    with world.sessions() as session:
+        return queries.plan_set(session, Scope(resolver=_resolver()), NOW, **filters)
+
+
+class TestSets:
+    def test_plan_set_marks_older_siblings(self, world):  # noqa: F811
+        seed_outputs(world)
+        found = plan_set(world)
+        assert found.total == 5 and not found.truncated
+        newer = {i.plan.plan_id: i.newer for i in found.plans}
+        assert newer == {
+            "p-east-cache": False,
+            "p-east-dns": False,
+            "p-east-net": False,
+            "p-west-out": False,
+            "p-west-net": True,
+        }
+        only = plan_set(world, outputs_only=True)
+        assert [i.plan.plan_id for i in only.plans] == ["p-east-cache", "p-west-out"]
+
+    def test_plan_set_is_capped(self, world, monkeypatch):  # noqa: F811
+        found = plan_set(world, limit=1)
+        assert len(found.plans) == 1 and found.total == 3 and found.truncated
+
+    def test_candidates_replan_each_definition_once(self, world):  # noqa: F811
+        seed_outputs(world)
+        found = plan_set(world)
+        actions = world.actions()
+        ready, skipped = api.set_candidates(actions, OPERATOR, found, "plan")
+        assert sorted(i.plan.plan_id for i in ready) == [
+            "p-east-cache",
+            "p-east-dns",
+            "p-east-net",
+            "p-west-out",
+        ]
+        assert [(p.plan_id, why) for p, why in skipped] == [
+            ("p-west-net", "a newer plan of it is re-planned instead")
+        ]
+        ready, skipped = api.set_candidates(actions, OPERATOR, found, "apply")
+        assert "p-west-net" not in {i.plan.plan_id for i in ready}
+        assert ("p-west-net", "superseded by a newer pending plan") in [
+            (p.plan_id, why) for p, why in skipped
+        ]
+
+    def test_fleet_set_takes_the_newest_plan(self, world):  # noqa: F811
+        seed_outputs(world)
+        state(world, "east", "logs")
+        world.reconcile()
+        scope = Scope(resolver=_resolver())
+        with world.sessions() as session:
+            healths = queries.definition_healths(session, scope, NOW)
+            matched = queries.fleet_matches(healths, unreported=True)
+            found = queries.fleet_set(session, scope, NOW, matched)
+            only = queries.fleet_set(
+                session,
+                scope,
+                NOW,
+                queries.fleet_matches(healths, "changes", "outputs"),
+            )
+        assert sorted(i.plan.plan_id for i in found.plans) == [
+            "p-east-cache",
+            "p-east-dns",
+            "p-east-net",
+            "p-west-out",
+        ]
+        assert [h.definition for h in found.without_plan] == ["logs"]
+        # west/network also has an older plan that changes resources
+        assert [i.plan.plan_id for i in only.plans] == ["p-east-cache"]
+        ready, skipped = api.set_candidates(world.actions(), OPERATOR, found, "plan")
+        assert ("logs", "it has no pending plan") in [
+            (p.definition, why) for p, why in skipped
+        ]
+
+    def test_fleet_matches_search(self, world):  # noqa: F811
+        with world.sessions() as session:
+            healths = queries.definition_healths(
+                session, Scope(resolver=_resolver()), NOW
+            )
+        found = queries.fleet_matches(healths, q="DNS")
+        assert [h.definition for h in found] == ["dns"]
+        assert queries.fleet_matches(healths, "ok") == []
+
+    def test_filter_text(self):
+        assert api._filter_text(status="pending", outputs_only=True, q="") == (
+            "status=pending, outputs_only"
+        )
+        assert api._filter_text(q="") == "no filters"
+
+
+class TestScreens:
+    def test_plans_list_offers_bulk_actions(self, world, client):  # noqa: F811
+        seed_outputs(world)
+        page = client.get("/plans?outputs_only=true").text
+        assert "2 plans match these filters" in page
+        assert 'href="/bulk/plans/apply?outputs_only=true"' in page
+        assert "Re-plan all matching (2)" in page
+
+    def test_plans_confirm_sort_and_send(self, world, client):  # noqa: F811
+        confirm = client.get("/bulk/plans/apply").text
+        assert "Apply 2 plans for the plans the list matches?" in confirm
+        assert '<span class="mono">dns</span> in east: the plan is stale' in confirm
+        assert 'action="/bulk/plans/apply"' in confirm
+        sorted_page = client.get(
+            "/bulk/plans/apply?outputs_only=true&sort=data.deployment"
+        ).text
+        assert "Nothing these filters match" in sorted_page
+        sortable = client.get("/bulk/plans/replan?status=all").text
+        assert 'href="/bulk/plans/replan?status=all&amp;sort=' in sortable
+        wrong = client.post(
+            "/bulk/plans/apply", data={"expected": "2", "confirm": "apply 3"}
+        )
+        assert "type apply 2 to confirm" in wrong.text
+        done = client.post(
+            "/bulk/plans/apply?siblings=false",
+            data={"expected": "2", "confirm": "apply 2"},
+        )
+        assert done.url.path == "/plans"
+        assert "apply requested for 2 of 2 plans" in done.text
+        assert len(received(world.sqs, world.apply_url)) == 2
+
+    def test_fleet_confirm_and_send(self, world, client):  # noqa: F811
+        seed_outputs(world)
+        page = client.get("/?health=changes&changes=outputs").text
+        assert 'href="/bulk/fleet/replan?health=changes&amp;changes=outputs"' in page
+        confirm = client.get("/bulk/fleet/replan?health=changes&changes=outputs").text
+        assert "Re-plan 1 definition for the definitions Fleet matches?" in confirm
+        assert "health=changes, changes=outputs" in confirm
+        done = client.post(
+            "/bulk/fleet/replan?health=changes&changes=outputs",
+            data={"expected": "1", "confirm": "replan 1"},
+        )
+        assert done.url.path == "/"
+        assert "re-plan requested for 1 of 1 plan" in done.text
+        assert len(received(world.sqs, world.plan_url)) == 1
+
+    def test_too_many_matches(self, world, client, monkeypatch):  # noqa: F811
+        monkeypatch.setattr("tfworker_console.queries.BULK_LIMIT", 1)
+        monkeypatch.setattr(
+            queries.plan_set, "__defaults__", queries.plan_set.__defaults__[:-1] + (1,)
+        )
+        page = client.get("/plans").text
+        assert "more than one bulk action can cover" in page
+        confirm = client.get("/bulk/plans/apply").text
+        assert "more than the 1 one bulk action can cover" in confirm
+        refused = client.post(
+            "/bulk/plans/apply", data={"expected": "1", "confirm": "apply 1"}
+        )
+        assert "narrow the filters" in refused.text
+
+    def test_viewer_gets_nothing_to_send(
+        self, world, client, monkeypatch
+    ):  # noqa: F811
+        monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", VIEWER)
+        assert "Apply all matching (0)" in client.get("/plans").text
+        assert "Nothing these filters match" in client.get("/bulk/fleet/apply").text
+
+    def test_unknown_verbs(self, world, client):  # noqa: F811
+        assert client.get("/bulk/plans/destroy").status_code == 404
+        assert client.post("/bulk/fleet/destroy", data={}).status_code == 404
+
+
+class TestApi:
+    def test_plans_and_fleet(self, world, client):  # noqa: F811
+        done = client.post("/api/v1/bulk/plans/apply", json={"expected": 2})
+        assert done.status_code == 200, done.text
+        assert done.json()["action"] == "apply-all"
+        assert (
+            client.post("/api/v1/bulk/plans/destroy", json={"expected": 1}).status_code
+            == 404
+        )
+        fleet = client.post(
+            "/api/v1/bulk/fleet/replan?health=changes", json={"expected": 3}
+        )
+        assert fleet.status_code == 200, fleet.text
+        wrong = client.post("/api/v1/bulk/fleet/replan", json={"expected": 9})
+        assert wrong.status_code == 409
+
+    def test_too_many(self, world, client, monkeypatch):  # noqa: F811
+        monkeypatch.setattr(
+            queries.plan_set, "__defaults__", queries.plan_set.__defaults__[:-1] + (1,)
+        )
+        refused = client.post("/api/v1/bulk/plans/apply", json={"expected": 1})
+        assert refused.status_code == 422

@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_event.html" import changes %}{% from "_plan.html" import siblings_badge %}
+{% extends "base.html" %}{% from "_bulkbar.html" import bulk_bar with context %}{% from "_event.html" import changes %}{% from "_plan.html" import siblings_badge %}
 {% block title %}Plans · tfworker console{% endblock %}
 {% block content %}
 {% set keep = dict(status=(None if status == 'pending' else status), q=q, siblings=flags.siblings or None, deletes=flags.deletes or None, over_ttl=flags.over_ttl or None, local_modules=flags.local_modules or None, outputs_only=flags.outputs_only or None) %}
@@ -27,6 +27,7 @@
   <span class="muted" style="align-self: center">·</span>
   {% for name, text in (('siblings', 'Has siblings'), ('deletes', 'Deletes or replaces'), ('over_ttl', 'Expired or over TTL'), ('local_modules', 'Local modules'), ('outputs_only', 'Outputs only')) %}<a href="{{ toggle(name) }}"{% if flags[name] %} aria-current="true"{% endif %}>{{ text }}</a>{% endfor %}
 </nav>
+{{ bulk_bar('plans', bulk_counts, bulk_args, 'plan') }}
 <div class="card table-card"><table>
   <thead><tr><th>Definition</th><th>Plan</th><th>Status</th><th>Changes</th><th>Base</th><th>Saved</th><th>Expires</th><th>Actions</th></tr></thead>
   <tbody>

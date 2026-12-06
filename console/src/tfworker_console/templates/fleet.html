@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_event.html" import event %}
+{% extends "base.html" %}{% from "_event.html" import event %}{% from "_bulkbar.html" import bulk_bar with context %}
 {% block title %}Fleet · tfworker console{% endblock %}
 {% macro health_bar(counts) %}<span class="bar" role="img" aria-label="{% for name, n in counts.items() if n %}{{ n }} {{ name }}{{ ', ' if not loop.last }}{% else %}no definitions{% endfor %}">{% for name, n in counts.items() if n %}<span class="h-{{ name }}" style="flex: {{ n }} 1 0"></span>{% endfor %}</span>{% endmacro %}
 {% macro deploy_rows(deployments) %}
@@ -48,7 +48,8 @@
       <a href="{{ link('/', health='changes', changes='resources', q=q) }}"{% if changes == 'resources' %} aria-current="true"{% endif %}>Resource changes ({{ change_counts.resources }})</a>
     </nav>{% endif %}
   </div>
-  {% if items %}
+  {% include "_notice.html" %}
+  {% if items %}{{ bulk_bar('fleet', bulk_counts, bulk_args, 'definition') }}
   <div class="cards">
     {% for h in items %}
     <article class="card">

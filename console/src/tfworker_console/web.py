@@ -17,11 +17,13 @@ from tfworker.util.duration import format_duration
 from . import db, queries, triggers
 from .actions import ActionError
 from .api import (
+    _filter_text,
     _plan_url,
     get_now,
     get_scope,
     get_session,
     run_candidates,
+    set_candidates,
     stale_after,
     trigger_why,
 )
@@ -210,19 +212,14 @@ def fleet_page(
     scoped = queries.definition_healths(session, scope, now)
     needle = q.strip().lower()
     everything = [h for h in scoped if _matches(h, needle)] if needle else scoped
+    items = queries.fleet_matches(everything, health, changes, unreported=unreported)
     change_counts = {}
-    if health:
-        items = [h for h in everything if h.health == health]
     if health == "changes":
+        split = queries.fleet_matches(everything, health)
         change_counts = {
-            "outputs": sum(h.outputs_only for h in items),
-            "resources": sum(not h.outputs_only for h in items),
+            "outputs": sum(h.outputs_only for h in split),
+            "resources": sum(not h.outputs_only for h in split),
         }
-        if changes:
-            items = [h for h in items if h.outputs_only == (changes == "outputs")]
-    elif not health:
-        quiet = queries.QUIET - {"unreported"} if unreported else queries.QUIET
-        items = [h for h in everything if h.health not in quiet]
     pages = max(1, -(-len(items) // FLEET_PAGE_SIZE))
     page = min(page, pages)
     start = (page - 1) * FLEET_PAGE_SIZE
@@ -243,6 +240,13 @@ def fleet_page(
         unreported=unreported,
         changes=changes,
         change_counts=change_counts,
+        bulk_counts=_bulk_counts(
+            request, lambda: queries.fleet_set(session, scope, now, items)
+        ),
+        bulk_args=_fleet_args(
+            dict(health=health, changes=changes, q=q.strip(), unreported=unreported)
+        ),
+        notice=request.session.pop("notice", None),
         **_deployment_section(session, scope, now, scoped, everything, health, needle),
     )
 
@@ -382,6 +386,32 @@ def plans_page(
             "outputs_only": outputs_only,
         },
         notice=request.session.pop("notice", None),
+        bulk_counts=_bulk_counts(
+            request,
+            lambda: queries.plan_set(
+                session,
+                scope,
+                now,
+                status,
+                q.strip(),
+                siblings,
+                deletes,
+                over_ttl,
+                local_modules,
+                outputs_only,
+            ),
+        ),
+        bulk_args=_plan_args(
+            _plan_filters(
+                status or "all",
+                q,
+                siblings,
+                deletes,
+                over_ttl,
+                local_modules,
+                outputs_only,
+            )
+        ),
         shown=shown,
         plans=shown.plans,
         first=start + 1,
@@ -778,6 +808,262 @@ def run_trigger(
         )
 
     return _act(request, page, act)
+
+
+def _plan_filters(
+    status: Optional[str] = "pending",
+    q: str = Query("", max_length=200),
+    siblings: bool = False,
+    deletes: bool = False,
+    over_ttl: bool = False,
+    local_modules: bool = False,
+    outputs_only: bool = False,
+) -> dict:
+    """The plans list's filters, as the list and its bulk triggers take them."""
+    return dict(
+        status=None if status in ("", "all") else status,
+        q=q.strip(),
+        siblings=siblings,
+        deletes=deletes,
+        over_ttl=over_ttl,
+        local_modules=local_modules,
+        outputs_only=outputs_only,
+    )
+
+
+def _plan_args(filters: dict) -> dict:
+    """The plans list's query string for these filters."""
+    status = filters["status"]
+    args = {"status": "all" if status is None else status}
+    if args["status"] == "pending":
+        args = {}
+    args.update({k: "true" for k, v in filters.items() if v is True})
+    if filters["q"]:
+        args["q"] = filters["q"]
+    return args
+
+
+def _fleet_filters(
+    health: Optional[str] = None,
+    changes: Optional[str] = None,
+    q: str = Query("", max_length=200),
+    unreported: bool = False,
+) -> dict:
+    if health not in queries.HEALTH_ORDER:
+        health = None
+    if health != "changes" or changes not in CHANGE_KINDS:
+        changes = None
+    return dict(health=health, changes=changes, q=q.strip(), unreported=unreported)
+
+
+def _fleet_args(filters: dict) -> dict:
+    args = {k: v for k, v in filters.items() if v and v is not True}
+    if filters["unreported"]:
+        args["unreported"] = "true"
+    return args
+
+
+def _fleet_set(session, scope, now, filters) -> queries.PlanSet:
+    matched = queries.fleet_matches(
+        queries.definition_healths(session, scope, now), **filters
+    )
+    return queries.fleet_set(session, scope, now, matched)
+
+
+def _bulk_counts(request: Request, matches) -> Optional[dict]:
+    """
+    How many of a filtered screen's matches each bulk trigger would send,
+    or None when no store has triggers.
+    """
+    actions = request.app.state.actions
+    if actions is None or not any(
+        store.triggers.spec(action) is not None
+        for store in actions.stores.values()
+        for action in triggers.ACTIONS
+    ):
+        return None
+    principal = getattr(request.state, "principal", None)
+    plans = matches()
+    counts = {
+        action: len(set_candidates(actions, principal, plans, action)[0])
+        for action in triggers.ACTIONS
+    }
+    counts["total"] = plans.total
+    counts["truncated"] = plans.truncated
+    return counts
+
+
+def _bulk_page(request, session, scope, now, plans, verb, sort, order, **page):
+    """The confirm page of a bulk trigger over a filtered screen's matches."""
+    action = triggers.BY_VERB.get(verb)
+    actions = request.app.state.actions
+    if action is None or actions is None:
+        raise HTTPException(404, f"no bulk action {verb}")
+    principal = request.state.principal
+    ready, skipped = set_candidates(actions, principal, plans, action)
+    batch = actions.batch_preview(
+        principal,
+        [(i.plan.store, i.plan.plan_id) for i in ready],
+        action,
+        now,
+        lambda store, plan_id: _plan_url(request, store, plan_id),
+    )
+    by_plan = {(i.plan.store, i.plan.plan_id): i.plan for i in plans.plans}
+    return _render(
+        request,
+        "bulk_trigger.html",
+        session,
+        scope,
+        plans=plans,
+        limit=queries.BULK_LIMIT,
+        batch=batch,
+        bulk=bulk_preview(batch, sort, order),
+        skipped=skipped
+        + [
+            (by_plan[(c.target.store, c.target.target)], c.refused)
+            for c in batch.skipped
+        ],
+        groups=sorted({c.target.group for c in batch.ready}),
+        label=triggers.LABELS[action],
+        verb=verb,
+        action=action,
+        phrase=f"{verb} {len(batch.ready)}",
+        **page,
+    )
+
+
+def _bulk_send(request, plans, verb, expected, confirm, now, back, what):
+    action = triggers.BY_VERB.get(verb)
+    if action is None:
+        raise HTTPException(404, f"no bulk action {verb}")
+
+    def act(actions):
+        if " ".join(confirm.split()) != f"{verb} {expected}":
+            raise ActionError(f"type {verb} {expected} to confirm")
+        if plans.truncated:
+            raise ActionError(
+                f"more than {queries.BULK_LIMIT} matches; narrow the filters"
+            )
+        ready, _ = set_candidates(actions, request.state.principal, plans, action)
+        return actions.trigger_batch(
+            request.state.principal,
+            [(i.plan.store, i.plan.plan_id) for i in ready],
+            action,
+            now,
+            lambda store, plan_id: _plan_url(request, store, plan_id),
+            expected,
+            f"{triggers.LABELS[action].lower()} all {what}",
+        )
+
+    return _act(request, back, act)
+
+
+@router.get("/bulk/plans/{verb}", response_class=HTMLResponse)
+def plans_trigger_page(
+    verb: str,
+    request: Request,
+    filters: dict = Depends(_plan_filters),
+    sort: str = Query("", max_length=255),
+    order: str = Query("asc", pattern="^(asc|desc)$"),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    """Confirm Apply all or Re-plan all over every plan the plans list matches."""
+    args = _plan_args(filters)
+    return _bulk_page(
+        request,
+        session,
+        scope,
+        now,
+        queries.plan_set(session, scope, now, **filters),
+        verb,
+        sort,
+        order,
+        source="plans",
+        back="/plans",
+        args=args,
+        filter_text=_filter_text(**filters),
+    )
+
+
+@router.post("/bulk/plans/{verb}", response_class=HTMLResponse)
+def plans_trigger(
+    verb: str,
+    request: Request,
+    filters: dict = Depends(_plan_filters),
+    expected: int = Form(0),
+    confirm: str = Form(""),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    plans = queries.plan_set(session, scope, now, **filters)
+    # the sends write the audit log, which a reader left open would block
+    session.close()
+    return _bulk_send(
+        request,
+        plans,
+        verb,
+        expected,
+        confirm,
+        now,
+        "/plans",
+        f"matching plans ({_filter_text(**filters)})",
+    )
+
+
+@router.get("/bulk/fleet/{verb}", response_class=HTMLResponse)
+def fleet_trigger_page(
+    verb: str,
+    request: Request,
+    filters: dict = Depends(_fleet_filters),
+    sort: str = Query("", max_length=255),
+    order: str = Query("asc", pattern="^(asc|desc)$"),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    """Confirm Apply all or Re-plan all over every definition Fleet matches."""
+    return _bulk_page(
+        request,
+        session,
+        scope,
+        now,
+        _fleet_set(session, scope, now, filters),
+        verb,
+        sort,
+        order,
+        source="fleet",
+        back="/",
+        args=_fleet_args(filters),
+        filter_text=_filter_text(**filters),
+    )
+
+
+@router.post("/bulk/fleet/{verb}", response_class=HTMLResponse)
+def fleet_trigger(
+    verb: str,
+    request: Request,
+    filters: dict = Depends(_fleet_filters),
+    expected: int = Form(0),
+    confirm: str = Form(""),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    plans = _fleet_set(session, scope, now, filters)
+    session.close()
+    return _bulk_send(
+        request,
+        plans,
+        verb,
+        expected,
+        confirm,
+        now,
+        "/",
+        f"matching definitions ({_filter_text(**filters)})",
+    )
 
 
 @router.get("/runs", response_class=HTMLResponse)
