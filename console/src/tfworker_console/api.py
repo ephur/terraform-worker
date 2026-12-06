@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from . import queries
+from . import queries, triggers
 from .actions import ActionError, Actions
 from .auth import Principal
 from .queries import Scope
@@ -270,6 +270,12 @@ def get_actions(request: Request) -> Actions:
     return actions
 
 
+def _plan_url(request: Request, store: str, plan_id: str) -> Optional[str]:
+    """A plan's link for messages; only from the public URL, never the request's host."""
+    base = request.app.state.settings.public_url
+    return base and triggers.plan_url(base, store, plan_id)
+
+
 class PlanAction(BaseModel):
     reason: str = Field("", max_length=1000, description="Required to discard")
 
@@ -286,18 +292,31 @@ def plan_action(
     store: str,
     plan_id: str,
     action: str,
+    request: Request,
     body: Optional[PlanAction] = None,
     actions: Actions = Depends(get_actions),
-    principal: Principal = Depends(require_operator),
+    principal: Principal = Depends(require_viewer),
     now: datetime = Depends(get_now),
 ) -> dict:
     """
-    Act on a pending saved plan: `recheck` it against its state, `expire` it
-    once past its expiry or its group's plan TTL, or `discard` it with a
-    reason. Needs the operator role on the plan's group; every attempt is
-    audited.
+    Act on a saved plan: `recheck` a pending plan against its state,
+    `expire` it once past its expiry or its group's plan TTL, or `discard`
+    it with a reason. With triggers configured for its store, `apply` sends
+    a message asking for a pending plan to be applied, and `replan` one
+    asking for a new plan made with the plan's inputs. Needs the operator
+    role on the plan's group; every attempt is audited.
     """
     try:
+        if action in triggers.BY_VERB:
+            result = actions.trigger(
+                principal,
+                store,
+                plan_id,
+                triggers.BY_VERB[action],
+                now,
+                _plan_url(request, store, plan_id),
+            )
+            return asdict(result)
         reason = body.reason if body else ""
         result = actions.plan(principal, store, plan_id, action, now, reason)
     except ActionError as e:

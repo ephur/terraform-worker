@@ -46,6 +46,12 @@ stores:
 
 A store's `trigger` is deep-merged over the top-level one when the stores file loads: mappings merge key by key, scalars and lists replace, and `~` removes an inherited key. A store's `message` replaces an inherited one whole. `trigger: ~` on a store inherits everything; set `apply: ~` and `plan: ~` to turn triggers off for it. The merged result is checked per store, and a mistake fails startup naming the store. An action left out, or with `enabled: false`, is not offered. A trigger's credentials come only from the trigger, never from the store, so a store's read-only role stays read-only and one queue can serve every store. Every field is in the [reference](../reference/console.md#triggers).
 
+The API is `POST /api/v1/plans/{store}/{plan_id}/apply` and `.../replan`. Each sends one message for that one definition.
+
+- **Re-plan** works from a plan in any status. Its message carries the source plan's run id, commit, branch, labels and [metadata](../reporting.md#metadata), so the new plan replaces the source plan in its run, and handlers that track the run, such as the GitHub check run, update it. A message that should start a separate run can send `{{ new_run_id }}` instead.
+
+Who may send is decided by one check, given the user, the action, and the plan's store, deployment, definition and group. Today it allows the operator role on the plan's group.
+
 ### Messages
 
 A message is a YAML mapping. Each string value is rendered with Jinja: a value that is exactly one `{{ expression }}` keeps the expression's type (a map stays a map, a number a number), and a value that renders to null, or uses a variable or key that isn't there, is left out, so optional fields simply disappear. The result is sent as JSON. The console ships a CloudEvents default for each action that uses every variable; a `message` you set replaces it entirely. A message that fails to render is refused before anything is sent, and templates are checked when the stores file loads, including that the result is valid JSON (quote dates). A map variable such as `labels` used inside other text renders as Python text; use `{{ labels | tojson }}` there, or give it a value of its own. `console_url` is only filled when `TFWORKER_CONSOLE_PUBLIC_URL` is set, never from the request's host. The variables and the defaults are listed in the [reference](../reference/console.md#message-variables).
@@ -64,6 +70,8 @@ trigger:
 ```
 
 For a FIFO queue (a URL ending in `.fifo`), `message_group_id` is a Jinja string such as `"{{ deployment }}"` (`tfworker` when left out). An apply's deduplication id is `apply-<plan_id>`, so SQS drops a repeat within its 5-minute window; a re-plan's is its `event_id`.
+
+Every send, refused or not, is in the audit log as `plan.apply` or `plan.replan`; a sent one also records the queue and the SQS message id. The message body is not logged.
 
 The trigger's credentials need `sqs:SendMessage` on the queue, and `kms:GenerateDataKey` and `kms:Decrypt` on its key when it is encrypted. Allow sending only to the console and whatever else may start runs.
 
