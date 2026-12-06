@@ -670,6 +670,7 @@ def plan_filters(
     over_ttl: bool = False,
     local_modules: bool = False,
     outputs_only: bool = False,
+    definition: Optional[str] = Query(None, max_length=255),
 ) -> dict:
     """The plans list's filters, as the list and its bulk triggers take them."""
     return dict(
@@ -680,6 +681,7 @@ def plan_filters(
         over_ttl=over_ttl,
         local_modules=local_modules,
         outputs_only=outputs_only,
+        definition=definition or None,
     )
 
 

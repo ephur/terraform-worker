@@ -83,6 +83,10 @@ class TestSets:
         only = plan_set(world, outputs_only=True)
         assert [i.plan.plan_id for i in only.plans] == ["p-east-cache", "p-west-out"]
 
+    def test_plan_set_matching_nothing(self, world):  # noqa: F811
+        found = plan_set(world, q="nothing-matches")
+        assert found.plans == [] and found.total == 0 and not found.truncated
+
     def test_plan_set_is_capped(self, world, monkeypatch):  # noqa: F811
         found = plan_set(world, limit=1)
         assert len(found.plans) == 1 and found.total == 3 and found.truncated
@@ -172,6 +176,10 @@ class TestApi:
             client.post("/api/v1/bulk/plans/destroy", json={"expected": 1}).status_code
             == 404
         )
+
+    def test_definition_narrows_the_set(self, world, client):  # noqa: F811
+        preview = client.get("/api/v1/bulk/plans/replan/preview?definition=dns")
+        assert [p["plan_id"] for p in preview.json()["send"]] == ["p-east-dns"]
 
     def test_scope_narrows_the_set(self, world, client):  # noqa: F811
         preview = client.get("/api/v1/bulk/plans/apply/preview?deployment=east")
