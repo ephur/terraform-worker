@@ -2,8 +2,9 @@
 Versioned schema for run records (`tfworker.run/v1`) and per-definition
 status (`tfworker.status/v1`).
 
-Records hold addresses, actions, counts and timings only. They never carry
-attribute values from plans or state, which can be sensitive.
+Records hold resource addresses, output names, actions, counts and timings
+only. They never carry attribute or output values from plans or state, which
+can be sensitive.
 """
 
 from datetime import datetime, timezone
@@ -60,22 +61,44 @@ class ResourceChange(_Model):
     importing: bool = False
 
 
+class OutputChange(_Model):
+    # unknown fields are dropped so an output's value can never be stored here
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    name: str
+    actions: List[str]
+
+
 class ChangeSummary(_Model):
-    """Counts as terraform prints them, plus the address and actions of each change."""
+    """
+    Counts as terraform prints them, the address and actions of each changed
+    resource, and the name and actions of each changed output.
+    """
 
     add: int = 0
     change: int = 0
     destroy: int = 0
     import_: int = Field(0, alias="import")
     resources: List[ResourceChange] = Field(default_factory=list)
+    output_changes: int = 0
+    outputs: List[OutputChange] = Field(default_factory=list)
 
     @property
     def total(self) -> int:
+        """Resource changes, as terraform counts them."""
         return self.add + self.change + self.destroy + self.import_
+
+    @property
+    def has_changes(self) -> bool:
+        """Whether applying the plan would change resources or outputs."""
+        return bool(self.total or self.output_changes)
 
     @classmethod
     def from_plan_json(cls, plan: Dict[str, Any]) -> "ChangeSummary":
-        """Summarize `terraform show -json` output, keeping no attribute values."""
+        """
+        Summarize `terraform show -json` output, keeping no attribute or
+        output values.
+        """
         summary = cls()
         for rc in plan.get("resource_changes") or []:
             change = rc.get("change") or {}
@@ -96,10 +119,17 @@ class ChangeSummary(_Model):
                     address=rc.get("address", ""), actions=actions, importing=importing
                 )
             )
+        outputs = plan.get("output_changes")
+        for name, oc in sorted(outputs.items() if isinstance(outputs, dict) else []):
+            actions = oc.get("actions") if isinstance(oc, dict) else None
+            if not isinstance(actions, list) or actions in ([], ["no-op"]):
+                continue
+            summary.output_changes += 1
+            summary.outputs.append(OutputChange(name=name, actions=list(actions)))
         return summary
 
     def counts_only(self) -> "ChangeSummary":
-        return self.model_copy(update={"resources": []})
+        return self.model_copy(update={"resources": [], "outputs": []})
 
 
 class PhaseResult(_Model):
