@@ -62,8 +62,8 @@ def seed_outputs(world):  # noqa: F811
     world.reconcile()
 
 
-def _digest(client, path, query):
-    return client.get(f"/api/v1/bulk/{path}/preview?{query}").json()["digest"]
+def _digest(http, path, query):
+    return http.get(f"/api/v1/bulk/{path}/preview?{query}").json()["digest"]
 
 
 def plan_set(world, **filters):  # noqa: F811
