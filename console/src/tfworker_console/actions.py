@@ -25,7 +25,7 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import botocore.exceptions
@@ -449,27 +449,141 @@ class Actions:
         store, like the send itself.
         """
         target, _ = self._trigger_target(principal, store, plan_id, action)
+        return self._prepare(
+            principal, target, action, now, console_url, new_ulid(), project=False
+        )
+
+    def batch_preview(
+        self,
+        principal: Principal,
+        plans: List[Tuple[str, str]],
+        action: str,
+        now: datetime,
+        url_for: Callable[[str, str], Optional[str]],
+    ) -> "BatchCheck":
+        """
+        What sending a trigger for each of `plans` (store, plan id) would do,
+        without sending anything. Re-plans share one new run id.
+        """
+        return self._batch(principal, plans, action, now, url_for, project=False)
+
+    def trigger_batch(
+        self,
+        principal: Principal,
+        plans: List[Tuple[str, str]],
+        action: str,
+        now: datetime,
+        url_for: Callable[[str, str], Optional[str]],
+        expected: int,
+        reason: str = "",
+    ) -> ActionResult:
+        """
+        Send a trigger for each of `plans` that passes its checks, each sent
+        and audited on its own. Nothing is sent when any message can't be
+        rendered, or when the number that would be sent is not `expected`,
+        the number the caller confirmed.
+        """
+        batch = self._batch(principal, plans, action, now, url_for, project=True)
+        label = triggers.LABELS[action].lower()
+        if batch.broken:
+            first = batch.broken[0]
+            raise Refused(
+                f"{len(batch.broken)} of the messages can't be rendered, so none "
+                f"were sent; {first.target.definition} in "
+                f"{first.target.deployment}: {first.refused}"
+            )
+        if not batch.ready:
+            raise Refused(f"none of these plans can be sent a {label} now")
+        if len(batch.ready) != expected:
+            raise Refused(
+                f"{len(batch.ready)} plans can be sent a {label} now, not the "
+                f"{expected} confirmed; nothing was sent, so review them again"
+            )
+        sent, failed = [], []
+        for check in batch.ready:
+            try:
+                self._audited(
+                    principal,
+                    f"plan.{triggers.VERBS[action]}",
+                    check.target,
+                    reason,
+                    now,
+                    lambda check=check: self._send(check),
+                )
+                sent.append(check)
+            except ActionError as e:
+                failed.append(
+                    f"{check.target.definition} in {check.target.deployment}: {e}"
+                )
+        detail = f"{label} requested for {len(sent)} of {len(batch.ready)} plans"
+        if action == "plan":
+            detail += f" as run {batch.new_run_id}"
+        if batch.skipped:
+            detail += f"; {len(batch.skipped)} skipped"
+        if failed:
+            detail += "; failed: " + "; ".join(failed)
+        if not sent:
+            raise Failed(detail)
+        return ActionResult(f"{triggers.VERBS[action]}-all", "done", detail)
+
+    def _batch(self, principal, plans, action, now, url_for, project):
+        if action not in triggers.ACTIONS:
+            raise NotFound(f"no trigger named {action}")
+        new_run_id = new_ulid() if action == "plan" else None
+        checks = []
+        for store, plan_id in plans:
+            try:
+                target, _ = self._trigger_target(principal, store, plan_id, action)
+            except NotFound as e:
+                target = _Target(store, "", "", "", plan_id)
+                checks.append(TriggerCheck(action, target, refused=str(e)))
+                continue
+            checks.append(
+                self._prepare(
+                    principal,
+                    target,
+                    action,
+                    now,
+                    url_for(store, plan_id),
+                    new_run_id or new_ulid(),
+                    project,
+                )
+            )
+        return BatchCheck(action, checks, new_run_id)
+
+    def _prepare(
+        self, principal, target, action, now, console_url, new_run_id, project
+    ):
+        """The checked and rendered trigger for one plan, or why it can't be sent."""
         try:
             spec, manifest = self._trigger_check(
-                principal, target, action, now, project=False
+                principal, target, action, now, project
             )
         except ActionError as e:
-            return TriggerCheck(action, target, refused=str(e))
+            return TriggerCheck(action, target, refused=str(e), error=e)
         except CLIENT_ERRORS as e:
-            log.warning(f"previewing {action} of {plan_id} failed: {e}")
-            return TriggerCheck(
-                action, target, refused=f"the store could not be read: {_describe(e)}"
-            )
+            log.warning(f"checking {action} of {target.target} failed: {e}")
+            error = Failed(f"the store could not be read: {_describe(e)}")
+            return TriggerCheck(action, target, refused=str(error), error=error)
         context = trigger_context(
-            action, target, manifest, principal, console_url, new_ulid(), new_ulid()
+            action, target, manifest, principal, console_url, new_run_id, new_ulid()
         )
         try:
             message = triggers.render_message(action, spec, context)
         except triggers.TemplateError as e:
+            error = Refused(f"the message can't be rendered: {e}")
             return TriggerCheck(
-                action, target, refused=f"the message can't be rendered: {e}"
+                action, target, refused=str(error), error=error, broken=True
             )
-        return TriggerCheck(action, target, message=message, queue=spec.queue_url)
+        return TriggerCheck(
+            action,
+            target,
+            message=message,
+            queue=spec.queue_url,
+            spec=spec,
+            status=manifest.status,
+            new_run_id=new_run_id if action == "plan" else None,
+        )
 
     def trigger(
         self,
@@ -598,27 +712,30 @@ class Actions:
         )
 
     def _trigger(self, principal, target, action, now, console_url, new_run_id):
-        spec, manifest = self._trigger_check(principal, target, action, now)
-        context = trigger_context(
-            action, target, manifest, principal, console_url, new_run_id, new_ulid()
+        check = self._prepare(
+            principal, target, action, now, console_url, new_run_id, project=True
         )
+        if check.error:
+            raise check.error
+        return self._send(check)
+
+    def _send(self, check: "TriggerCheck") -> ActionResult:
+        target, action = check.target, check.action
         try:
-            message = triggers.render_message(action, spec, context)
-        except triggers.TemplateError as e:
-            raise Refused(f"the message can't be rendered: {e}") from None
-        try:
-            message_id = triggers.send(spec, message, self._queue_client_for)
+            message_id = triggers.send(
+                check.spec, check.message, self._queue_client_for
+            )
         except CLIENT_ERRORS as e:
             raise Failed(f"the message could not be sent: {_describe(e)}") from e
         label = triggers.LABELS[action].lower()
         detail = f"{label} requested for {target.definition} in {target.deployment}"
-        if action == "plan":
-            detail += f" as run {new_run_id}"
+        if check.new_run_id:
+            detail += f" as run {check.new_run_id}"
         return ActionResult(
             triggers.VERBS[action],
             "done",
-            f"{detail}; sent to {spec.queue_url} as message {message_id}",
-            manifest.status,
+            f"{detail}; sent to {check.queue} as message {message_id}",
+            check.status,
         )
 
     # shared
@@ -695,6 +812,33 @@ class TriggerCheck:
     refused: Optional[str] = None
     message: Optional[triggers.Rendered] = None
     queue: Optional[str] = None
+    error: Optional[ActionError] = None
+    # the message could not be rendered, which blocks a whole batch
+    broken: bool = False
+    spec: Optional[triggers.TriggerSpec] = None
+    status: Optional[str] = None
+    new_run_id: Optional[str] = None
+
+
+@dataclass
+class BatchCheck:
+    """Triggers for several plans: each one's check, and the re-plans' shared run id."""
+
+    action: str
+    checks: List[TriggerCheck]
+    new_run_id: Optional[str] = None
+
+    @property
+    def ready(self) -> List[TriggerCheck]:
+        return [c for c in self.checks if c.message is not None]
+
+    @property
+    def skipped(self) -> List[TriggerCheck]:
+        return [c for c in self.checks if c.message is None]
+
+    @property
+    def broken(self) -> List[TriggerCheck]:
+        return [c for c in self.checks if c.broken]
 
 
 def trigger_context(

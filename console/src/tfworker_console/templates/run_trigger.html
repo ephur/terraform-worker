@@ -1,0 +1,40 @@
+{% extends "base.html" %}{% from "_event.html" import changes %}
+{% block title %}{{ label }} all · run {{ run.run_id }} · tfworker console{% endblock %}
+{% block content %}{% set base = '/runs/' ~ (run.run_id | urlencode) %}{% set n = bulk.rows | length %}
+<div class="page-head"><div><nav class="crumbs" aria-label="Breadcrumb"><a href="{{ link('/runs') }}">Runs</a> / <a class="mono" href="{{ link(base) }}">{{ run.run_id }}</a> / {{ label | lower }} all</nav></div></div>
+<section class="card confirm wide" aria-labelledby="confirm-title">
+  {% if action == 'apply' %}
+  <h1 id="confirm-title" style="font-size: 20px">Apply {{ n }} current plan{{ '' if n == 1 else 's' }} from this run?</h1>
+  <p class="hint">Each plan was checked against its store just now. One message per definition, each for that definition only; the worker checks each plan again before applying it.</p>
+  {% else %}
+  <h1 id="confirm-title" style="font-size: 20px">Re-plan {{ n }} definition{{ '' if n == 1 else 's' }} from this run?</h1>
+  <p class="hint">One message per definition, each asking for a new plan made with the inputs recorded on its plan. They share the new run id <span class="mono">{{ batch.new_run_id }}</span>, so the new plans appear together on one run page.</p>
+  {% endif %}
+  {% if batch.broken %}
+  <p class="notice bad" role="alert">{{ batch.broken | length }} message{{ '' if batch.broken | length == 1 else 's' }} can't be rendered, so nothing can be sent. {{ batch.broken[0].target.definition }} in {{ batch.broken[0].target.deployment }}: {{ batch.broken[0].refused }}.</p>
+  {% elif not n %}
+  <p class="notice bad" role="alert">No plan in this run can be sent a {{ label | lower }} now.</p>
+  {% else %}
+  {% include "_bulk.html" %}
+  <p class="hint">Every message rendered without errors; one render error blocks the whole batch. The ids in the messages are made again when they are sent.</p>
+  {% endif %}
+  {% if skipped %}
+  <details{% if skipped | length <= 10 %} open{% endif %}><summary class="muted" style="cursor: pointer; font-size: 12px">Skipped {{ skipped | length }}</summary>
+    <ul class="hint" style="margin: 6px 0 0; padding-left: 18px">{% for p, why in skipped %}<li><span class="mono">{{ p.definition }}</span> in {{ p.deployment }}: {{ why }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  {% if n and not batch.broken %}
+  <form class="confirm-form" method="post" action="{{ base }}/{{ verb }}{% if scope_query %}?{{ scope_query }}{% endif %}">
+    <input type="hidden" name="expected" value="{{ n }}">
+    <label class="hint" for="confirm-phrase">{% if groups %}This touches {{ groups | join(', ') }}. {% endif %}Type <span class="mono">{{ phrase }}</span> to confirm.</label>
+    <input id="confirm-phrase" class="typed" name="confirm" required autocomplete="off" pattern="\s*{{ phrase | replace(' ', '\\s+') }}\s*" placeholder="{{ phrase }}">
+    <div class="row">
+      <a class="btn btn-ghost" href="{{ link(base) }}">Cancel</a>
+      <button class="btn {% if action == 'apply' %}btn-apply{% else %}btn-primary{% endif %}" type="submit">Send {{ n }} {{ 'applies' if action == 'apply' else 're-plans' }}</button>
+    </div>
+  </form>
+  {% else %}
+  <div class="row"><a class="btn" href="{{ link(base) }}">Back to the run</a></div>
+  {% endif %}
+</section>
+{% endblock %}

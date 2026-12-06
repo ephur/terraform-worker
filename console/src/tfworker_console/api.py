@@ -2,7 +2,7 @@
 
 from dataclasses import asdict
 from datetime import datetime, timezone
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -276,6 +276,63 @@ def _plan_url(request: Request, store: str, plan_id: str) -> Optional[str]:
     return base and triggers.plan_url(base, store, plan_id)
 
 
+def trigger_why(
+    actions: Optional[Actions],
+    principal: Optional[Principal],
+    plan: queries.PlanView,
+    action: str,
+    newer: bool = False,
+) -> Optional[str]:
+    """
+    Judges from the projection why a plan can't be sent a trigger, or None.
+    The send itself checks again against the store.
+    """
+    if actions is None or plan.store not in actions.stores:
+        return f"store {plan.store} is not configured"
+    if actions.stores[plan.store].triggers.spec(action) is None:
+        return (
+            f"no {triggers.LABELS[action].lower()} trigger is configured for "
+            f"store {plan.store}"
+        )
+    why = actions.policy.denied(
+        principal, action, plan.store, plan.deployment, plan.definition, plan.group
+    )
+    if why is None and action == "apply":
+        why = _apply_blocked(plan, newer)
+    return why
+
+
+def _apply_blocked(plan: queries.PlanView, newer: bool) -> Optional[str]:
+    if plan.status != "pending":
+        return f"the plan is {plan.status}"
+    if plan.storage != "backend":
+        return f"the plan is kept {plan.storage}, not in the backend"
+    if plan.expired:
+        return "the plan has expired"
+    if plan.over_ttl:
+        return "the plan is older than its group's plan TTL"
+    if newer:
+        return "superseded by a newer pending plan"
+    return None
+
+
+def run_candidates(
+    actions: Optional[Actions],
+    principal: Optional[Principal],
+    run: queries.RunPlans,
+    action: str,
+) -> Tuple[List[queries.RunPlan], List[Tuple[queries.RunPlan, str]]]:
+    """A run's plans a bulk trigger would check and send, and the rest with why not."""
+    ready, skipped = [], []
+    for item in run.plans:
+        why = trigger_why(actions, principal, item.plan, action, item.newer)
+        if why:
+            skipped.append((item, why))
+        else:
+            ready.append(item)
+    return ready, skipped
+
+
 class PlanAction(BaseModel):
     reason: str = Field("", max_length=1000, description="Required to discard")
 
@@ -319,6 +376,58 @@ def plan_action(
             return asdict(result)
         reason = body.reason if body else ""
         result = actions.plan(principal, store, plan_id, action, now, reason)
+    except ActionError as e:
+        raise HTTPException(e.status, str(e))
+    return asdict(result)
+
+
+class RunTrigger(BaseModel):
+    expected: int = Field(
+        ge=1,
+        description="How many plans you expect to be sent; nothing is sent "
+        "when the checks find a different number",
+    )
+
+
+@router.post("/runs/{run_id}/{action}", tags=["actions"])
+def run_trigger(
+    run_id: str,
+    action: str,
+    body: RunTrigger,
+    request: Request,
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    actions: Actions = Depends(get_actions),
+    principal: Principal = Depends(require_viewer),
+    now: datetime = Depends(get_now),
+) -> dict:
+    """
+    `apply` sends an apply for every current plan the run id made, and
+    `replan` a re-plan for each of its plans with one new run id shared by
+    all. Each plan is checked against its store first and sent on its own;
+    plans that fail their checks are skipped. Nothing is sent when a message
+    can't be rendered or the number to send is not `expected`. Every send
+    is audited.
+    """
+    if action not in triggers.BY_VERB:
+        raise HTTPException(404, f"no run action {action}")
+    run = queries.run_plans(session, scope, run_id, now)
+    if run is None:
+        raise HTTPException(404, f"no plans for run {run_id}")
+    trigger = triggers.BY_VERB[action]
+    ready, _ = run_candidates(actions, principal, run, trigger)
+    # the sends write the audit log, which a reader left open would block
+    session.close()
+    try:
+        result = actions.trigger_batch(
+            principal,
+            [(i.plan.store, i.plan.plan_id) for i in ready],
+            trigger,
+            now,
+            lambda store, plan_id: _plan_url(request, store, plan_id),
+            body.expected,
+            f"{triggers.LABELS[trigger].lower()} all for run {run_id}",
+        )
     except ActionError as e:
         raise HTTPException(e.status, str(e))
     return asdict(result)

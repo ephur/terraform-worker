@@ -16,7 +16,15 @@ from tfworker.util.duration import format_duration
 
 from . import db, queries, triggers
 from .actions import ActionError
-from .api import _plan_url, get_now, get_scope, get_session, stale_after
+from .api import (
+    _plan_url,
+    get_now,
+    get_scope,
+    get_session,
+    run_candidates,
+    stale_after,
+    trigger_why,
+)
 from .queries import Scope
 
 templates = Jinja2Templates(
@@ -149,9 +157,8 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
 
 def _trigger_states(request: Request):
     """
-    Judges from the projection which trigger buttons a plan gets: none when
-    its store has no triggers, otherwise each action with why it is
-    disabled. The send itself checks again against the store.
+    Which trigger buttons a plan gets: none when its store has no triggers,
+    otherwise each action with why it is disabled.
     """
     actions = request.app.state.actions
     principal = getattr(request.state, "principal", None)
@@ -162,47 +169,17 @@ def _trigger_states(request: Request):
         config = actions.stores[plan.store].triggers
         if config.spec("apply") is None and config.spec("plan") is None:
             return []
-        out = []
-        for action in triggers.ACTIONS:
-            why = None
-            if config.spec(action) is None:
-                why = f"no {triggers.LABELS[action].lower()} trigger is configured for store {plan.store}"
-            else:
-                why = actions.policy.denied(
-                    principal,
-                    action,
-                    plan.store,
-                    plan.deployment,
-                    plan.definition,
-                    plan.group,
-                )
-            if why is None and action == "apply":
-                why = _apply_blocked(plan, newer)
-            out.append(
-                {
-                    "action": action,
-                    "verb": triggers.VERBS[action],
-                    "label": triggers.LABELS[action],
-                    "why": why,
-                }
-            )
-        return out
+        return [
+            {
+                "action": action,
+                "verb": triggers.VERBS[action],
+                "label": triggers.LABELS[action],
+                "why": trigger_why(actions, principal, plan, action, newer),
+            }
+            for action in triggers.ACTIONS
+        ]
 
     return states
-
-
-def _apply_blocked(plan, newer: bool) -> Optional[str]:
-    if plan.status != "pending":
-        return f"the plan is {plan.status}"
-    if plan.storage != "backend":
-        return f"the plan is kept {plan.storage}, not in the backend"
-    if plan.expired:
-        return "the plan has expired"
-    if plan.over_ttl:
-        return "the plan is older than its group's plan TTL"
-    if newer:
-        return "superseded by a newer pending plan"
-    return None
 
 
 def _matches(item: queries.DefinitionHealth, needle: str) -> bool:
@@ -603,6 +580,185 @@ def audit_page(
     return _render(
         request, "audit.html", session, scope, entries=queries.audit(session, scope)
     )
+
+
+@router.get("/runs/{run_id}", response_class=HTMLResponse)
+def run_page(
+    run_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    """The plans a run id made, with Apply all current and Re-plan all."""
+    run = queries.run_plans(session, scope, run_id, now)
+    if run is None:
+        raise HTTPException(404, f"no plans for run {run_id}")
+    actions = request.app.state.actions
+    principal = getattr(request.state, "principal", None)
+    bulk = {
+        action: run_candidates(actions, principal, run, action)
+        for action in triggers.ACTIONS
+    }
+    return _render(
+        request,
+        "run.html",
+        session,
+        scope,
+        run=run,
+        apply_why={(i.plan.store, i.plan.plan_id): why for i, why in bulk["apply"][1]},
+        counts={action: len(ready) for action, (ready, _) in bulk.items()},
+        statuses=_count_by(run.plans),
+        triggers_on=any(_trigger_states(request)(i.plan, i.newer) for i in run.plans),
+        notice=request.session.pop("notice", None),
+    )
+
+
+def _count_by(items) -> dict:
+    counts: dict = {}
+    for item in items:
+        status = (
+            "superseded"
+            if item.newer and item.plan.status == "pending"
+            else item.plan.status
+        )
+        counts[status] = counts.get(status, 0) + 1
+    return counts
+
+
+def bulk_preview(batch, sort: str = "", order: str = "asc") -> dict:
+    """
+    What a bulk confirm page shows of a batch's messages: the fields they
+    share, one row per message with the fields that differ as columns, and
+    the rows sorted by one of those columns.
+    """
+    sendable = batch.ready
+    common, varying = triggers.shared([c.message.body for c in sendable])
+    cols = triggers.columns([c.message for c in sendable], varying)
+    rows = [
+        {
+            "check": c,
+            "fields": triggers.fields(c.message.body),
+            "text": json.dumps(c.message.body, indent=2, ensure_ascii=False),
+        }
+        for c in sendable
+    ]
+    if sort in cols:
+        rows = _sorted_rows(rows, sort, order == "desc")
+    else:
+        sort = ""
+    return {
+        "rows": rows,
+        "columns": cols,
+        "hidden": [p for p in varying if p not in cols],
+        "sort": sort,
+        "order": order,
+        "common_text": common is not None
+        and json.dumps(common, indent=2, ensure_ascii=False),
+    }
+
+
+def _sorted_rows(rows: list, sort: str, desc: bool) -> list:
+    """Rows by one field, numbers before text; rows without it last."""
+
+    def key(row):
+        value = row["fields"][sort]
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return (0, value, "")
+        return (1, 0, str(value))
+
+    present = [r for r in rows if r["fields"].get(sort) is not None]
+    missing = [r for r in rows if r["fields"].get(sort) is None]
+    return sorted(present, key=key, reverse=desc) + missing
+
+
+@router.get("/runs/{run_id}/{verb}", response_class=HTMLResponse)
+def run_trigger_page(
+    run_id: str,
+    verb: str,
+    request: Request,
+    sort: str = Query("", max_length=255),
+    order: str = Query("asc", pattern="^(asc|desc)$"),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    """Confirm Apply all current or Re-plan all, with every message to be sent."""
+    action = triggers.BY_VERB.get(verb)
+    actions = request.app.state.actions
+    if action is None or actions is None:
+        raise HTTPException(404, f"no page {verb} for run {run_id}")
+    run = queries.run_plans(session, scope, run_id, now)
+    if run is None:
+        raise HTTPException(404, f"no plans for run {run_id}")
+    principal = request.state.principal
+    ready, skipped = run_candidates(actions, principal, run, action)
+    batch = actions.batch_preview(
+        principal,
+        [(i.plan.store, i.plan.plan_id) for i in ready],
+        action,
+        now,
+        lambda store, plan_id: _plan_url(request, store, plan_id),
+    )
+    bulk = bulk_preview(batch, sort, order)
+    by_plan = {(i.plan.store, i.plan.plan_id): i.plan for i in run.plans}
+    return _render(
+        request,
+        "run_trigger.html",
+        session,
+        scope,
+        run=run,
+        batch=batch,
+        bulk=bulk,
+        skipped=[(i.plan, why) for i, why in skipped]
+        + [
+            (by_plan[(c.target.store, c.target.target)], c.refused)
+            for c in batch.skipped
+        ],
+        groups=sorted({c.target.group for c in batch.ready}),
+        label=triggers.LABELS[action],
+        verb=verb,
+        action=action,
+        phrase=f"{verb} {len(batch.ready)}",
+    )
+
+
+@router.post("/runs/{run_id}/{verb}", response_class=HTMLResponse)
+def run_trigger(
+    run_id: str,
+    verb: str,
+    request: Request,
+    expected: int = Form(0),
+    confirm: str = Form(""),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    page = f"/runs/{quote(run_id, safe='')}"
+    action = triggers.BY_VERB.get(verb)
+    if action is None:
+        raise HTTPException(404, f"no run action {verb}")
+    run = queries.run_plans(session, scope, run_id, now)
+    if run is None:
+        raise HTTPException(404, f"no plans for run {run_id}")
+    # the sends write the audit log, which a reader left open would block
+    session.close()
+
+    def act(actions):
+        if " ".join(confirm.split()) != f"{verb} {expected}":
+            raise ActionError(f"type {verb} {expected} to confirm")
+        ready, _ = run_candidates(actions, request.state.principal, run, action)
+        return actions.trigger_batch(
+            request.state.principal,
+            [(i.plan.store, i.plan.plan_id) for i in ready],
+            action,
+            now,
+            lambda store, plan_id: _plan_url(request, store, plan_id),
+            expected,
+            f"{triggers.LABELS[action].lower()} all for run {run_id}",
+        )
+
+    return _act(request, page, act)
 
 
 @router.get("/runs", response_class=HTMLResponse)
