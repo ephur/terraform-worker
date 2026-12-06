@@ -22,7 +22,7 @@
 </div>
 {% if run.labels or run.metadata %}
 <section class="card" aria-labelledby="recorded-title" style="margin-bottom: 16px">
-  <div class="card-head"><h2 id="recorded-title">Recorded with the run</h2>{% if triggers_on %}<span class="muted" style="font-size: 12px">sent with every message as <span class="mono">labels.*</span> and <span class="mono">metadata.*</span></span>{% endif %}</div>
+  <div class="card-head"><h2 id="recorded-title">Recorded with the run</h2><span class="muted" style="font-size: 12px">from its first plan; each message carries its own plan's <span class="mono">labels</span> and <span class="mono">metadata</span></span></div>
   <div class="tags">{% for k, v in run.labels | dictsort %}<span class="tag mono">{{ k }}={{ v }}</span>{% endfor %}{% for k, v in run.metadata | dictsort %}<span class="tag mono">{{ k }}={{ v }}</span>{% endfor %}</div>
 </section>
 {% endif %}

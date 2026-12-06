@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% set what = 'definitions Fleet matches' if source == 'fleet' else 'plans the list matches' %}
 {% block title %}{{ label }} all {{ what }} · tfworker console{% endblock %}
-{% block content %}{% set n = bulk.rows | length %}{% set back_href = link(back, **args) %}{% set bulk_args = args %}
+{% block content %}<script src="/static/sort.js" defer></script>{% set n = bulk.rows | length %}{% set back_href = link(back, **args) %}
 <div class="page-head"><div><nav class="crumbs" aria-label="Breadcrumb"><a href="{{ back_href }}">{{ 'Fleet' if source == 'fleet' else 'Plans' }}</a> / {{ label | lower }} all matching</nav></div></div>
 <section class="card confirm wide" aria-labelledby="confirm-title">
   {% if action == 'apply' %}
@@ -29,7 +29,9 @@
   {% if n and not batch.broken and not plans.truncated %}
   <form class="confirm-form" method="post" action="{{ link(request.url.path, **args) }}">
     <input type="hidden" name="expected" value="{{ n }}">
-    <label class="hint" for="confirm-phrase">{% if groups %}This touches {{ groups | join(', ') }}. {% endif %}Type <span class="mono">{{ phrase }}</span> to confirm.</label>
+    <input type="hidden" name="digest" value="{{ batch.digest }}">
+    {% if batch.new_run_id %}<input type="hidden" name="new_run_id" value="{{ batch.new_run_id }}">{% endif %}
+    <label class="hint" for="confirm-phrase">{% if touched_groups %}This touches {{ touched_groups | join(', ') }}. {% endif %}Type <span class="mono">{{ phrase }}</span> to confirm.</label>
     <input id="confirm-phrase" class="typed" name="confirm" required autocomplete="off" pattern="\s*{{ phrase | replace(' ', '\\s+') }}\s*" placeholder="{{ phrase }}">
     <div class="row">
       <a class="btn btn-ghost" href="{{ back_href }}">Cancel</a>

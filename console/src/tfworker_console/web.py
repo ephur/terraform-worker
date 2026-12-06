@@ -8,7 +8,7 @@ from typing import Optional
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -23,9 +23,15 @@ from .api import (
     get_scope,
     get_session,
     run_candidates,
+    fleet_filters,
+    fleet_set,
+    plan_filters,
+    run_preview,
     set_candidates,
+    set_preview,
     stale_after,
     trigger_why,
+    whole_run,
 )
 from .queries import Scope
 
@@ -43,6 +49,8 @@ ACTIVITY_ROWS = 50
 PLANS_PAGE_SIZE = 50
 # resources a plan page lists per action before offering the rest
 PLAN_GROUP_ROWS = 200
+NOTICE_CHARS = 1000
+SORT_SCRIPT = (resources.files("tfworker_console") / "static" / "sort.js").read_text()
 
 
 def _scope_pairs(scope: Scope) -> list:
@@ -402,7 +410,7 @@ def plans_page(
             ),
         ),
         bulk_args=_plan_args(
-            _plan_filters(
+            plan_filters(
                 status or "all",
                 q,
                 siblings,
@@ -525,9 +533,12 @@ def _act(request: Request, page: str, act) -> RedirectResponse:
         notice = {"ok": False, "text": "the console is not connected to any stores"}
     else:
         try:
-            notice = {"ok": True, "text": act(actions).message}
+            result = act(actions)
+            notice = {"ok": result.outcome != "partial", "text": result.message}
         except ActionError as e:
             notice = {"ok": False, "text": str(e)}
+    # the notice rides in the session cookie, which browsers cap at 4 KB
+    notice["text"] = notice["text"][:NOTICE_CHARS]
     request.session["notice"] = notice
     target = page + (f"?{request.url.query}" if request.url.query else "")
     return RedirectResponse(target, status_code=303)
@@ -631,6 +642,16 @@ def audit_page(
     )
 
 
+@router.get("/static/sort.js", include_in_schema=False)
+def sort_script():
+    """Sorts a table by a column heading's button; no data leaves the page."""
+    return Response(
+        SORT_SCRIPT,
+        media_type="text/javascript",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
 @router.get("/runs/{run_id}", response_class=HTMLResponse)
 def run_page(
     run_id: str,
@@ -640,6 +661,7 @@ def run_page(
     now: datetime = Depends(get_now),
 ):
     """The plans a run id made, with Apply all current and Re-plan all."""
+    scope = whole_run(scope)
     run = queries.run_plans(session, scope, run_id, now)
     if run is None:
         raise HTTPException(404, f"no plans for run {run_id}")
@@ -675,50 +697,28 @@ def _count_by(items) -> dict:
     return counts
 
 
-def bulk_preview(batch, sort: str = "", order: str = "asc") -> dict:
+def bulk_preview(batch) -> dict:
     """
     What a bulk confirm page shows of a batch's messages: the fields they
-    share, one row per message with the fields that differ as columns, and
-    the rows sorted by one of those columns.
+    share, then one row per message with the fields that differ as columns.
     """
     sendable = batch.ready
     common, varying = triggers.shared([c.message.body for c in sendable])
     cols = triggers.columns([c.message for c in sendable], varying)
-    rows = [
-        {
-            "check": c,
-            "fields": triggers.fields(c.message.body),
-            "text": json.dumps(c.message.body, indent=2, ensure_ascii=False),
-        }
-        for c in sendable
-    ]
-    if sort in cols:
-        rows = _sorted_rows(rows, sort, order == "desc")
-    else:
-        sort = ""
     return {
-        "rows": rows,
+        "rows": [
+            {
+                "check": c,
+                "fields": triggers.fields(c.message.body),
+                "text": json.dumps(c.message.body, indent=2, ensure_ascii=False),
+            }
+            for c in sendable
+        ],
         "columns": cols,
         "hidden": [p for p in varying if p not in cols],
-        "sort": sort,
-        "order": order,
         "common_text": common is not None
         and json.dumps(common, indent=2, ensure_ascii=False),
     }
-
-
-def _sorted_rows(rows: list, sort: str, desc: bool) -> list:
-    """Rows by one field, numbers before text; rows without it last."""
-
-    def key(row):
-        value = row["fields"][sort]
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return (0, value, "")
-        return (1, 0, str(value))
-
-    present = [r for r in rows if r["fields"].get(sort) is not None]
-    missing = [r for r in rows if r["fields"].get(sort) is None]
-    return sorted(present, key=key, reverse=desc) + missing
 
 
 @router.get("/runs/{run_id}/{verb}", response_class=HTMLResponse)
@@ -726,31 +726,16 @@ def run_trigger_page(
     run_id: str,
     verb: str,
     request: Request,
-    sort: str = Query("", max_length=255),
-    order: str = Query("asc", pattern="^(asc|desc)$"),
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
 ):
     """Confirm Apply all current or Re-plan all, with every message to be sent."""
     action = triggers.BY_VERB.get(verb)
-    actions = request.app.state.actions
-    if action is None or actions is None:
+    if action is None or request.app.state.actions is None:
         raise HTTPException(404, f"no page {verb} for run {run_id}")
-    run = queries.run_plans(session, scope, run_id, now)
-    if run is None:
-        raise HTTPException(404, f"no plans for run {run_id}")
-    principal = request.state.principal
-    ready, skipped = run_candidates(actions, principal, run, action)
-    batch = actions.batch_preview(
-        principal,
-        [(i.plan.store, i.plan.plan_id) for i in ready],
-        action,
-        now,
-        lambda store, plan_id: _plan_url(request, store, plan_id),
-    )
-    bulk = bulk_preview(batch, sort, order)
-    by_plan = {(i.plan.store, i.plan.plan_id): i.plan for i in run.plans}
+    scope = whole_run(scope)
+    run, batch, skipped = run_preview(request, session, scope, run_id, action, now)
     return _render(
         request,
         "run_trigger.html",
@@ -758,13 +743,9 @@ def run_trigger_page(
         scope,
         run=run,
         batch=batch,
-        bulk=bulk,
-        skipped=[(i.plan, why) for i, why in skipped]
-        + [
-            (by_plan[(c.target.store, c.target.target)], c.refused)
-            for c in batch.skipped
-        ],
-        groups=sorted({c.target.group for c in batch.ready}),
+        bulk=bulk_preview(batch),
+        skipped=skipped,
+        touched_groups=sorted({c.target.group for c in batch.ready}),
         label=triggers.LABELS[action],
         verb=verb,
         action=action,
@@ -779,6 +760,8 @@ def run_trigger(
     request: Request,
     expected: int = Form(0),
     confirm: str = Form(""),
+    digest: str = Form("", max_length=64),
+    new_run_id: str = Form("", max_length=64),
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
@@ -787,7 +770,7 @@ def run_trigger(
     action = triggers.BY_VERB.get(verb)
     if action is None:
         raise HTTPException(404, f"no run action {verb}")
-    run = queries.run_plans(session, scope, run_id, now)
+    run = queries.run_plans(session, whole_run(scope), run_id, now)
     if run is None:
         raise HTTPException(404, f"no plans for run {run_id}")
     # the sends write the audit log, which a reader left open would block
@@ -805,30 +788,11 @@ def run_trigger(
             lambda store, plan_id: _plan_url(request, store, plan_id),
             expected,
             f"{triggers.LABELS[action].lower()} all for run {run_id}",
+            digest=digest or None,
+            new_run_id=new_run_id or None,
         )
 
     return _act(request, page, act)
-
-
-def _plan_filters(
-    status: Optional[str] = "pending",
-    q: str = Query("", max_length=200),
-    siblings: bool = False,
-    deletes: bool = False,
-    over_ttl: bool = False,
-    local_modules: bool = False,
-    outputs_only: bool = False,
-) -> dict:
-    """The plans list's filters, as the list and its bulk triggers take them."""
-    return dict(
-        status=None if status in ("", "all") else status,
-        q=q.strip(),
-        siblings=siblings,
-        deletes=deletes,
-        over_ttl=over_ttl,
-        local_modules=local_modules,
-        outputs_only=outputs_only,
-    )
 
 
 def _plan_args(filters: dict) -> dict:
@@ -843,31 +807,11 @@ def _plan_args(filters: dict) -> dict:
     return args
 
 
-def _fleet_filters(
-    health: Optional[str] = None,
-    changes: Optional[str] = None,
-    q: str = Query("", max_length=200),
-    unreported: bool = False,
-) -> dict:
-    if health not in queries.HEALTH_ORDER:
-        health = None
-    if health != "changes" or changes not in CHANGE_KINDS:
-        changes = None
-    return dict(health=health, changes=changes, q=q.strip(), unreported=unreported)
-
-
 def _fleet_args(filters: dict) -> dict:
     args = {k: v for k, v in filters.items() if v and v is not True}
     if filters["unreported"]:
         args["unreported"] = "true"
     return args
-
-
-def _fleet_set(session, scope, now, filters) -> queries.PlanSet:
-    matched = queries.fleet_matches(
-        queries.definition_healths(session, scope, now), **filters
-    )
-    return queries.fleet_set(session, scope, now, matched)
 
 
 def _bulk_counts(request: Request, matches) -> Optional[dict]:
@@ -893,22 +837,12 @@ def _bulk_counts(request: Request, matches) -> Optional[dict]:
     return counts
 
 
-def _bulk_page(request, session, scope, now, plans, verb, sort, order, **page):
+def _bulk_page(request, session, scope, now, plans, verb, **page):
     """The confirm page of a bulk trigger over a filtered screen's matches."""
     action = triggers.BY_VERB.get(verb)
-    actions = request.app.state.actions
-    if action is None or actions is None:
+    if action is None or request.app.state.actions is None:
         raise HTTPException(404, f"no bulk action {verb}")
-    principal = request.state.principal
-    ready, skipped = set_candidates(actions, principal, plans, action)
-    batch = actions.batch_preview(
-        principal,
-        [(i.plan.store, i.plan.plan_id) for i in ready],
-        action,
-        now,
-        lambda store, plan_id: _plan_url(request, store, plan_id),
-    )
-    by_plan = {(i.plan.store, i.plan.plan_id): i.plan for i in plans.plans}
+    batch, skipped = set_preview(request, plans, action, now)
     return _render(
         request,
         "bulk_trigger.html",
@@ -917,13 +851,9 @@ def _bulk_page(request, session, scope, now, plans, verb, sort, order, **page):
         plans=plans,
         limit=queries.BULK_LIMIT,
         batch=batch,
-        bulk=bulk_preview(batch, sort, order),
-        skipped=skipped
-        + [
-            (by_plan[(c.target.store, c.target.target)], c.refused)
-            for c in batch.skipped
-        ],
-        groups=sorted({c.target.group for c in batch.ready}),
+        bulk=bulk_preview(batch),
+        skipped=skipped,
+        touched_groups=sorted({c.target.group for c in batch.ready}),
         label=triggers.LABELS[action],
         verb=verb,
         action=action,
@@ -932,13 +862,14 @@ def _bulk_page(request, session, scope, now, plans, verb, sort, order, **page):
     )
 
 
-def _bulk_send(request, plans, verb, expected, confirm, now, back, what):
+def _bulk_send(request, plans, verb, form, now, back, what):
     action = triggers.BY_VERB.get(verb)
     if action is None:
         raise HTTPException(404, f"no bulk action {verb}")
 
     def act(actions):
-        if " ".join(confirm.split()) != f"{verb} {expected}":
+        expected = form["expected"]
+        if " ".join(form["confirm"].split()) != f"{verb} {expected}":
             raise ActionError(f"type {verb} {expected} to confirm")
         if plans.truncated:
             raise ActionError(
@@ -953,18 +884,29 @@ def _bulk_send(request, plans, verb, expected, confirm, now, back, what):
             lambda store, plan_id: _plan_url(request, store, plan_id),
             expected,
             f"{triggers.LABELS[action].lower()} all {what}",
+            digest=form["digest"] or None,
+            new_run_id=form["new_run_id"] or None,
         )
 
     return _act(request, back, act)
+
+
+def _bulk_form(
+    expected: int = Form(0),
+    confirm: str = Form(""),
+    digest: str = Form("", max_length=64),
+    new_run_id: str = Form("", max_length=64),
+) -> dict:
+    return dict(
+        expected=expected, confirm=confirm, digest=digest, new_run_id=new_run_id
+    )
 
 
 @router.get("/bulk/plans/{verb}", response_class=HTMLResponse)
 def plans_trigger_page(
     verb: str,
     request: Request,
-    filters: dict = Depends(_plan_filters),
-    sort: str = Query("", max_length=255),
-    order: str = Query("asc", pattern="^(asc|desc)$"),
+    filters: dict = Depends(plan_filters),
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
@@ -978,8 +920,6 @@ def plans_trigger_page(
         now,
         queries.plan_set(session, scope, now, **filters),
         verb,
-        sort,
-        order,
         source="plans",
         back="/plans",
         args=args,
@@ -991,9 +931,8 @@ def plans_trigger_page(
 def plans_trigger(
     verb: str,
     request: Request,
-    filters: dict = Depends(_plan_filters),
-    expected: int = Form(0),
-    confirm: str = Form(""),
+    filters: dict = Depends(plan_filters),
+    form: dict = Depends(_bulk_form),
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
@@ -1005,8 +944,7 @@ def plans_trigger(
         request,
         plans,
         verb,
-        expected,
-        confirm,
+        form,
         now,
         "/plans",
         f"matching plans ({_filter_text(**filters)})",
@@ -1017,9 +955,7 @@ def plans_trigger(
 def fleet_trigger_page(
     verb: str,
     request: Request,
-    filters: dict = Depends(_fleet_filters),
-    sort: str = Query("", max_length=255),
-    order: str = Query("asc", pattern="^(asc|desc)$"),
+    filters: dict = Depends(fleet_filters),
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
@@ -1030,10 +966,8 @@ def fleet_trigger_page(
         session,
         scope,
         now,
-        _fleet_set(session, scope, now, filters),
+        fleet_set(session, scope, now, filters),
         verb,
-        sort,
-        order,
         source="fleet",
         back="/",
         args=_fleet_args(filters),
@@ -1045,21 +979,19 @@ def fleet_trigger_page(
 def fleet_trigger(
     verb: str,
     request: Request,
-    filters: dict = Depends(_fleet_filters),
-    expected: int = Form(0),
-    confirm: str = Form(""),
+    filters: dict = Depends(fleet_filters),
+    form: dict = Depends(_bulk_form),
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
 ):
-    plans = _fleet_set(session, scope, now, filters)
+    plans = fleet_set(session, scope, now, filters)
     session.close()
     return _bulk_send(
         request,
         plans,
         verb,
-        expected,
-        confirm,
+        form,
         now,
         "/",
         f"matching definitions ({_filter_text(**filters)})",

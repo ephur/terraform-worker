@@ -319,6 +319,34 @@ def _apply_blocked(plan: queries.PlanView, newer: bool) -> Optional[str]:
     return None
 
 
+def whole_run(scope: Scope) -> Scope:
+    """A scope for a whole run: what the caller may see, whatever filters are set."""
+    return Scope(resolver=scope.resolver, allowed=scope.allowed)
+
+
+def run_preview(
+    request: Request, session: Session, scope: Scope, run_id: str, action: str, now
+):
+    """A run, the batch a bulk trigger would send, and every skipped plan with why."""
+    run = queries.run_plans(session, scope, run_id, now)
+    if run is None:
+        raise HTTPException(404, f"no plans for run {run_id}")
+    actions = request.app.state.actions
+    ready, skipped = run_candidates(actions, request.state.principal, run, action)
+    batch = actions.batch_preview(
+        request.state.principal,
+        [(i.plan.store, i.plan.plan_id) for i in ready],
+        action,
+        now,
+        lambda store, plan_id: _plan_url(request, store, plan_id),
+    )
+    by_plan = {(i.plan.store, i.plan.plan_id): i.plan for i in run.plans}
+    skipped = [(i.plan, why) for i, why in skipped] + [
+        (by_plan[(c.target.store, c.target.target)], c.refused) for c in batch.skipped
+    ]
+    return run, batch, skipped
+
+
 def run_candidates(
     actions: Optional[Actions],
     principal: Optional[Principal],
@@ -360,6 +388,24 @@ def set_candidates(
             ready.append(item)
     skipped.extend((h, "it has no pending plan") for h in plans.without_plan)
     return ready, skipped
+
+
+def set_preview(request: Request, plans: queries.PlanSet, action: str, now):
+    """The batch a bulk trigger over a filtered set would send, and every skipped item with why."""
+    actions = request.app.state.actions
+    ready, skipped = set_candidates(actions, request.state.principal, plans, action)
+    batch = actions.batch_preview(
+        request.state.principal,
+        [(i.plan.store, i.plan.plan_id) for i in ready],
+        action,
+        now,
+        lambda store, plan_id: _plan_url(request, store, plan_id),
+    )
+    by_plan = {(i.plan.store, i.plan.plan_id): i.plan for i in plans.plans}
+    skipped = skipped + [
+        (by_plan[(c.target.store, c.target.target)], c.refused) for c in batch.skipped
+    ]
+    return batch, skipped
 
 
 def _filter_text(**filters) -> str:
@@ -426,6 +472,98 @@ class RunTrigger(BaseModel):
         description="How many plans you expect to be sent; nothing is sent "
         "when the checks find a different number",
     )
+    digest: Optional[str] = Field(
+        None,
+        max_length=64,
+        description="The preview's digest; nothing is sent when the plans "
+        "that would be sent are not the ones previewed",
+    )
+    new_run_id: Optional[str] = Field(
+        None, max_length=64, description="Re-plan: the preview's new run id"
+    )
+
+
+class PlanRef(BaseModel):
+    store: str
+    plan_id: str
+    deployment: str
+    definition: str
+
+
+class SkippedPlan(PlanRef):
+    reason: str
+
+
+class RunTriggerPreview(BaseModel):
+    action: str
+    expected: int
+    digest: str
+    new_run_id: Optional[str] = None
+    send: List[PlanRef]
+    skipped: List[SkippedPlan]
+    broken: List[SkippedPlan]
+
+
+@router.get(
+    "/runs/{run_id}/{action}/preview",
+    response_model=RunTriggerPreview,
+    tags=["actions"],
+)
+def run_trigger_preview(
+    run_id: str,
+    action: str,
+    request: Request,
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    actions: Actions = Depends(get_actions),
+    now: datetime = Depends(get_now),
+):
+    """
+    What `POST` would send for the run, without sending: the plans it would
+    send, the ones it would skip with why, and the `expected` count,
+    `digest` and re-plan `new_run_id` to send back. Messages that can't be
+    rendered are in `broken`; any of them blocks the batch.
+    """
+    trigger = triggers.BY_VERB.get(action)
+    if trigger is None:
+        raise HTTPException(404, f"no run action {action}")
+    _, batch, skipped = run_preview(
+        request, session, whole_run(scope), run_id, trigger, now
+    )
+    return _preview_model(action, batch, skipped)
+
+
+def _preview_model(action: str, batch, skipped) -> RunTriggerPreview:
+    """A bulk trigger's preview, as the API returns it."""
+    broken = {(c.target.store, c.target.target) for c in batch.broken}
+
+    def ref(target):
+        return dict(
+            store=target.store,
+            plan_id=target.target,
+            deployment=target.deployment,
+            definition=target.definition,
+        )
+
+    return RunTriggerPreview(
+        action=action,
+        expected=len(batch.ready),
+        digest=batch.digest,
+        new_run_id=batch.new_run_id,
+        send=[PlanRef(**ref(c.target)) for c in batch.ready],
+        skipped=[
+            SkippedPlan(
+                store=p.store,
+                plan_id=p.plan_id,
+                deployment=p.deployment,
+                definition=p.definition,
+                reason=why,
+            )
+            for p, why in skipped
+            if (p.store, p.plan_id) not in broken
+        ],
+        broken=[SkippedPlan(**ref(c.target), reason=c.refused) for c in batch.broken],
+    )
 
 
 @router.post("/runs/{run_id}/{action}", tags=["actions"])
@@ -443,17 +581,19 @@ def run_trigger(
     """
     `apply` sends an apply for every current plan the run id made, and
     `replan` a re-plan for each of its plans with one new run id shared by
-    all. Each plan is checked against its store first and sent on its own;
-    plans that fail their checks are skipped. Nothing is sent when a message
-    can't be rendered or the number to send is not `expected`. Every send
-    is audited.
+    all. Scope filters are ignored: a run is acted on whole, within the
+    groups the caller sees. Each plan is checked against its store first and
+    sent on its own; plans that fail their checks are skipped. Nothing is
+    sent when a message can't be rendered, the number to send is not
+    `expected`, or the plans differ from the preview's `digest`. The outcome
+    is `done`, or `partial` when some sends failed. Every send is audited.
     """
-    if action not in triggers.BY_VERB:
+    trigger = triggers.BY_VERB.get(action)
+    if trigger is None:
         raise HTTPException(404, f"no run action {action}")
-    run = queries.run_plans(session, scope, run_id, now)
+    run = queries.run_plans(session, whole_run(scope), run_id, now)
     if run is None:
         raise HTTPException(404, f"no plans for run {run_id}")
-    trigger = triggers.BY_VERB[action]
     ready, _ = run_candidates(actions, principal, run, trigger)
     # the sends write the audit log, which a reader left open would block
     session.close()
@@ -466,13 +606,15 @@ def run_trigger(
             lambda store, plan_id: _plan_url(request, store, plan_id),
             body.expected,
             f"{triggers.LABELS[trigger].lower()} all for run {run_id}",
+            digest=body.digest,
+            new_run_id=body.new_run_id,
         )
     except ActionError as e:
         raise HTTPException(e.status, str(e))
     return asdict(result)
 
 
-def _send_set(request, actions, principal, plans, verb, expected, now, what):
+def _send_set(request, actions, principal, plans, verb, body, now, what):
     if verb not in triggers.BY_VERB:
         raise HTTPException(404, f"no bulk action {verb}")
     action = triggers.BY_VERB[verb]
@@ -488,19 +630,29 @@ def _send_set(request, actions, principal, plans, verb, expected, now, what):
             action,
             now,
             lambda store, plan_id: _plan_url(request, store, plan_id),
-            expected,
+            body.expected,
             f"{triggers.LABELS[action].lower()} all {what}",
+            digest=body.digest,
+            new_run_id=body.new_run_id,
         )
     except ActionError as e:
         raise HTTPException(e.status, str(e))
     return asdict(result)
 
 
-@router.post("/bulk/plans/{verb}", tags=["actions"])
-def plans_trigger(
-    verb: str,
-    body: RunTrigger,
-    request: Request,
+def _preview_set(request, plans, verb, now) -> RunTriggerPreview:
+    action = triggers.BY_VERB.get(verb)
+    if action is None:
+        raise HTTPException(404, f"no bulk action {verb}")
+    if plans.truncated:
+        raise HTTPException(
+            422, f"more than {queries.BULK_LIMIT} matches; narrow the filters"
+        )
+    batch, skipped = set_preview(request, plans, action, now)
+    return _preview_model(verb, batch, skipped)
+
+
+def plan_filters(
     status: Optional[str] = "pending",
     q: str = Query("", max_length=200),
     siblings: bool = False,
@@ -508,6 +660,79 @@ def plans_trigger(
     over_ttl: bool = False,
     local_modules: bool = False,
     outputs_only: bool = False,
+) -> dict:
+    """The plans list's filters, as the list and its bulk triggers take them."""
+    return dict(
+        status=None if status in ("", "all") else status,
+        q=q.strip(),
+        siblings=siblings,
+        deletes=deletes,
+        over_ttl=over_ttl,
+        local_modules=local_modules,
+        outputs_only=outputs_only,
+    )
+
+
+def fleet_filters(
+    health: Optional[str] = None,
+    changes: Optional[str] = None,
+    q: str = Query("", max_length=200),
+    unreported: bool = False,
+) -> dict:
+    """Fleet's filters, as the screen and its bulk triggers take them."""
+    if health not in queries.HEALTH_ORDER:
+        health = None
+    if health != "changes" or changes not in ("outputs", "resources"):
+        changes = None
+    return dict(health=health, changes=changes, q=q.strip(), unreported=unreported)
+
+
+def fleet_set(session, scope, now, filters) -> queries.PlanSet:
+    matched = queries.fleet_matches(
+        queries.definition_healths(session, scope, now), **filters
+    )
+    return queries.fleet_set(session, scope, now, matched)
+
+
+@router.get(
+    "/bulk/plans/{verb}/preview", response_model=RunTriggerPreview, tags=["actions"]
+)
+def plans_trigger_preview(
+    verb: str,
+    request: Request,
+    filters: dict = Depends(plan_filters),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    actions: Actions = Depends(get_actions),
+    now: datetime = Depends(get_now),
+):
+    """What `POST` would send for these plans list filters, without sending."""
+    plans = queries.plan_set(session, scope, now, **filters)
+    return _preview_set(request, plans, verb, now)
+
+
+@router.get(
+    "/bulk/fleet/{verb}/preview", response_model=RunTriggerPreview, tags=["actions"]
+)
+def fleet_trigger_preview(
+    verb: str,
+    request: Request,
+    filters: dict = Depends(fleet_filters),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    actions: Actions = Depends(get_actions),
+    now: datetime = Depends(get_now),
+):
+    """What `POST` would send for these Fleet filters, without sending."""
+    return _preview_set(request, fleet_set(session, scope, now, filters), verb, now)
+
+
+@router.post("/bulk/plans/{verb}", tags=["actions"])
+def plans_trigger(
+    verb: str,
+    body: RunTrigger,
+    request: Request,
+    filters: dict = Depends(plan_filters),
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     actions: Actions = Depends(get_actions),
@@ -519,16 +744,6 @@ def plans_trigger(
     every page of it, with the same checks as a run's Apply all current and
     Re-plan all. A definition is re-planned once, from its newest plan.
     """
-    status = None if status in ("", "all") else status
-    filters = dict(
-        status=status,
-        q=q.strip(),
-        siblings=siblings,
-        deletes=deletes,
-        over_ttl=over_ttl,
-        local_modules=local_modules,
-        outputs_only=outputs_only,
-    )
     plans = queries.plan_set(session, scope, now, **filters)
     session.close()
     return _send_set(
@@ -537,7 +752,7 @@ def plans_trigger(
         principal,
         plans,
         verb,
-        body.expected,
+        body,
         now,
         f"matching plans ({_filter_text(**filters)})",
     )
@@ -548,10 +763,7 @@ def fleet_trigger(
     verb: str,
     body: RunTrigger,
     request: Request,
-    health: Optional[str] = None,
-    changes: Optional[str] = None,
-    q: str = Query("", max_length=200),
-    unreported: bool = False,
+    filters: dict = Depends(fleet_filters),
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     actions: Actions = Depends(get_actions),
@@ -563,14 +775,7 @@ def fleet_trigger(
     Fleet lists with these filters, every page of it. Definitions without a
     pending plan are skipped.
     """
-    matched = queries.fleet_matches(
-        queries.definition_healths(session, scope, now),
-        health,
-        changes,
-        q,
-        unreported,
-    )
-    plans = queries.fleet_set(session, scope, now, matched)
+    plans = fleet_set(session, scope, now, filters)
     session.close()
     return _send_set(
         request,
@@ -578,13 +783,9 @@ def fleet_trigger(
         principal,
         plans,
         verb,
-        body.expected,
+        body,
         now,
-        "matching definitions ("
-        + _filter_text(
-            health=health, changes=changes, q=q.strip(), unreported=unreported
-        )
-        + ")",
+        f"matching definitions ({_filter_text(**filters)})",
     )
 
 

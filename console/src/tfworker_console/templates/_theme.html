@@ -221,8 +221,10 @@
   .confirm.wide { max-width: 1100px; }
   .bulk { border: 1px solid var(--rule); border-radius: 10px; overflow: auto; }
   .bulk pre { max-width: 640px; }
-  a.sort { color: inherit; text-decoration: none; }
-  a.sort:hover { color: var(--cyan); }
+  button.sort { all: unset; cursor: pointer; }
+  button.sort:hover, button.sort:focus-visible { color: var(--cyan); }
+  th[aria-sort=ascending] button.sort::after { content: ' \25B2'; }
+  th[aria-sort=descending] button.sort::after { content: ' \25BC'; }
   .confirm-form { display: flex; flex-direction: column; gap: 8px; }
   input.typed { height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--rule); background: var(--bg-deep); color: var(--fg); font: 13px var(--mono); }
   @media (max-width: 720px) {

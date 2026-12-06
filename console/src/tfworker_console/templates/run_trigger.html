@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% from "_event.html" import changes %}
 {% block title %}{{ label }} all · run {{ run.run_id }} · tfworker console{% endblock %}
-{% block content %}{% set base = '/runs/' ~ (run.run_id | urlencode) %}{% set n = bulk.rows | length %}
+{% block content %}<script src="/static/sort.js" defer></script>{% set base = '/runs/' ~ (run.run_id | urlencode) %}{% set n = bulk.rows | length %}
 <div class="page-head"><div><nav class="crumbs" aria-label="Breadcrumb"><a href="{{ link('/runs') }}">Runs</a> / <a class="mono" href="{{ link(base) }}">{{ run.run_id }}</a> / {{ label | lower }} all</nav></div></div>
 <section class="card confirm wide" aria-labelledby="confirm-title">
   {% if action == 'apply' %}
@@ -16,7 +16,7 @@
   <p class="notice bad" role="alert">No plan in this run can be sent a {{ label | lower }} now.</p>
   {% else %}
   {% include "_bulk.html" %}
-  <p class="hint">Every message rendered without errors; one render error blocks the whole batch. The ids in the messages are made again when they are sent.</p>
+  <p class="hint">Every message rendered without errors; one render error blocks the whole batch. Each message's own id is made again when it is sent; the plans sent must be exactly these.</p>
   {% endif %}
   {% if skipped %}
   <details{% if skipped | length <= 10 %} open{% endif %}><summary class="muted" style="cursor: pointer; font-size: 12px">Skipped {{ skipped | length }}</summary>
@@ -26,7 +26,9 @@
   {% if n and not batch.broken %}
   <form class="confirm-form" method="post" action="{{ base }}/{{ verb }}{% if scope_query %}?{{ scope_query }}{% endif %}">
     <input type="hidden" name="expected" value="{{ n }}">
-    <label class="hint" for="confirm-phrase">{% if groups %}This touches {{ groups | join(', ') }}. {% endif %}Type <span class="mono">{{ phrase }}</span> to confirm.</label>
+    <input type="hidden" name="digest" value="{{ batch.digest }}">
+    {% if batch.new_run_id %}<input type="hidden" name="new_run_id" value="{{ batch.new_run_id }}">{% endif %}
+    <label class="hint" for="confirm-phrase">{% if touched_groups %}This touches {{ touched_groups | join(', ') }}. {% endif %}Type <span class="mono">{{ phrase }}</span> to confirm.</label>
     <input id="confirm-phrase" class="typed" name="confirm" required autocomplete="off" pattern="\s*{{ phrase | replace(' ', '\\s+') }}\s*" placeholder="{{ phrase }}">
     <div class="row">
       <a class="btn btn-ghost" href="{{ link(base) }}">Cancel</a>
