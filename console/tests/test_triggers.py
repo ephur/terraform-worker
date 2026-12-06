@@ -768,8 +768,8 @@ class TestScreens:
         ],
     )
     def test_apply_blocked_reasons(self, fields, why):
+        from tfworker_console.api import _apply_blocked
         from tfworker_console.queries import PlanView
-        from tfworker_console.web import _apply_blocked
 
         values = dict(
             store="prod",
