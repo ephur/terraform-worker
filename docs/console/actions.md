@@ -72,7 +72,7 @@ trigger:
 
 For a FIFO queue (a URL ending in `.fifo`), `message_group_id` is a Jinja string such as `"{{ deployment }}"` (`tfworker` when left out). An apply's deduplication id is `apply-<plan_id>`, so SQS drops a repeat within its 5-minute window; a re-plan's is its `event_id`.
 
-Every send, refused or not, is in the audit log as `plan.apply` or `plan.replan` with the queue and the SQS message id; the message body is not logged.
+Every send, refused or not, is in the audit log as `plan.apply` or `plan.replan`; a sent one also records the queue and the SQS message id. The message body is not logged.
 
 The trigger's credentials need `sqs:SendMessage` on the queue, and `kms:GenerateDataKey` and `kms:Decrypt` on its key when it is encrypted. Allow sending only to the console and whatever else may start runs.
 
