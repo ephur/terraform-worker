@@ -1757,6 +1757,7 @@ def plan_set(
     over_ttl: bool = False,
     local_modules: bool = False,
     outputs_only: bool = False,
+    definition: Optional[str] = None,
     limit: int = BULK_LIMIT,
 ) -> PlanSet:
     """Every plan the plans list matches with these filters, not one page."""
@@ -1764,7 +1765,7 @@ def plan_set(
         scope,
         now,
         status,
-        None,
+        definition,
         q,
         siblings,
         deletes,
@@ -1799,6 +1800,21 @@ def plan_set(
     )
 
 
+def search_healths(healths: List[DefinitionHealth], q: str) -> List[DefinitionHealth]:
+    """The definitions Fleet's search matches by name, deployment, group or store."""
+    needle = q.strip().lower()
+    if not needle:
+        return healths
+    return [
+        h
+        for h in healths
+        if any(
+            needle in value.lower()
+            for value in (h.definition, h.deployment, h.group, h.store)
+        )
+    ]
+
+
 def fleet_matches(
     healths: List[DefinitionHealth],
     health: Optional[str] = None,
@@ -1807,16 +1823,7 @@ def fleet_matches(
     unreported: bool = False,
 ) -> List[DefinitionHealth]:
     """The definitions Fleet lists for these filters, every page of them."""
-    needle = q.strip().lower()
-    if needle:
-        healths = [
-            h
-            for h in healths
-            if any(
-                needle in value.lower()
-                for value in (h.definition, h.deployment, h.group, h.store)
-            )
-        ]
+    healths = search_healths(healths, q)
     if health:
         items = [h for h in healths if h.health == health]
         if health == "changes" and changes:
@@ -1832,21 +1839,28 @@ def fleet_set(
     """The newest current pending plan of each definition Fleet matched."""
     wanted = {(h.store, h.deployment, h.definition) for h in matched[:BULK_LIMIT]}
     newest: Dict[Tuple[str, str, str], tuple] = {}
-    for store, deployment, name, plan_id, created, expires in session.execute(
-        select(
-            db.Plan.store,
-            db.Plan.deployment,
-            db.Plan.definition,
-            db.Plan.plan_id,
-            db.Plan.created_at,
-            db.Plan.expires_at,
-        ).where(*_pending_where(scope))
-    ):
-        key = (store, deployment, name)
-        if key not in wanted or (expires is not None and now >= expires):
-            continue
-        if key not in newest or (created, plan_id) > newest[key][1:]:
-            newest[key] = (store, created, plan_id)
+    keys = list(wanted)
+    for chunk in range(0, len(keys), 500):
+        for store, deployment, name, plan_id, created, expires in session.execute(
+            select(
+                db.Plan.store,
+                db.Plan.deployment,
+                db.Plan.definition,
+                db.Plan.plan_id,
+                db.Plan.created_at,
+                db.Plan.expires_at,
+            ).where(
+                *_pending_where(scope),
+                tuple_(db.Plan.store, db.Plan.deployment, db.Plan.definition).in_(
+                    keys[chunk : chunk + 500]
+                ),
+            )
+        ):
+            key = (store, deployment, name)
+            if expires is not None and now >= expires:
+                continue
+            if key not in newest or (created, plan_id) > newest[key][1:]:
+                newest[key] = (store, created, plan_id)
     rows = _plans_by_key(session, [(v[0], v[2]) for v in newest.values()])
     plans, without = [], []
     for h in matched[:BULK_LIMIT]:

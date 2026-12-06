@@ -676,6 +676,7 @@ def plan_filters(
     over_ttl: bool = False,
     local_modules: bool = False,
     outputs_only: bool = False,
+    definition: Optional[str] = Query(None, max_length=255),
 ) -> dict:
     """The plans list's filters, as the list and its bulk triggers take them."""
     return dict(
@@ -686,6 +687,7 @@ def plan_filters(
         over_ttl=over_ttl,
         local_modules=local_modules,
         outputs_only=outputs_only,
+        definition=definition or None,
     )
 
 
@@ -705,6 +707,12 @@ def fleet_filters(
     if health != "changes":
         changes = None
     return dict(health=health, changes=changes, q=q.strip(), unreported=unreported)
+
+
+def _fleet_text(scope: Scope, filters: dict) -> str:
+    """Fleet's filters for an audit entry; no health filter means those needing attention."""
+    shown = dict(filters, health=filters["health"] or "needs-attention")
+    return _filter_text(scope, **shown)
 
 
 def fleet_set(session, scope, now, filters) -> queries.PlanSet:
@@ -805,7 +813,7 @@ def fleet_trigger(
         verb,
         body,
         now,
-        f"matching definitions ({_filter_text(scope, **filters)})",
+        f"matching definitions ({_fleet_text(scope, filters)})",
     )
 
 
