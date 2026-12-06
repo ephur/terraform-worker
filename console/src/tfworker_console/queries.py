@@ -1665,3 +1665,128 @@ def audit(session: Session, scope: Scope, limit: int = 200) -> List[AuditView]:
         )
         for row in session.scalars(query.limit(limit))
     ]
+
+
+# the most plans one bulk trigger over a filtered list may cover
+BULK_LIMIT = 250
+
+
+class PlanSet(BaseModel):
+    """Plans a filtered screen matched, for a bulk trigger over all of them."""
+
+    plans: List[RunPlan]
+    # matches beyond BULK_LIMIT are left out
+    total: int
+
+    @property
+    def truncated(self) -> bool:
+        return self.total > len(self.plans)
+
+
+def _plans_by_key(session: Session, keys: List[Tuple[str, str]]) -> dict:
+    """Plan rows by (store, plan id), without their bodies."""
+    rows = {}
+    for chunk in range(0, len(keys), 500):
+        rows.update(
+            {
+                (r.store, r.plan_id): r
+                for r in session.scalars(
+                    select(db.Plan)
+                    .options(defer(db.Plan.body))
+                    .where(
+                        tuple_(db.Plan.store, db.Plan.plan_id).in_(
+                            keys[chunk : chunk + 500]
+                        )
+                    )
+                )
+            }
+        )
+    return rows
+
+
+def _superseded(session: Session, now: datetime, rows: List[db.Plan]) -> set:
+    """(store, plan id) of each row a newer applicable plan would replace."""
+    keys = list({(r.store, r.deployment, r.definition) for r in rows})
+    if not keys:
+        return set()
+    newest = {}
+    for chunk in range(0, len(keys), 500):
+        newest.update(
+            {
+                (store, deployment, name): created
+                for store, deployment, name, created in session.execute(
+                    select(
+                        db.Plan.store,
+                        db.Plan.deployment,
+                        db.Plan.definition,
+                        func.max(db.Plan.created_at),
+                    )
+                    .where(
+                        *_applicable(now),
+                        tuple_(
+                            db.Plan.store, db.Plan.deployment, db.Plan.definition
+                        ).in_(keys[chunk : chunk + 500]),
+                    )
+                    .group_by(db.Plan.store, db.Plan.deployment, db.Plan.definition)
+                )
+            }
+        )
+    return {
+        (r.store, r.plan_id)
+        for r in rows
+        if newest.get((r.store, r.deployment, r.definition), r.created_at)
+        > r.created_at
+    }
+
+
+def plan_set(
+    session: Session,
+    scope: Scope,
+    now: datetime,
+    status: Optional[str] = "pending",
+    q: str = "",
+    siblings: bool = False,
+    deletes: bool = False,
+    over_ttl: bool = False,
+    local_modules: bool = False,
+    outputs_only: bool = False,
+    limit: int = BULK_LIMIT,
+) -> PlanSet:
+    """Every plan the plans list matches with these filters, not one page."""
+    clauses = _filters(
+        scope,
+        now,
+        status,
+        None,
+        q,
+        siblings,
+        deletes,
+        over_ttl,
+        local_modules,
+        outputs_only,
+    )
+    keys = session.execute(
+        select(db.Plan.store, db.Plan.plan_id)
+        .where(*clauses)
+        .order_by(
+            db.Plan.store,
+            db.Plan.deployment,
+            db.Plan.definition,
+            db.Plan.created_at.desc(),
+            db.Plan.plan_id,
+        )
+        .limit(limit)
+    ).all()
+    rows = _plans_by_key(session, [tuple(k) for k in keys])
+    ordered = [rows[tuple(k)] for k in keys if tuple(k) in rows]
+    newer = _superseded(session, now, ordered)
+    return PlanSet(
+        plans=[
+            RunPlan(
+                plan=_plan_view(row, now, scope),
+                newer=(row.store, row.plan_id) in newer,
+            )
+            for row in ordered
+        ],
+        total=_plan_count(session, *clauses),
+    )

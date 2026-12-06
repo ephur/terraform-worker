@@ -1,0 +1,223 @@
+import pytest
+from test_actions import OPERATOR, VIEWER
+from test_reconcile import aws  # noqa: F401
+from test_reconcile import engine  # noqa: F401
+from test_reconcile import sessions  # noqa: F401
+from test_run_triggers import HOUR, NOW, Run, _resolver, planned, state
+from test_triggers import client, received  # noqa: F401
+from tfworker.report import ChangeSummary
+from tfworker.report.models import OutputChange, ResourceChange
+
+from tfworker_console import api, queries
+from tfworker_console.auth import Grant, Principal
+from tfworker_console.queries import Scope
+
+OUTPUTS = ChangeSummary(
+    outputs=[OutputChange(name="zone_id", actions=["update"])], output_changes=1
+)
+
+
+RESOURCES = ChangeSummary(
+    change=1, resources=[ResourceChange(address="aws_vpc.main", actions=["update"])]
+)
+
+
+class Bulk(Run):
+    """Run's plans, each changing a resource."""
+
+    def seed(self):
+        for deployment, definition, plan_id in (
+            ("east", "network", "p-east-net"),
+            ("east", "dns", "p-east-dns"),
+            ("west", "network", "p-west-net"),
+        ):
+            self.add_plan(planned(deployment, definition, plan_id, changes=RESOURCES))
+            state(self, deployment, definition, 8 if definition == "dns" else 3)
+        self.reconcile()
+        return self
+
+
+@pytest.fixture
+def world(aws, sessions):  # noqa: F811
+    return Bulk(sessions).seed()
+
+
+def seed_outputs(world):  # noqa: F811
+    """
+    west/network gets a newer plan that only changes outputs, and east/cache
+    a plan that only changes outputs.
+    """
+    world.add_plan(planned("east", "cache", "p-east-cache", changes=OUTPUTS))
+    state(world, "east", "cache")
+    world.add_plan(
+        planned(
+            "west",
+            "network",
+            "p-west-out",
+            run_id="run-2",
+            created=NOW - HOUR / 2,
+            changes=OUTPUTS,
+        )
+    )
+    world.reconcile()
+
+
+def plan_set(world, **filters):  # noqa: F811
+    with world.sessions() as session:
+        return queries.plan_set(session, Scope(resolver=_resolver()), NOW, **filters)
+
+
+class TestSets:
+    def test_plan_set_marks_older_siblings(self, world):  # noqa: F811
+        seed_outputs(world)
+        found = plan_set(world)
+        assert found.total == 5 and not found.truncated
+        newer = {i.plan.plan_id: i.newer for i in found.plans}
+        assert newer == {
+            "p-east-cache": False,
+            "p-east-dns": False,
+            "p-east-net": False,
+            "p-west-out": False,
+            "p-west-net": True,
+        }
+        only = plan_set(world, outputs_only=True)
+        assert [i.plan.plan_id for i in only.plans] == ["p-east-cache", "p-west-out"]
+
+    def test_plan_set_is_capped(self, world, monkeypatch):  # noqa: F811
+        found = plan_set(world, limit=1)
+        assert len(found.plans) == 1 and found.total == 3 and found.truncated
+
+    def test_candidates_replan_each_definition_once(self, world):  # noqa: F811
+        seed_outputs(world)
+        found = plan_set(world)
+        actions = world.actions()
+        ready, skipped = api.set_candidates(actions, OPERATOR, found, "plan")
+        assert sorted(i.plan.plan_id for i in ready) == [
+            "p-east-cache",
+            "p-east-dns",
+            "p-east-net",
+            "p-west-out",
+        ]
+        assert [(p.plan_id, why) for p, why in skipped] == [
+            ("p-west-net", "a newer plan of it is re-planned instead")
+        ]
+        ready, skipped = api.set_candidates(actions, OPERATOR, found, "apply")
+        assert "p-west-net" not in {i.plan.plan_id for i in ready}
+        assert ("p-west-net", "superseded by a newer pending plan") in [
+            (p.plan_id, why) for p, why in skipped
+        ]
+
+    def test_filter_text(self):
+        assert api._filter_text(status="pending", outputs_only=True, q="") == (
+            "status=pending, outputs_only"
+        )
+        assert api._filter_text(q="") == "no filters"
+        assert api._filter_text(status=None) == "status=all"
+        scope = Scope(stores=["prod"], deployments=["east"], definition_pattern="^net")
+        assert api._filter_text(scope, q="x") == (
+            "q=x, store=prod, deployment=east, definitions=^net"
+        )
+
+    def test_apply_once_per_definition_on_a_tie(self, world):  # noqa: F811
+        world.add_plan(planned("east", "network", "p-east-net-2", run_id="run-2"))
+        world.reconcile()
+        found = plan_set(world)
+        ready, skipped = api.set_candidates(world.actions(), OPERATOR, found, "apply")
+        sent = [i.plan.plan_id for i in ready if i.plan.definition == "network"]
+        assert len([p for p in sent if p.startswith("p-east-net")]) == 1
+        assert "a newer plan of it is applied instead" in [why for _, why in skipped]
+
+
+class TestApi:
+    def test_previews(self, world, client):  # noqa: F811
+        seed_outputs(world)
+        preview = client.get("/api/v1/bulk/plans/apply/preview").json()
+        assert preview["expected"] == 3 and preview["digest"]
+        assert {p["plan_id"] for p in preview["skipped"]} == {
+            "p-east-dns",
+            "p-west-net",
+        }
+        replan = client.get(
+            "/api/v1/bulk/plans/replan/preview?outputs_only=true"
+        ).json()
+        assert [p["plan_id"] for p in replan["send"]] == [
+            "p-east-cache",
+            "p-west-out",
+        ]
+        assert replan["new_run_id"]
+        assert client.get("/api/v1/bulk/plans/destroy/preview").status_code == 404
+        sent = client.post(
+            "/api/v1/bulk/plans/replan?outputs_only=true",
+            json={
+                "expected": 2,
+                "digest": replan["digest"],
+                "new_run_id": replan["new_run_id"],
+            },
+        )
+        assert sent.status_code == 200, sent.text
+        assert len(received(world.sqs, world.plan_url)) == 2
+        stale = client.post(
+            "/api/v1/bulk/plans/apply",
+            json={"expected": 3, "digest": "0" * 64},
+        )
+        assert stale.status_code == 409
+
+    def test_send(self, world, client):  # noqa: F811
+        wrong = client.post("/api/v1/bulk/plans/apply", json={"expected": 9})
+        assert wrong.status_code == 409
+        done = client.post("/api/v1/bulk/plans/apply", json={"expected": 2})
+        assert done.status_code == 200, done.text
+        assert done.json()["action"] == "apply-all"
+        assert (
+            client.post("/api/v1/bulk/plans/destroy", json={"expected": 1}).status_code
+            == 404
+        )
+
+    def test_scope_narrows_the_set(self, world, client):  # noqa: F811
+        preview = client.get("/api/v1/bulk/plans/apply/preview?deployment=east")
+        assert [p["plan_id"] for p in preview.json()["send"]] == ["p-east-net"]
+        done = client.post(
+            "/api/v1/bulk/plans/apply?deployment=east", json={"expected": 1}
+        )
+        assert done.status_code == 200, done.text
+        audit = client.get("/api/v1/audit").json()
+        assert any("deployment=east" in a["reason"] for a in audit)
+
+    def test_groups_bound_the_set(self, world, client, monkeypatch):  # noqa: F811
+        world.add_plan(
+            planned("sandbox-ana", "network", "p-sandbox", changes=RESOURCES)
+        )
+        state(world, "sandbox-ana", "network")
+        world.reconcile()
+        mixed = Principal(
+            "sam", "user", [Grant("viewer"), Grant("operator", frozenset({"Sandbox"}))]
+        )
+        monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", mixed)
+        preview = client.get("/api/v1/bulk/plans/apply/preview").json()
+        assert [p["plan_id"] for p in preview["send"]] == ["p-sandbox"]
+        sandbox_only = Principal(
+            "sam", "user", [Grant("operator", frozenset({"Sandbox"}))]
+        )
+        monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", sandbox_only)
+        preview = client.get("/api/v1/bulk/plans/apply/preview").json()
+        assert [p["plan_id"] for p in preview["send"]] == ["p-sandbox"]
+        assert preview["skipped"] == []
+        sent = client.post(
+            "/api/v1/bulk/plans/apply",
+            json={"expected": 1, "digest": preview["digest"]},
+        )
+        assert sent.status_code == 200, sent.text
+        assert len(received(world.sqs, world.apply_url)) == 1
+
+    def test_too_many(self, world, client, monkeypatch):  # noqa: F811
+        monkeypatch.setattr(
+            queries.plan_set, "__defaults__", queries.plan_set.__defaults__[:-1] + (1,)
+        )
+        refused = client.post("/api/v1/bulk/plans/apply", json={"expected": 1})
+        assert refused.status_code == 422
+        assert client.get("/api/v1/bulk/plans/apply/preview").status_code == 422
+
+    def test_viewer_sends_nothing(self, world, client, monkeypatch):  # noqa: F811
+        monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", VIEWER)
+        preview = client.get("/api/v1/bulk/plans/apply/preview").json()
+        assert preview["expected"] == 0 and len(preview["skipped"]) == 3

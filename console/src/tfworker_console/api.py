@@ -364,6 +364,70 @@ def run_candidates(
     return ready, skipped
 
 
+def set_candidates(
+    actions: Optional[Actions],
+    principal: Optional[Principal],
+    plans: queries.PlanSet,
+    action: str,
+) -> Tuple[List[queries.RunPlan], List[Tuple[object, str]]]:
+    """
+    The plans of a filtered set a bulk trigger would check and send, and the
+    rest with why not. Each definition gets one message, from its newest
+    plan that can be sent.
+    """
+    ready, skipped, sent = [], [], {}
+    for item in plans.plans:
+        key = (item.plan.store, item.plan.deployment, item.plan.definition)
+        why = trigger_why(actions, principal, item.plan, action, item.newer)
+        if not why and key in sent:
+            why = f"a newer plan of it is {sent[key]} instead"
+        if why:
+            skipped.append((item.plan, why))
+        else:
+            sent[key] = "re-planned" if action == "plan" else "applied"
+            ready.append(item)
+    return ready, skipped
+
+
+def set_preview(request: Request, plans: queries.PlanSet, action: str, now):
+    """The batch a bulk trigger over a filtered set would send, and every skipped item with why."""
+    actions = request.app.state.actions
+    ready, skipped = set_candidates(actions, request.state.principal, plans, action)
+    batch = actions.batch_preview(
+        request.state.principal,
+        [(i.plan.store, i.plan.plan_id) for i in ready],
+        action,
+        now,
+        lambda store, plan_id: _plan_url(request, store, plan_id),
+    )
+    by_plan = {(i.plan.store, i.plan.plan_id): i.plan for i in plans.plans}
+    skipped = skipped + [
+        (by_plan[(c.target.store, c.target.target)], c.refused) for c in batch.skipped
+    ]
+    return batch, skipped
+
+
+def _filter_text(scope: Optional[Scope] = None, **filters) -> str:
+    """The filters and scope a bulk trigger used, for its audit entries."""
+    shown = [
+        k if v is True else f"{k}={v}"
+        for k, v in filters.items()
+        if v not in (None, "", False)
+    ]
+    if "status" in filters and filters["status"] is None:
+        shown.insert(0, "status=all")
+    if scope is not None:
+        for name, values in (
+            ("store", scope.stores),
+            ("deployment", scope.deployments),
+            ("group", scope.groups),
+        ):
+            shown.extend(f"{name}={v}" for v in values)
+        if scope.definition_pattern:
+            shown.append(f"definitions={scope.definition_pattern}")
+    return ", ".join(shown) or "no filters"
+
+
 class PlanAction(BaseModel):
     reason: str = Field("", max_length=1000, description="Required to discard")
 
@@ -476,6 +540,11 @@ def run_trigger_preview(
     _, batch, skipped = run_preview(
         request, session, whole_run(scope), run_id, trigger, now
     )
+    return _preview_model(action, batch, skipped)
+
+
+def _preview_model(action: str, batch, skipped) -> RunTriggerPreview:
+    """A bulk trigger's preview, as the API returns it."""
     broken = {(c.target.store, c.target.target) for c in batch.broken}
 
     def ref(target):
@@ -553,6 +622,113 @@ def run_trigger(
     except ActionError as e:
         raise HTTPException(e.status, str(e))
     return asdict(result)
+
+
+def _send_set(request, actions, principal, plans, verb, body, now, what):
+    if verb not in triggers.BY_VERB:
+        raise HTTPException(404, f"no bulk action {verb}")
+    action = triggers.BY_VERB[verb]
+    if plans.truncated:
+        raise HTTPException(
+            422, f"more than {queries.BULK_LIMIT} matches; narrow the filters"
+        )
+    ready, _ = set_candidates(actions, principal, plans, action)
+    try:
+        result = actions.trigger_batch(
+            principal,
+            [(i.plan.store, i.plan.plan_id) for i in ready],
+            action,
+            now,
+            lambda store, plan_id: _plan_url(request, store, plan_id),
+            body.expected,
+            f"{triggers.LABELS[action].lower()} all {what}",
+            digest=body.digest,
+            new_run_id=body.new_run_id,
+        )
+    except ActionError as e:
+        raise HTTPException(e.status, str(e))
+    return asdict(result)
+
+
+def _preview_set(request, plans, verb, now) -> RunTriggerPreview:
+    action = triggers.BY_VERB.get(verb)
+    if action is None:
+        raise HTTPException(404, f"no bulk action {verb}")
+    if plans.truncated:
+        raise HTTPException(
+            422, f"more than {queries.BULK_LIMIT} matches; narrow the filters"
+        )
+    batch, skipped = set_preview(request, plans, action, now)
+    return _preview_model(verb, batch, skipped)
+
+
+def plan_filters(
+    status: Optional[str] = "pending",
+    q: str = Query("", max_length=200),
+    siblings: bool = False,
+    deletes: bool = False,
+    over_ttl: bool = False,
+    local_modules: bool = False,
+    outputs_only: bool = False,
+) -> dict:
+    """The plans list's filters, as the list and its bulk triggers take them."""
+    return dict(
+        status=None if status in ("", "all") else status,
+        q=q.strip(),
+        siblings=siblings,
+        deletes=deletes,
+        over_ttl=over_ttl,
+        local_modules=local_modules,
+        outputs_only=outputs_only,
+    )
+
+
+@router.get(
+    "/bulk/plans/{verb}/preview", response_model=RunTriggerPreview, tags=["actions"]
+)
+def plans_trigger_preview(
+    verb: str,
+    request: Request,
+    filters: dict = Depends(plan_filters),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    actions: Actions = Depends(get_actions),
+    now: datetime = Depends(get_now),
+):
+    """What `POST` would send for these plans list filters, without sending."""
+    plans = queries.plan_set(session, scope, now, **filters)
+    return _preview_set(request, plans, verb, now)
+
+
+@router.post("/bulk/plans/{verb}", tags=["actions"])
+def plans_trigger(
+    verb: str,
+    body: RunTrigger,
+    request: Request,
+    filters: dict = Depends(plan_filters),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    actions: Actions = Depends(get_actions),
+    principal: Principal = Depends(require_viewer),
+    now: datetime = Depends(get_now),
+) -> dict:
+    """
+    `apply` or `replan` every plan the plans list matches with these filters,
+    every page of it, with the same checks as a run's Apply all current and
+    Re-plan all. A definition is re-planned once, from its newest plan.
+    """
+    plans = queries.plan_set(session, scope, now, **filters)
+    session.close()
+    return _send_set(
+        request,
+        actions,
+        principal,
+        plans,
+        verb,
+        body,
+        now,
+        f"matching plans ({_filter_text(scope, **filters)})",
+    )
 
 
 @router.post(
