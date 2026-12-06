@@ -465,16 +465,21 @@ def _health(body: dict, locked: bool, pending: bool, has_state: bool = True) -> 
     return "ok"
 
 
+def _pending_where(scope: Scope) -> list:
+    """Saved plans that are pending, previews left out."""
+    return [
+        db.Plan.status == "pending",
+        or_(db.Plan.storage.is_(None), db.Plan.storage != "preview"),
+        *scope.where(db.Plan),
+    ]
+
+
 def _pending_query(scope: Scope):
     """Saved plans that are pending, previews left out, oldest first."""
     return (
         select(db.Plan)
         .options(defer(db.Plan.body))
-        .where(
-            db.Plan.status == "pending",
-            or_(db.Plan.storage.is_(None), db.Plan.storage != "preview"),
-            *scope.where(db.Plan),
-        )
+        .where(*_pending_where(scope))
         .order_by(db.Plan.created_at, db.Plan.plan_id)
     )
 
@@ -1668,7 +1673,7 @@ def audit(session: Session, scope: Scope, limit: int = 200) -> List[AuditView]:
 
 
 # the most plans one bulk trigger over a filtered list may cover
-BULK_LIMIT = 1000
+BULK_LIMIT = 250
 
 
 class PlanSet(BaseModel):
@@ -1683,6 +1688,27 @@ class PlanSet(BaseModel):
     @property
     def truncated(self) -> bool:
         return self.total > len(self.plans) + len(self.without_plan)
+
+
+def _plans_by_key(session: Session, keys: List[Tuple[str, str]]) -> dict:
+    """Plan rows by (store, plan id), without their bodies."""
+    rows = {}
+    for chunk in range(0, len(keys), 500):
+        rows.update(
+            {
+                (r.store, r.plan_id): r
+                for r in session.scalars(
+                    select(db.Plan)
+                    .options(defer(db.Plan.body))
+                    .where(
+                        tuple_(db.Plan.store, db.Plan.plan_id).in_(
+                            keys[chunk : chunk + 500]
+                        )
+                    )
+                )
+            }
+        )
+    return rows
 
 
 def _superseded(session: Session, now: datetime, rows: List[db.Plan]) -> set:
@@ -1758,20 +1784,7 @@ def plan_set(
         )
         .limit(limit)
     ).all()
-    rows = (
-        {
-            (r.store, r.plan_id): r
-            for r in session.scalars(
-                select(db.Plan)
-                .options(defer(db.Plan.body))
-                .where(
-                    tuple_(db.Plan.store, db.Plan.plan_id).in_([tuple(k) for k in keys])
-                )
-            )
-        }
-        if keys
-        else {}
-    )
+    rows = _plans_by_key(session, [tuple(k) for k in keys])
     ordered = [rows[tuple(k)] for k in keys if tuple(k) in rows]
     newer = _superseded(session, now, ordered)
     return PlanSet(
@@ -1817,12 +1830,30 @@ def fleet_set(
     session: Session, scope: Scope, now: datetime, matched: List[DefinitionHealth]
 ) -> PlanSet:
     """The newest current pending plan of each definition Fleet matched."""
-    pending = _pending_plans(session, scope, now)
+    wanted = {(h.store, h.deployment, h.definition) for h in matched[:BULK_LIMIT]}
+    newest: Dict[Tuple[str, str, str], tuple] = {}
+    for store, deployment, name, plan_id, created, expires in session.execute(
+        select(
+            db.Plan.store,
+            db.Plan.deployment,
+            db.Plan.definition,
+            db.Plan.plan_id,
+            db.Plan.created_at,
+            db.Plan.expires_at,
+        ).where(*_pending_where(scope))
+    ):
+        key = (store, deployment, name)
+        if key not in wanted or (expires is not None and now >= expires):
+            continue
+        if key not in newest or (created, plan_id) > newest[key][1:]:
+            newest[key] = (store, created, plan_id)
+    rows = _plans_by_key(session, [(v[0], v[2]) for v in newest.values()])
     plans, without = [], []
     for h in matched[:BULK_LIMIT]:
-        rows = pending.get((h.store, h.deployment, h.definition))
-        if rows:
-            plans.append(RunPlan(plan=_plan_view(rows[-1], now, scope)))
+        found = newest.get((h.store, h.deployment, h.definition))
+        row = rows.get((found[0], found[2])) if found else None
+        if row is not None:
+            plans.append(RunPlan(plan=_plan_view(row, now, scope)))
         else:
             without.append(h)
     return PlanSet(plans=plans, total=len(matched), without_plan=without)

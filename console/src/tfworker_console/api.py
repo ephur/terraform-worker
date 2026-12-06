@@ -372,19 +372,19 @@ def set_candidates(
 ) -> Tuple[List[queries.RunPlan], List[Tuple[object, str]]]:
     """
     The plans of a filtered set a bulk trigger would check and send, and the
-    rest with why not. A definition is re-planned once, from its newest plan.
+    rest with why not. Each definition gets one message, from its newest
+    plan that can be sent.
     """
-    ready, skipped, seen = [], [], set()
+    ready, skipped, sent = [], [], {}
     for item in plans.plans:
         key = (item.plan.store, item.plan.deployment, item.plan.definition)
-        if action == "plan" and key in seen:
-            skipped.append((item.plan, "a newer plan of it is re-planned instead"))
-            continue
-        seen.add(key)
         why = trigger_why(actions, principal, item.plan, action, item.newer)
+        if not why and key in sent:
+            why = f"a newer plan of it is {sent[key]} instead"
         if why:
             skipped.append((item.plan, why))
         else:
+            sent[key] = "re-planned" if action == "plan" else "applied"
             ready.append(item)
     skipped.extend((h, "it has no pending plan") for h in plans.without_plan)
     return ready, skipped
@@ -408,13 +408,24 @@ def set_preview(request: Request, plans: queries.PlanSet, action: str, now):
     return batch, skipped
 
 
-def _filter_text(**filters) -> str:
-    """The filters a bulk trigger used, for its audit entries."""
+def _filter_text(scope: Optional[Scope] = None, **filters) -> str:
+    """The filters and scope a bulk trigger used, for its audit entries."""
     shown = [
         k if v is True else f"{k}={v}"
         for k, v in filters.items()
         if v not in (None, "", False)
     ]
+    if "status" in filters and filters["status"] is None:
+        shown.insert(0, "status=all")
+    if scope is not None:
+        for name, values in (
+            ("store", scope.stores),
+            ("deployment", scope.deployments),
+            ("group", scope.groups),
+        ):
+            shown.extend(f"{name}={v}" for v in values)
+        if scope.definition_pattern:
+            shown.append(f"definitions={scope.definition_pattern}")
     return ", ".join(shown) or "no filters"
 
 
@@ -490,7 +501,12 @@ class PlanRef(BaseModel):
     definition: str
 
 
-class SkippedPlan(PlanRef):
+class SkippedPlan(BaseModel):
+    store: str
+    # empty for a definition skipped because it has no pending plan
+    plan_id: Optional[str] = None
+    deployment: str
+    definition: str
     reason: str
 
 
@@ -554,13 +570,13 @@ def _preview_model(action: str, batch, skipped) -> RunTriggerPreview:
         skipped=[
             SkippedPlan(
                 store=p.store,
-                plan_id=p.plan_id,
+                plan_id=getattr(p, "plan_id", None),
                 deployment=p.deployment,
                 definition=p.definition,
                 reason=why,
             )
             for p, why in skipped
-            if (p.store, p.plan_id) not in broken
+            if (p.store, getattr(p, "plan_id", None)) not in broken
         ],
         broken=[SkippedPlan(**ref(c.target), reason=c.refused) for c in batch.broken],
     )
@@ -680,9 +696,13 @@ def fleet_filters(
     unreported: bool = False,
 ) -> dict:
     """Fleet's filters, as the screen and its bulk triggers take them."""
-    if health not in queries.HEALTH_ORDER:
-        health = None
-    if health != "changes" or changes not in ("outputs", "resources"):
+    health = health or None
+    changes = changes or None
+    if health is not None and health not in queries.HEALTH_ORDER:
+        raise HTTPException(422, f"unknown health {health}")
+    if changes is not None and changes not in ("outputs", "resources"):
+        raise HTTPException(422, f"unknown changes {changes}")
+    if health != "changes":
         changes = None
     return dict(health=health, changes=changes, q=q.strip(), unreported=unreported)
 
@@ -754,7 +774,7 @@ def plans_trigger(
         verb,
         body,
         now,
-        f"matching plans ({_filter_text(**filters)})",
+        f"matching plans ({_filter_text(scope, **filters)})",
     )
 
 
@@ -785,7 +805,7 @@ def fleet_trigger(
         verb,
         body,
         now,
-        f"matching definitions ({_filter_text(**filters)})",
+        f"matching definitions ({_filter_text(scope, **filters)})",
     )
 
 

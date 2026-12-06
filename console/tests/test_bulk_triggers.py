@@ -9,6 +9,7 @@ from tfworker.report import ChangeSummary
 from tfworker.report.models import OutputChange, ResourceChange
 
 from tfworker_console import api, queries
+from tfworker_console.auth import Grant, Principal
 from tfworker_console.queries import Scope
 
 OUTPUTS = ChangeSummary(
@@ -149,6 +150,30 @@ class TestSets:
             "status=pending, outputs_only"
         )
         assert api._filter_text(q="") == "no filters"
+        assert api._filter_text(status=None) == "status=all"
+        scope = Scope(stores=["prod"], deployments=["east"], definition_pattern="^net")
+        assert api._filter_text(scope, q="x") == (
+            "q=x, store=prod, deployment=east, definitions=^net"
+        )
+
+    def test_apply_once_per_definition_on_a_tie(self, world):  # noqa: F811
+        world.add_plan(planned("east", "network", "p-east-net-2", run_id="run-2"))
+        world.reconcile()
+        found = plan_set(world)
+        ready, skipped = api.set_candidates(world.actions(), OPERATOR, found, "apply")
+        sent = [i.plan.plan_id for i in ready if i.plan.definition == "network"]
+        assert len([p for p in sent if p.startswith("p-east-net")]) == 1
+        assert "a newer plan of it is applied instead" in [why for _, why in skipped]
+
+    def test_fleet_set_is_capped(self, world, monkeypatch):  # noqa: F811
+        monkeypatch.setattr(queries, "BULK_LIMIT", 1)
+        scope = Scope(resolver=_resolver())
+        with world.sessions() as session:
+            healths = queries.definition_healths(session, scope, NOW)
+            found = queries.fleet_set(
+                session, scope, NOW, queries.fleet_matches(healths, "changes")
+            )
+        assert len(found.plans) == 1 and found.total == 3 and found.truncated
 
 
 class TestScreens:
@@ -218,6 +243,25 @@ class TestScreens:
         assert "Apply all matching (0)" in client.get("/plans").text
         assert "Nothing these filters match" in client.get("/bulk/fleet/apply").text
 
+    def test_stale_digest_is_refused(self, world, client):  # noqa: F811
+        refused = client.post(
+            "/bulk/plans/apply",
+            data={"expected": "2", "confirm": "apply 2", "digest": "0" * 64},
+        )
+        assert "are not the ones confirmed" in refused.text
+        assert received(world.sqs, world.apply_url) == []
+
+    def test_scope_carries_into_the_send(self, world, client):  # noqa: F811
+        confirm = client.get("/bulk/plans/apply?deployment=east").text
+        assert 'action="/bulk/plans/apply?deployment=east"' in confirm
+        done = client.post(
+            "/bulk/plans/apply?deployment=east",
+            data={"expected": "1", "confirm": "apply 1"},
+        )
+        assert "apply requested for 1 of 1 plan" in done.text
+        audit = client.get("/api/v1/audit").json()
+        assert any("deployment=east" in a["reason"] for a in audit)
+
     def test_unknown_verbs(self, world, client):  # noqa: F811
         assert client.get("/bulk/plans/destroy").status_code == 404
         assert client.post("/bulk/fleet/destroy", data={}).status_code == 404
@@ -267,6 +311,60 @@ class TestApi:
         assert fleet.status_code == 200, fleet.text
         wrong = client.post("/api/v1/bulk/fleet/replan", json={"expected": 9})
         assert wrong.status_code == 409
+
+    def test_fleet_preview_lists_definitions_without_a_plan(
+        self, world, client  # noqa: F811
+    ):
+        state(world, "east", "logs")
+        world.reconcile()
+        preview = client.get("/api/v1/bulk/fleet/replan/preview?unreported=true")
+        assert preview.status_code == 200, preview.text
+        assert {
+            "store": "prod",
+            "plan_id": None,
+            "deployment": "east",
+            "definition": "logs",
+            "reason": "it has no pending plan",
+        } in preview.json()["skipped"]
+
+    def test_unknown_fleet_filters_are_refused(self, world, client):  # noqa: F811
+        assert (
+            client.get("/api/v1/bulk/fleet/apply/preview?health=chnges").status_code
+            == 422
+        )
+        assert (
+            client.get(
+                "/api/v1/bulk/fleet/apply/preview?health=changes&changes=x"
+            ).status_code
+            == 422
+        )
+        assert client.get("/bulk/fleet/apply?health=nope").status_code == 422
+
+    def test_groups_bound_the_set(self, world, client, monkeypatch):  # noqa: F811
+        world.add_plan(
+            planned("sandbox-ana", "network", "p-sandbox", changes=RESOURCES)
+        )
+        state(world, "sandbox-ana", "network")
+        world.reconcile()
+        mixed = Principal(
+            "sam", "user", [Grant("viewer"), Grant("operator", frozenset({"Sandbox"}))]
+        )
+        monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", mixed)
+        preview = client.get("/api/v1/bulk/plans/apply/preview").json()
+        assert [p["plan_id"] for p in preview["send"]] == ["p-sandbox"]
+        sandbox_only = Principal(
+            "sam", "user", [Grant("operator", frozenset({"Sandbox"}))]
+        )
+        monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", sandbox_only)
+        preview = client.get("/api/v1/bulk/plans/apply/preview").json()
+        assert [p["plan_id"] for p in preview["send"]] == ["p-sandbox"]
+        assert preview["skipped"] == []
+        sent = client.post(
+            "/api/v1/bulk/plans/apply",
+            json={"expected": 1, "digest": preview["digest"]},
+        )
+        assert sent.status_code == 200, sent.text
+        assert len(received(world.sqs, world.apply_url)) == 1
 
     def test_too_many(self, world, client, monkeypatch):  # noqa: F811
         monkeypatch.setattr(

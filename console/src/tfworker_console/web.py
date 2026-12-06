@@ -923,7 +923,7 @@ def plans_trigger_page(
         source="plans",
         back="/plans",
         args=args,
-        filter_text=_filter_text(**filters),
+        filter_text=_filter_text(scope, **filters),
     )
 
 
@@ -947,7 +947,7 @@ def plans_trigger(
         form,
         now,
         "/plans",
-        f"matching plans ({_filter_text(**filters)})",
+        f"matching plans ({_filter_text(scope, **filters)})",
     )
 
 
@@ -971,7 +971,7 @@ def fleet_trigger_page(
         source="fleet",
         back="/",
         args=_fleet_args(filters),
-        filter_text=_filter_text(**filters),
+        filter_text=_filter_text(scope, **filters),
     )
 
 
@@ -994,7 +994,7 @@ def fleet_trigger(
         form,
         now,
         "/",
-        f"matching definitions ({_filter_text(**filters)})",
+        f"matching definitions ({_filter_text(scope, **filters)})",
     )
 
 
