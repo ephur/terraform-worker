@@ -1,22 +1,15 @@
 """
 Apply and re-plan triggers: messages the console sends to the queue that
-starts worker runs.
+starts worker runs. The console never runs terraform; the worker's apply
+gate still checks every apply.
 
-The console never runs terraform. An operator asks for an apply of a saved
-plan, or a re-plan made with the same inputs, and the console renders a
-message and sends it to SQS; the worker's apply gate stays the check on
-every apply. Both actions share one path, parameterized by the action.
+A top-level ``trigger:`` block applies to every store. A store's own
+``trigger:`` is deep-merged over it: mappings merge, scalars and lists
+replace, and ``~`` removes a key.
 
-A ``trigger:`` block at the top of the stores file is the default for every
-store, and a store's own ``trigger:`` is deep-merged over it when the file
-loads: mappings merge key by key, scalars and lists replace, and ``~``
-removes an inherited key. The merged result is validated per store.
-
-A message is a YAML mapping whose string values are Jinja templates. Each
-is rendered against the variables in :data:`VARIABLES`; a value that is
-exactly one ``{{ expression }}`` keeps the expression's type, and a value
-that renders to null or uses an undefined variable is left out. The result
-is sent as JSON.
+A message is a YAML mapping of Jinja string values, rendered with
+:data:`VARIABLES` and sent as JSON. A lone ``{{ expression }}`` keeps its
+type; null or undefined values are left out.
 """
 
 import datetime
