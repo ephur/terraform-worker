@@ -12,7 +12,7 @@
   <p class="hint">Filters: <span class="mono">{{ filter_text }}</span>{% if scope_query %}, within the current scope{% endif %}. One message per definition, each asking for a new plan made with the inputs recorded on its newest matching plan. They share the new run id <span class="mono">{{ batch.new_run_id }}</span>, so the new plans appear together on one run page.</p>
   {% endif %}
   {% if plans.truncated %}
-  <p class="notice bad" role="alert">The filters match {{ plans.total }}, more than the {{ limit }} one bulk action can cover. Narrow them and try again.</p>
+  <p class="notice bad" role="alert">The filters match {{ plans.total }}; one bulk action covers at most {{ limit }}. Narrow them and try again.</p>
   {% elif batch.broken %}
   <p class="notice bad" role="alert">{{ batch.broken | length }} message{{ '' if batch.broken | length == 1 else 's' }} can't be rendered, so nothing can be sent. {{ batch.broken[0].target.definition }} in {{ batch.broken[0].target.deployment }}: {{ batch.broken[0].refused }}.</p>
   {% elif not n %}
