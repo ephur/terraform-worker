@@ -532,8 +532,6 @@ class Actions:
                     f"{check.target.definition} in {check.target.deployment}: {why}"
                 )
         detail = f"{label} requested for {len(sent)} of {len(batch.ready)} plans"
-        if action == "plan":
-            detail += f" as run {batch.new_run_id}"
         if batch.skipped:
             detail += f"; {len(batch.skipped)} skipped"
         if failed:
@@ -763,8 +761,6 @@ class Actions:
             raise Failed(f"the message could not be sent: {_describe(e)}") from e
         label = triggers.LABELS[action].lower()
         detail = f"{label} requested for {target.definition} in {target.deployment}"
-        if check.new_run_id:
-            detail += f" as run {check.new_run_id}"
         return ActionResult(
             triggers.VERBS[action],
             "done",
