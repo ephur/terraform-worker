@@ -483,6 +483,16 @@ class TestApply:
         world.send(now=NOW + HOUR / 2)
         assert len(received(world.sqs, world.apply_url)) == 2
 
+    def test_an_apply_still_sending_holds_back_another(self, world, monkeypatch):
+        from tfworker_console.actions import Actions
+
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        monkeypatch.setattr(Actions, "_audit_end", lambda *a: None)
+        world.send()
+        refused(lambda: world.send(now=NOW + HOUR / 6), 409, "olga asked")
+
     def test_newer_plans_that_cannot_apply_do_not_supersede(self, world):
         world.add_plan(manifest())
         for plan_id, fields in (
