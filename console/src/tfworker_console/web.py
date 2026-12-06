@@ -643,7 +643,7 @@ def run_page(
         session,
         scope,
         run=run,
-        apply_why={(i.plan.store, i.plan.plan_id): why for i, why in bulk["apply"][1]},
+        apply_why={(p.store, p.plan_id): why for p, why in bulk["apply"][1]},
         counts={action: len(ready) for action, (ready, _) in bulk.items()},
         statuses=_count_by(run.plans),
         triggers_on=any(_trigger_states(request)(i.plan, i.newer) for i in run.plans),
