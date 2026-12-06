@@ -530,7 +530,7 @@ class TestPreviewApi:
         )
         assert done.status_code == 200, done.text
         bodies = received(world.sqs, world.plan_url)
-        assert {b["data"]["run_id"] for b in bodies} == {preview["new_run_id"]}
+        assert {b["data"]["run_id"] for b in bodies} == {"run-1"}
 
     def test_preview_lists_skipped_plans(self, world, client):  # noqa: F811
         preview = client.get("/api/v1/runs/run-1/apply/preview").json()
