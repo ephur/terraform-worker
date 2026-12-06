@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from tfworker.util.duration import format_duration
 
 from . import db, queries, triggers
-from .actions import ActionError
+from .actions import ActionError, BatchCheck
 from .api import (
     _filter_text,
     _plan_url,
@@ -831,7 +831,10 @@ def _bulk_page(request, session, scope, now, plans, verb, **page):
     action = triggers.BY_VERB.get(verb)
     if action is None or request.app.state.actions is None:
         raise HTTPException(404, f"no bulk action {verb}")
-    batch, skipped = set_preview(request, plans, action, now)
+    if plans.truncated:
+        batch, skipped = BatchCheck(action=action, checks=[]), []
+    else:
+        batch, skipped = set_preview(request, plans, action, now)
     return _render(
         request,
         "bulk_trigger.html",

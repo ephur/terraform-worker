@@ -1750,6 +1750,7 @@ def plan_set(
     over_ttl: bool = False,
     local_modules: bool = False,
     outputs_only: bool = False,
+    definition: Optional[str] = None,
     limit: int = BULK_LIMIT,
 ) -> PlanSet:
     """Every plan the plans list matches with these filters, not one page."""
@@ -1757,7 +1758,7 @@ def plan_set(
         scope,
         now,
         status,
-        None,
+        definition,
         q,
         siblings,
         deletes,
