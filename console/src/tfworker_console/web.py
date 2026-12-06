@@ -19,6 +19,8 @@ from .actions import ActionError
 from .api import (
     _filter_text,
     _plan_url,
+    fleet_filters,
+    fleet_set,
     get_now,
     get_scope,
     get_session,
@@ -218,19 +220,14 @@ def fleet_page(
     scoped = queries.definition_healths(session, scope, now)
     needle = q.strip().lower()
     everything = [h for h in scoped if _matches(h, needle)] if needle else scoped
+    items = queries.fleet_matches(everything, health, changes, unreported=unreported)
     change_counts = {}
-    if health:
-        items = [h for h in everything if h.health == health]
     if health == "changes":
+        split = queries.fleet_matches(everything, health)
         change_counts = {
-            "outputs": sum(h.outputs_only for h in items),
-            "resources": sum(not h.outputs_only for h in items),
+            "outputs": sum(h.outputs_only for h in split),
+            "resources": sum(not h.outputs_only for h in split),
         }
-        if changes:
-            items = [h for h in items if h.outputs_only == (changes == "outputs")]
-    elif not health:
-        quiet = queries.QUIET - {"unreported"} if unreported else queries.QUIET
-        items = [h for h in everything if h.health not in quiet]
     pages = max(1, -(-len(items) // FLEET_PAGE_SIZE))
     page = min(page, pages)
     start = (page - 1) * FLEET_PAGE_SIZE
@@ -251,6 +248,13 @@ def fleet_page(
         unreported=unreported,
         changes=changes,
         change_counts=change_counts,
+        bulk_counts=_bulk_counts(
+            request, lambda: queries.fleet_set(session, scope, now, items)
+        ),
+        bulk_args=_fleet_args(
+            dict(health=health, changes=changes, q=q.strip(), unreported=unreported)
+        ),
+        notice=request.session.pop("notice", None),
         **_deployment_section(session, scope, now, scoped, everything, health, needle),
     )
 
@@ -803,6 +807,13 @@ def _plan_args(filters: dict) -> dict:
     return args
 
 
+def _fleet_args(filters: dict) -> dict:
+    args = {k: v for k, v in filters.items() if v and v is not True}
+    if filters["unreported"]:
+        args["unreported"] = "true"
+    return args
+
+
 def _bulk_counts(request: Request, matches) -> Optional[dict]:
     """
     How many of a filtered screen's matches each bulk trigger would send,
@@ -937,6 +948,53 @@ def plans_trigger(
         now,
         "/plans",
         f"matching plans ({_filter_text(scope, **filters)})",
+    )
+
+
+@router.get("/bulk/fleet/{verb}", response_class=HTMLResponse)
+def fleet_trigger_page(
+    verb: str,
+    request: Request,
+    filters: dict = Depends(fleet_filters),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    """Confirm Apply all or Re-plan all over every definition Fleet matches."""
+    return _bulk_page(
+        request,
+        session,
+        scope,
+        now,
+        fleet_set(session, scope, now, filters),
+        verb,
+        source="fleet",
+        back="/",
+        args=_fleet_args(filters),
+        filter_text=_filter_text(scope, **filters),
+    )
+
+
+@router.post("/bulk/fleet/{verb}", response_class=HTMLResponse)
+def fleet_trigger(
+    verb: str,
+    request: Request,
+    filters: dict = Depends(fleet_filters),
+    form: dict = Depends(_bulk_form),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    plans = fleet_set(session, scope, now, filters)
+    session.close()
+    return _bulk_send(
+        request,
+        plans,
+        verb,
+        form,
+        now,
+        "/",
+        f"matching definitions ({_filter_text(scope, **filters)})",
     )
 
 

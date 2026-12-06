@@ -386,6 +386,7 @@ def set_candidates(
         else:
             sent[key] = "re-planned" if action == "plan" else "applied"
             ready.append(item)
+    skipped.extend((h, "it has no pending plan") for h in plans.without_plan)
     return ready, skipped
 
 
@@ -500,7 +501,12 @@ class PlanRef(BaseModel):
     definition: str
 
 
-class SkippedPlan(PlanRef):
+class SkippedPlan(BaseModel):
+    store: str
+    # empty for a definition skipped because it has no pending plan
+    plan_id: Optional[str] = None
+    deployment: str
+    definition: str
     reason: str
 
 
@@ -564,13 +570,13 @@ def _preview_model(action: str, batch, skipped) -> RunTriggerPreview:
         skipped=[
             SkippedPlan(
                 store=p.store,
-                plan_id=p.plan_id,
+                plan_id=getattr(p, "plan_id", None),
                 deployment=p.deployment,
                 definition=p.definition,
                 reason=why,
             )
             for p, why in skipped
-            if (p.store, p.plan_id) not in broken
+            if (p.store, getattr(p, "plan_id", None)) not in broken
         ],
         broken=[SkippedPlan(**ref(c.target), reason=c.refused) for c in batch.broken],
     )
@@ -683,6 +689,31 @@ def plan_filters(
     )
 
 
+def fleet_filters(
+    health: Optional[str] = None,
+    changes: Optional[str] = None,
+    q: str = Query("", max_length=200),
+    unreported: bool = False,
+) -> dict:
+    """Fleet's filters, as the screen and its bulk triggers take them."""
+    health = health or None
+    changes = changes or None
+    if health is not None and health not in queries.HEALTH_ORDER:
+        raise HTTPException(422, f"unknown health {health}")
+    if changes is not None and changes not in ("outputs", "resources"):
+        raise HTTPException(422, f"unknown changes {changes}")
+    if health != "changes":
+        changes = None
+    return dict(health=health, changes=changes, q=q.strip(), unreported=unreported)
+
+
+def fleet_set(session, scope, now, filters) -> queries.PlanSet:
+    matched = queries.fleet_matches(
+        queries.definition_healths(session, scope, now), **filters
+    )
+    return queries.fleet_set(session, scope, now, matched)
+
+
 @router.get(
     "/bulk/plans/{verb}/preview", response_model=RunTriggerPreview, tags=["actions"]
 )
@@ -698,6 +729,22 @@ def plans_trigger_preview(
     """What `POST` would send for these plans list filters, without sending."""
     plans = queries.plan_set(session, scope, now, **filters)
     return _preview_set(request, plans, verb, now)
+
+
+@router.get(
+    "/bulk/fleet/{verb}/preview", response_model=RunTriggerPreview, tags=["actions"]
+)
+def fleet_trigger_preview(
+    verb: str,
+    request: Request,
+    filters: dict = Depends(fleet_filters),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    actions: Actions = Depends(get_actions),
+    now: datetime = Depends(get_now),
+):
+    """What `POST` would send for these Fleet filters, without sending."""
+    return _preview_set(request, fleet_set(session, scope, now, filters), verb, now)
 
 
 @router.post("/bulk/plans/{verb}", tags=["actions"])
@@ -728,6 +775,37 @@ def plans_trigger(
         body,
         now,
         f"matching plans ({_filter_text(scope, **filters)})",
+    )
+
+
+@router.post("/bulk/fleet/{verb}", tags=["actions"])
+def fleet_trigger(
+    verb: str,
+    body: RunTrigger,
+    request: Request,
+    filters: dict = Depends(fleet_filters),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    actions: Actions = Depends(get_actions),
+    principal: Principal = Depends(require_viewer),
+    now: datetime = Depends(get_now),
+) -> dict:
+    """
+    `apply` or `replan` the newest current pending plan of every definition
+    Fleet lists with these filters, every page of it. Definitions without a
+    pending plan are skipped.
+    """
+    plans = fleet_set(session, scope, now, filters)
+    session.close()
+    return _send_set(
+        request,
+        actions,
+        principal,
+        plans,
+        verb,
+        body,
+        now,
+        f"matching definitions ({_filter_text(scope, **filters)})",
     )
 
 
