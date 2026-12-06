@@ -48,7 +48,7 @@ A store's `trigger` is deep-merged over the top-level one when the stores file l
 
 The API is `POST /api/v1/plans/{store}/{plan_id}/apply` and `.../replan`. Each sends one message for that one definition.
 
-- **Re-plan** works from a plan in any status, since it makes a new plan. Its message carries the source plan's commit, branch, labels and [metadata](../reporting.md#metadata), and a new run id (`new_run_id`) so the new plan gets its own slot instead of superseding the source plan. A message that sends `{{ run_id }}` instead reuses the source run id.
+- **Re-plan** works from a plan in any status. Its message carries the source plan's run id, commit, branch, labels and [metadata](../reporting.md#metadata), so the new plan replaces the source plan in its run, and handlers that track the run, such as the GitHub check run, update it. A message that should start a separate run can send `{{ new_run_id }}` instead.
 
 Who may send is decided by one check, given the user, the action, and the plan's store, deployment, definition and group. Today it allows the operator role on the plan's group.
 

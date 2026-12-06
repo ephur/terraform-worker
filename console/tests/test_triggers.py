@@ -495,12 +495,11 @@ class TestReplan:
         world.state(serial=9)
         world.reconcile()
         result = world.send(action="plan")
-        assert "as run" in result.message
+        assert "as run" not in result.message
         (body,) = received(world.sqs, world.plan_url)
         assert body["type"] == "io.tfworker.plan.requested.v1"
         data = body["data"]
-        assert data["run_id"] != "run-1" and len(data["run_id"]) == 26
-        assert data["source_run_id"] == "run-1"
+        assert data["run_id"] == "run-1"
         assert data["source_plan_id"] == "plan-1"
         assert data["labels"] == {"origin": "ci"}
         assert data["metadata"] == {"pipeline": "4821", "attempt": 2}
