@@ -412,6 +412,7 @@ def plans_page(
                 over_ttl,
                 local_modules,
                 outputs_only,
+                None,
             )
         ),
         shown=shown,
@@ -803,8 +804,9 @@ def _plan_args(filters: dict) -> dict:
     if args["status"] == "pending":
         args = {}
     args.update({k: "true" for k, v in filters.items() if v is True})
-    if filters["q"]:
-        args["q"] = filters["q"]
+    for key in ("q", "definition"):
+        if filters.get(key):
+            args[key] = filters[key]
     return args
 
 

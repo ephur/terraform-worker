@@ -223,7 +223,7 @@ class TestScreens:
             lambda *a: pytest.fail("previewed a set over the limit"),
         )
         confirm = client.get("/bulk/plans/apply").text
-        assert "more than the 1 one bulk action can cover" in confirm
+        assert "one bulk action covers at most 1." in confirm
         refused = client.post(
             "/bulk/plans/apply", data={"expected": "1", "confirm": "apply 1"}
         )
@@ -235,6 +235,11 @@ class TestScreens:
         monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", VIEWER)
         assert "Apply all matching (0)" in client.get("/plans").text
         assert "Nothing these filters match" in client.get("/bulk/plans/apply").text
+
+    def test_definition_carries_into_the_send(self, world, client):  # noqa: F811
+        confirm = client.get("/bulk/plans/replan?definition=dns").text
+        assert 'action="/bulk/plans/replan?definition=dns"' in confirm
+        assert "1 plan matches these filters" in client.get("/plans?q=dns").text
 
     def test_stale_digest_is_refused(self, world, client):  # noqa: F811
         refused = client.post(
