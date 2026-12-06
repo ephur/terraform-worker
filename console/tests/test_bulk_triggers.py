@@ -164,12 +164,12 @@ class TestScreens:
         assert "Apply 2 plans for the plans the list matches?" in confirm
         assert '<span class="mono">dns</span> in east: the plan is stale' in confirm
         assert 'action="/bulk/plans/apply"' in confirm
-        sorted_page = client.get(
-            "/bulk/plans/apply?outputs_only=true&sort=data.deployment"
-        ).text
-        assert "Nothing these filters match" in sorted_page
-        sortable = client.get("/bulk/plans/replan?status=all").text
-        assert 'href="/bulk/plans/replan?status=all&amp;sort=' in sortable
+        assert 'name="digest"' in confirm and "/static/sort.js" in confirm
+        empty = client.get("/bulk/plans/apply?outputs_only=true").text
+        assert "Nothing these filters match" in empty
+        replan = client.get("/bulk/plans/replan?status=all").text
+        assert 'action="/bulk/plans/replan?status=all"' in replan
+        assert 'name="new_run_id"' in replan
         wrong = client.post(
             "/bulk/plans/apply", data={"expected": "2", "confirm": "apply 3"}
         )
@@ -212,8 +212,8 @@ class TestScreens:
         assert "narrow the filters" in refused.text
 
     def test_viewer_gets_nothing_to_send(
-        self, world, client, monkeypatch
-    ):  # noqa: F811
+        self, world, client, monkeypatch  # noqa: F811
+    ):
         monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", VIEWER)
         assert "Apply all matching (0)" in client.get("/plans").text
         assert "Nothing these filters match" in client.get("/bulk/fleet/apply").text
@@ -224,6 +224,35 @@ class TestScreens:
 
 
 class TestApi:
+    def test_previews(self, world, client):  # noqa: F811
+        seed_outputs(world)
+        preview = client.get("/api/v1/bulk/plans/apply/preview").json()
+        assert preview["expected"] == 3 and preview["digest"]
+        assert {p["plan_id"] for p in preview["skipped"]} == {
+            "p-east-dns",
+            "p-west-net",
+        }
+        fleet = client.get(
+            "/api/v1/bulk/fleet/replan/preview?health=changes&changes=outputs"
+        ).json()
+        assert [p["plan_id"] for p in fleet["send"]] == ["p-east-cache"]
+        assert fleet["new_run_id"]
+        assert client.get("/api/v1/bulk/fleet/destroy/preview").status_code == 404
+        sent = client.post(
+            "/api/v1/bulk/fleet/replan?health=changes&changes=outputs",
+            json={
+                "expected": 1,
+                "digest": fleet["digest"],
+                "new_run_id": fleet["new_run_id"],
+            },
+        )
+        assert sent.status_code == 200, sent.text
+        stale = client.post(
+            "/api/v1/bulk/plans/apply",
+            json={"expected": 3, "digest": "0" * 64},
+        )
+        assert stale.status_code == 409
+
     def test_plans_and_fleet(self, world, client):  # noqa: F811
         done = client.post("/api/v1/bulk/plans/apply", json={"expected": 2})
         assert done.status_code == 200, done.text
@@ -245,3 +274,4 @@ class TestApi:
         )
         refused = client.post("/api/v1/bulk/plans/apply", json={"expected": 1})
         assert refused.status_code == 422
+        assert client.get("/api/v1/bulk/plans/apply/preview").status_code == 422
