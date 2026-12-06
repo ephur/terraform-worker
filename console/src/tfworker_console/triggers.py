@@ -14,7 +14,6 @@ type; null or undefined values are left out.
 
 import datetime
 import json
-import math
 import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Tuple
@@ -49,7 +48,7 @@ VARIABLES: Dict[str, str] = {
     "store": "The console store the plan is in.",
     "run_id": "The run id of the source plan.",
     "plan_id": "The source plan's id.",
-    "new_run_id": "Re-plan only: a new ULID run id for the new plan; one id is shared by every message of a Re-plan all.",
+    "new_run_id": "Re-plan only: a new ULID run id, for a message that starts a new run instead of re-planning in the source plan's run; one id is shared by every message of a Re-plan all.",
     "event_id": "A new ULID for this message.",
     "console_url": "Link to the source plan's page; needs `TFWORKER_CONSOLE_PUBLIC_URL`.",
     "user": "The console user who asked.",
@@ -92,8 +91,7 @@ DEFAULT_MESSAGES: Dict[str, Dict[str, Any]] = {
         "subject": "{{ deployment }}/{{ definition }}",
         "datacontenttype": "application/json",
         "data": {
-            "run_id": "{{ new_run_id }}",
-            "source_run_id": "{{ run_id }}",
+            "run_id": "{{ run_id }}",
             "source_plan_id": "{{ plan_id }}",
             **_DATA,
         },
@@ -253,15 +251,10 @@ def build(
 
 
 def _jsonable(value: Any) -> Any:
-    if isinstance(value, float) and not math.isfinite(value):
-        raise TemplateError(f"{value!r} is not a JSON number")
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    if isinstance(value, Mapping):
-        return {str(k): _jsonable(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(v) for v in value]
-    return str(value)
+    try:
+        return json.loads(json.dumps(value, default=str, allow_nan=False))
+    except (TypeError, ValueError) as e:
+        raise TemplateError(f"{value!r} is not JSON: {e}") from None
 
 
 def render_value(value: Any, context: Mapping[str, Any]) -> Any:

@@ -46,5 +46,5 @@
   </tr>
   {% endfor %}
 </table></div>
-{% if triggers_on %}<p class="note">Apply all current sends one message per definition, each for that definition only. Re-plan all sends one per definition with one new run id, so the new plans appear together on a new run page. Every send is in the audit log.</p>{% endif %}
+{% if triggers_on %}<p class="note">Apply all current sends one message per definition, each for that definition only. Re-plan all sends one per definition, each re-planning in this run, so the new plans replace these on this page. Every send is in the audit log.</p>{% endif %}
 {% endblock %}

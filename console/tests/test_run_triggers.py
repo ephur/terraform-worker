@@ -7,7 +7,16 @@ from test_reconcile import aws  # noqa: F401
 from test_reconcile import engine  # noqa: F401
 from test_reconcile import sessions  # noqa: F401
 from test_reconcile import put, record
-from test_triggers import PROVENANCE, Triggers, client, received  # noqa: F401
+from test_triggers import (  # noqa: F401
+    PLAN_QUEUE,
+    PROVENANCE,
+    TRIGGER,
+    Triggers,
+    client,
+    received,
+    spec,
+    store_with,
+)
 
 from tfworker_console import queries, triggers
 from tfworker_console.actions import ActionError
@@ -82,6 +91,13 @@ class Run(Triggers):
             digest=digest,
             new_run_id=new_run_id,
         )
+
+
+def new_runs(world):
+    """Re-plans that start a new run instead of re-planning in the source run."""
+    message = {"id": "{{ event_id }}", "data": {"run_id": "{{ new_run_id }}"}}
+    plan = spec(queue_url=PLAN_QUEUE, message=message)
+    world.store = store_with({**TRIGGER, "plan": plan})
 
 
 def _resolver():
@@ -173,13 +189,18 @@ class TestBatch:
             "bulk"
         }
 
-    def test_replan_all_shares_one_new_run_id(self, world):
-        result = world.batch("plan")
+    def test_replan_all_keeps_each_run_id(self, world):
+        world.batch("plan")
         bodies = received(world.sqs, world.plan_url)
-        assert len(bodies) == 3
-        run_ids = {b["data"]["run_id"] for b in bodies}
-        assert len(run_ids) == 1 and run_ids.pop() in result.message
+        assert {b["data"]["run_id"] for b in bodies} == {"run-1"}
         assert len({b["id"] for b in bodies}) == 3
+
+    def test_replan_all_shares_one_new_run_id(self, world):
+        new_runs(world)
+        world.batch("plan")
+        bodies = received(world.sqs, world.plan_url)
+        run_ids = {b["data"]["run_id"] for b in bodies}
+        assert len(bodies) == 3 and len(run_ids) == 1 and "run-1" not in run_ids
 
     def test_a_count_that_changed_sends_nothing(self, world):
         e = refused(lambda: world.batch(expected=3), 409, "not the 3 confirmed")
@@ -310,6 +331,10 @@ class TestScreens:
             data={"expected": "2", "confirm": "apply 3", "digest": digest},
         )
         assert "type apply 2 to confirm" in wrong.text
+        bare = client.post(
+            "/runs/run-1/apply", data={"expected": "2", "confirm": "apply 2"}
+        )
+        assert "review the run again" in bare.text
         assert received(world.sqs, world.apply_url) == []
         done = client.post(
             "/runs/run-1/apply",
@@ -384,6 +409,7 @@ class TestExactly:
         assert world.batch(expected=2, digest=preview.digest).outcome == "done"
 
     def test_replan_uses_the_previewed_run_id(self, world):
+        new_runs(world)
         world.batch("plan", new_run_id=RUN_ID)
         bodies = received(world.sqs, world.plan_url)
         assert {b["data"]["run_id"] for b in bodies} == {RUN_ID}
@@ -470,7 +496,8 @@ class TestPartial:
             lambda *a, **k: ActionResult("apply-all", "done", "x" * 5000),
         )
         done = client.post(
-            "/runs/run-1/apply", data={"expected": "2", "confirm": "apply 2"}
+            "/runs/run-1/apply",
+            data={"expected": "2", "confirm": "apply 2", "digest": "d"},
         )
         assert "x" * 1000 in done.text and "x" * 1001 not in done.text
 
@@ -511,7 +538,7 @@ class TestPreviewApi:
         )
         assert done.status_code == 200, done.text
         bodies = received(world.sqs, world.plan_url)
-        assert {b["data"]["run_id"] for b in bodies} == {preview["new_run_id"]}
+        assert {b["data"]["run_id"] for b in bodies} == {"run-1"}
 
     def test_preview_lists_skipped_plans(self, world, client):  # noqa: F811
         preview = client.get("/api/v1/runs/run-1/apply/preview").json()

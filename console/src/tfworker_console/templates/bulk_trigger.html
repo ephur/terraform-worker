@@ -9,7 +9,7 @@
   <p class="hint">Filters: <span class="mono">{{ filter_text }}</span>{% if scope_query %}, within the current scope{% endif %}. Every match was checked just now, including those on other pages. One message per definition{% if source == 'fleet' %}, for its newest current pending plan{% endif %}; the worker checks each plan again before applying it.</p>
   {% else %}
   <h1 id="confirm-title" style="font-size: 20px">Re-plan {{ n }} definition{{ '' if n == 1 else 's' }} for the {{ what }}?</h1>
-  <p class="hint">Filters: <span class="mono">{{ filter_text }}</span>{% if scope_query %}, within the current scope{% endif %}. One message per definition, each asking for a new plan made with the inputs recorded on its newest matching plan. They share the new run id <span class="mono">{{ batch.new_run_id }}</span>, so the new plans appear together on one run page.</p>
+  <p class="hint">Filters: <span class="mono">{{ filter_text }}</span>{% if scope_query %}, within the current scope{% endif %}. One message per definition, each asking for a new plan made with the inputs recorded on its newest matching plan. Each re-plans in its source plan's run; a message that sends <span class="mono">new_run_id</span> starts run <span class="mono">{{ batch.new_run_id }}</span> instead, shared by all of them.</p>
   {% endif %}
   {% if plans.truncated %}
   <p class="notice bad" role="alert">The filters match {{ plans.total }}; one bulk action covers at most {{ limit }}. Narrow them and try again.</p>

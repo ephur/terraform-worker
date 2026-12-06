@@ -781,6 +781,8 @@ def run_trigger(
     def act(actions):
         if " ".join(confirm.split()) != f"{verb} {expected}":
             raise ActionError(f"type {verb} {expected} to confirm")
+        if not digest:
+            raise ActionError("the confirmation is incomplete; review the run again")
         ready, _ = run_candidates(actions, request.state.principal, run, action)
         return actions.trigger_batch(
             request.state.principal,
@@ -790,7 +792,7 @@ def run_trigger(
             lambda store, plan_id: _plan_url(request, store, plan_id),
             expected,
             f"{triggers.LABELS[action].lower()} all for run {run_id}",
-            digest=digest or None,
+            digest=digest,
             new_run_id=new_run_id or None,
         )
 
@@ -881,6 +883,8 @@ def _bulk_send(request, plans, verb, form, now, back, what):
             raise ActionError(
                 f"more than {queries.BULK_LIMIT} matches; narrow the filters"
             )
+        if not form["digest"]:
+            raise ActionError("the confirmation is incomplete; review the plans again")
         ready, _ = set_candidates(actions, request.state.principal, plans, action)
         return actions.trigger_batch(
             request.state.principal,
@@ -890,7 +894,7 @@ def _bulk_send(request, plans, verb, form, now, back, what):
             lambda store, plan_id: _plan_url(request, store, plan_id),
             expected,
             f"{triggers.LABELS[action].lower()} all {what}",
-            digest=form["digest"] or None,
+            digest=form["digest"],
             new_run_id=form["new_run_id"] or None,
         )
 
