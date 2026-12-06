@@ -31,7 +31,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import botocore.exceptions
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from tfworker.backends.lock import LockInfo, WorkerLease
@@ -532,8 +532,6 @@ class Actions:
                     f"{check.target.definition} in {check.target.deployment}: {why}"
                 )
         detail = f"{label} requested for {len(sent)} of {len(batch.ready)} plans"
-        if action == "plan":
-            detail += f" as run {batch.new_run_id}"
         if batch.skipped:
             detail += f"; {len(batch.skipped)} skipped"
         if failed:
@@ -721,7 +719,13 @@ class Actions:
                 select(db.AuditEntry.id)
                 .where(
                     db.AuditEntry.action == f"plan.{triggers.VERBS[action]}",
-                    db.AuditEntry.outcome == "done",
+                    # a send still in flight counts; this request's own entry is at `now`
+                    or_(
+                        db.AuditEntry.outcome == "done",
+                        and_(
+                            db.AuditEntry.outcome == "started", db.AuditEntry.at < now
+                        ),
+                    ),
                     db.AuditEntry.store == target.store,
                     db.AuditEntry.target == target.target,
                     db.AuditEntry.at >= now - RESEND_AFTER,
@@ -757,8 +761,6 @@ class Actions:
             raise Failed(f"the message could not be sent: {_describe(e)}") from e
         label = triggers.LABELS[action].lower()
         detail = f"{label} requested for {target.definition} in {target.deployment}"
-        if check.new_run_id:
-            detail += f" as run {check.new_run_id}"
         return ActionResult(
             triggers.VERBS[action],
             "done",
@@ -880,7 +882,7 @@ def trigger_context(
     target: _Target,
     manifest: PlanManifest,
     principal: Principal,
-    console_url: str,
+    console_url: Optional[str],
     new_run_id: str,
     event_id: str,
 ) -> Dict[str, object]:
