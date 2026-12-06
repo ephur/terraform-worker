@@ -591,7 +591,7 @@ def run_page(
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
 ):
-    """The plans a run id made, with Apply all current and Re-plan all."""
+    """The plans a run id made, across deployments and stores."""
     scope = whole_run(scope)
     run = queries.run_plans(session, scope, run_id, now)
     if run is None:

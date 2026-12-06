@@ -1,6 +1,6 @@
 # Screens and API
 
-Each screen has the same data as JSON under `/api/v1`, with the OpenAPI description at `/docs`. Every view takes `store` and `deployment` query parameters, repeatable, to narrow it, and `group` to scope it to [deployment groups](groups.md). The pickers at the top of each screen set them.
+Most screens have the same data as JSON under `/api/v1` (the API column), with the OpenAPI description at `/docs`. Every view takes `store` and `deployment` query parameters, repeatable, to narrow it, and `group` to scope it to [deployment groups](groups.md). The pickers at the top of each screen set them.
 
 `definitions` narrows every view to definitions whose name matches a regular expression ([RE2 syntax](https://github.com/google/re2/wiki/Syntax), matched anywhere in the name, case-sensitive, up to 200 characters), such as `^net` or `dns|vpc`. RE2 runs in linear time, so no pattern can stall the console; it has no backreferences or lookarounds. Type it in the Definitions field beside the pickers. It follows navigation like the pickers and shows in the filter bar. On the screens, a pattern that doesn't compile matches nothing and the filter bar shows why; the API answers 422. Deployments and runs are kept when they hold a matching definition.
 
