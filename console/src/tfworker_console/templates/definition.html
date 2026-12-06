@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_event.html" import event, changes %}{% from "_plan.html" import resource %}
+{% extends "base.html" %}{% from "_triggers.html" import trigger_buttons with context %}{% from "_event.html" import event, changes %}{% from "_plan.html" import resource %}
 {% block title %}{{ view.definition }} · tfworker console{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -28,7 +28,7 @@
       <div class="card-head"><span class="muted" style="font-size: 12px">{{ d.pending_plans | length }} pending plan{{ '' if d.pending_plans | length == 1 else 's' }}</span>{% if d.pending_plans | length > 1 %}<span class="pill h-warn">siblings</span>{% endif %}</div>
       <div class="sib">
         {% for p in d.pending_plans %}
-        <div class="sib-row{% if loop.first %} newest{% endif %}"><span><a class="mono" href="{{ link('/plans/' ~ (p.store | urlencode) ~ '/' ~ (p.plan_id | urlencode)) }}">{{ p.plan_id }}</a>{% if loop.first and not loop.last %} <span class="tag">newest</span>{% endif %}<br><span class="muted" style="font-size: 12px">{{ p.created_at.strftime('%Y-%m-%d %H:%M') }}{% if p.expires_at %} · expires {{ p.expires_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}{% if p.over_ttl %} · <span class="hc h-warn">over TTL</span>{% endif %}</span></span>{{ changes(p.add, p.change, p.destroy_count) }}</div>
+        <div class="sib-row{% if loop.first %} newest{% endif %}"><span><a class="mono" href="{{ link('/plans/' ~ (p.store | urlencode) ~ '/' ~ (p.plan_id | urlencode)) }}">{{ p.plan_id }}</a>{% if loop.first and not loop.last %} <span class="tag">newest</span>{% endif %}<br><span class="muted" style="font-size: 12px">{{ p.created_at.strftime('%Y-%m-%d %H:%M') }}{% if p.expires_at %} · expires {{ p.expires_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}{% if p.over_ttl %} · <span class="hc h-warn">over TTL</span>{% endif %}</span></span>{{ changes(p.add, p.change, p.destroy_count) }}{{ trigger_buttons(p, not loop.first) }}</div>
         {% endfor %}
       </div>
       {% if d.pending_plans | length > 1 %}{% set serials = d.pending_plans | map(attribute='base_serial') | unique | list %}
@@ -39,6 +39,8 @@
       </details>
       {% endif %}
     </div>
+    {% elif d.latest_plan and trigger_states(d.latest_plan) %}
+    <div class="verdict"><span class="pill s-{{ d.latest_plan.status }}">{{ d.latest_plan.status }}</span><span style="flex: 1">No plan is pending. Re-plan asks for a new plan with the inputs of the newest one, <a class="mono" href="{{ link('/plans/' ~ (d.latest_plan.store | urlencode) ~ '/' ~ (d.latest_plan.plan_id | urlencode)) }}">{{ d.latest_plan.plan_id }}</a>.</span>{{ trigger_buttons(d.latest_plan, only='plan') }}</div>
     {% endif %}
   </article>
   </div>
