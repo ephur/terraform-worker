@@ -29,6 +29,7 @@ from typing import Callable, Dict, Optional, Tuple
 from urllib.parse import quote
 
 import botocore.exceptions
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from tfworker.backends.lock import LockInfo, WorkerLease
@@ -56,6 +57,8 @@ CLIENT_ERRORS = (
     botocore.exceptions.BotoCoreError,
 )
 TEXT = 2048
+# a second apply of the same plan inside this window is held back
+RESEND_AFTER = timedelta(minutes=15)
 
 
 class ActionError(Exception):
@@ -501,6 +504,61 @@ class Actions:
             raise Refused(f"the plan is {manifest.status}, not pending")
         if manifest.storage != "backend":
             raise Refused(f"the plan is kept {manifest.storage}, not in the backend")
+        why = self._past_ttl(target, manifest, now)
+        if why:
+            raise Refused(f"the plan is {why}")
+        newer = self._newer_pending(plans, target, manifest, now)
+        if newer:
+            raise Refused(f"superseded by the newer pending plan {newer}")
+        verdict = self._verdict(client, config, target, manifest, now)
+        if verdict is not None:
+            raise Refused(f"the plan is {verdict[0]}: {verdict[1]}")
+        recent = self._recent_apply(target, now)
+        if recent:
+            raise Refused(recent)
+
+    @staticmethod
+    def _newer_pending(plans, target, manifest, now) -> Optional[str]:
+        """A newer plan for the definition that could be applied, read from the store."""
+        newer = []
+        for key in plans.keys_for(target.definition, prune=False):
+            found = plans.read(key)
+            other = found and found[0]
+            if (
+                other is None
+                or other.plan_id == manifest.plan_id
+                or other.status != "pending"
+                or other.storage == "preview"
+                or other.is_expired(now)
+                or other.created_at <= manifest.created_at
+            ):
+                continue
+            newer.append(other)
+        return max(newer, key=lambda m: m.created_at).plan_id if newer else None
+
+    def _recent_apply(self, target, now) -> Optional[str]:
+        """Why a second apply of the same plan is held back, if it was asked for recently."""
+        with self.sessions() as session:
+            entry_id = session.scalar(
+                select(db.AuditEntry.id)
+                .where(
+                    db.AuditEntry.action == "plan.apply",
+                    db.AuditEntry.outcome == "done",
+                    db.AuditEntry.store == target.store,
+                    db.AuditEntry.target == target.target,
+                    db.AuditEntry.at >= now - RESEND_AFTER,
+                )
+                .order_by(db.AuditEntry.id.desc())
+                .limit(1)
+            )
+            entry = entry_id and session.get(db.AuditEntry, entry_id)
+        if not entry:
+            return None
+        return (
+            f"{entry.actor} asked for this apply at {entry.at:%Y-%m-%d %H:%M} UTC; "
+            "wait for that run, or try again after "
+            f"{int(RESEND_AFTER.total_seconds() // 60)} minutes"
+        )
 
     def _trigger(self, principal, target, action, now, console_url, new_run_id):
         spec, manifest = self._trigger_check(principal, target, action, now)
