@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from test_actions import (
     BUCKET,
     GROUPS,
+    HOUR,
     NOW,
     OPERATOR,
     SANDBOX_OPERATOR,
@@ -375,7 +376,10 @@ class TestApply:
         "plan, state, match",
         [
             (dict(status="applied"), 3, "applied, not pending"),
+            (dict(expires_at=NOW - HOUR), 3, "expired"),
+            (dict(created=NOW - 25 * HOUR), 3, "plan TTL"),
             (dict(storage="local"), 3, "kept local"),
+            (dict(), 4, "stale: the state moved from serial 3 to 4"),
         ],
     )
     def test_refuses_plans_that_are_not_current(self, world, plan, state, match):
@@ -385,6 +389,22 @@ class TestApply:
         refused(lambda: world.send(), 409, match)
         assert received(world.sqs, world.apply_url) == []
         assert world.audit()[-1].outcome == "refused"
+
+    def test_refuses_a_superseded_sibling(self, world):
+        world.add_plan(manifest())
+        world.add_plan(
+            manifest(
+                plan_id="plan-2",
+                run_id="run-2",
+                created=NOW - HOUR / 2,
+                plan_key="tf/east/run-2/network/terraform.tfplan",
+            )
+        )
+        world.state()
+        world.reconcile()
+        refused(lambda: world.send(), 409, "newer pending plan plan-2")
+        world.send(plan_id="plan-2")
+        assert len(received(world.sqs, world.apply_url)) == 1
 
     def test_authorization(self, world):
         world.add_plan(manifest())
@@ -446,6 +466,63 @@ class TestApply:
         world.state()
         world.reconcile()
         refused(lambda: world.send(), 502, "message could not be sent")
+
+    def test_a_second_apply_is_held_back(self, world):
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        world.send()
+        held = refused(lambda: world.send(now=NOW + HOUR / 6), 409, "olga asked")
+        assert "15 minutes" in str(held)
+        world.send(now=NOW + HOUR / 2)
+        assert len(received(world.sqs, world.apply_url)) == 2
+
+    def test_an_apply_still_sending_holds_back_another(self, world, monkeypatch):
+        from tfworker_console.actions import Actions
+
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        monkeypatch.setattr(Actions, "_audit_end", lambda *a: None)
+        world.send()
+        refused(lambda: world.send(now=NOW + HOUR / 6), 409, "olga asked")
+
+    def test_newer_plans_that_cannot_apply_do_not_supersede(self, world):
+        world.add_plan(manifest())
+        for plan_id, fields in (
+            ("plan-2", dict(expires_at=NOW - HOUR / 4)),
+            ("plan-3", dict(storage="preview")),
+        ):
+            world.add_plan(
+                manifest(
+                    plan_id=plan_id,
+                    run_id=plan_id,
+                    created=NOW - HOUR / 2,
+                    plan_key=f"tf/east/{plan_id}/network/terraform.tfplan",
+                    **fields,
+                )
+            )
+        world.state()
+        world.reconcile()
+        world.send()
+
+    def test_supersession_is_read_from_the_store(self, world):
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        newer = manifest(
+            plan_id="plan-2",
+            run_id="run-2",
+            created=NOW - HOUR / 2,
+            plan_key="tf/east/run-2/network/terraform.tfplan",
+        )
+        key = world.add_plan(newer)
+        # saved after the last reconcile, and still counted
+        refused(lambda: world.send(), 409, "newer pending plan plan-2")
+        # discarded in the store but still pending in the projection
+        world.reconcile()
+        world.plans().write(key, newer.moved("discarded", NOW))
+        world.send()
 
     def test_without_a_console_url(self, world):
         world.add_plan(manifest())

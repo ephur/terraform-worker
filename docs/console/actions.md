@@ -48,6 +48,7 @@ A store's `trigger` is deep-merged over the top-level one when the stores file l
 
 The API is `POST /api/v1/plans/{store}/{plan_id}/apply` and `.../replan`. Each sends one message for that one definition.
 
+- **Apply** reads the plan's manifest from the store again and refuses a plan that is not pending, is kept outside the backend, has expired or passed its group's plan TTL, has a newer pending plan for the same definition (read from the store's pending index, so a plan saved since the last reconcile counts), or whose state has moved since it was made (the same check as Re-check). It also holds back a second apply of the same plan for 15 minutes after one was sent, so a double click or two operators don't queue two runs; the console never marks the plan, so after that the worker's apply gate is what refuses a repeat.
 - **Re-plan** works from a plan in any status. Its message carries the source plan's run id, commit, branch, labels and [metadata](../reporting.md#metadata), so the new plan replaces the source plan in its run, and handlers that track the run, such as the GitHub check run, update it. A message that should start a separate run can send `{{ new_run_id }}` instead.
 
 Who may send is decided by one check, given the user, the action, and the plan's store, deployment, definition and group. Today it allows the operator role on the plan's group.
