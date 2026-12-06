@@ -1,20 +1,20 @@
-{# A batch's messages: the fields they share, then one sortable row per message. Needs bulk (web.bulk_preview) and n. #}
+{# A batch's messages: the fields they share, then one row per message, sortable by column with /static/sort.js. Needs bulk (web.bulk_preview) and n. #}
   <div class="card-head" style="margin: 0"><span class="muted" style="font-size: 12px">Same in all {{ n }} message{{ '' if n == 1 else 's' }}</span><span class="muted" style="font-size: 12px">rendered just now, nothing sent yet</span></div>
   <pre>{{ bulk.common_text }}</pre>
   <div class="table-card bulk"><table>
-    <tr>
-      <th>Plan</th>
-      {% for c in bulk.columns %}{% set desc = bulk.sort == c and bulk.order == 'asc' %}
-      <th{% if bulk.sort == c %} aria-sort="{{ 'ascending' if bulk.order == 'asc' else 'descending' }}"{% endif %}><a class="sort" href="{{ link(request.url.path, sort=c, order='desc' if desc else 'asc') }}">{{ c[5:] if c.startswith('data.') else c }}{% if bulk.sort == c %} {{ '▲' if bulk.order == 'asc' else '▼' }}{% endif %}</a></th>
-      {% endfor %}
+    <thead><tr>
+      <th><button class="sort" type="button" data-sort>Plan</button></th>
+      {% for c in bulk.columns %}<th><button class="sort" type="button" data-sort>{{ c[5:] if c.startswith('data.') else c }}</button></th>{% endfor %}
       <th><span class="sr-only">Message</span></th>
-    </tr>
+    </tr></thead>
+    <tbody>
     {% for row in bulk.rows %}{% set t = row.check.target %}
     <tr>
-      <td><a class="mono" href="{{ link('/plans/' ~ (t.store | urlencode) ~ '/' ~ (t.target | urlencode)) }}">{{ t.target }}</a><br><span class="muted" style="font-size: 12px">{{ t.definition }} in {{ t.deployment }}</span></td>
-      {% for c in bulk.columns %}{% set v = row.fields.get(c) %}<td class="mono">{% if v is none %}<span class="muted">-</span>{% else %}{{ v }}{% endif %}</td>{% endfor %}
+      <td data-v='{{ t.target | tojson }}'><a class="mono" href="{{ link('/plans/' ~ (t.store | urlencode) ~ '/' ~ (t.target | urlencode)) }}">{{ t.target }}</a><br><span class="muted" style="font-size: 12px">{{ t.definition }} in {{ t.deployment }}</span></td>
+      {% for c in bulk.columns %}{% set v = row.fields.get(c) %}<td class="mono"{% if v is not none %} data-v='{{ v | tojson }}'{% endif %}>{% if v is none %}<span class="muted">-</span>{% else %}{{ v }}{% endif %}</td>{% endfor %}
       <td><details><summary class="muted" style="cursor: pointer; font-size: 12px">Full message</summary><pre>{{ row.text }}</pre></details></td>
     </tr>
     {% endfor %}
+    </tbody>
   </table></div>
   {% if bulk.hidden %}<p class="hint">Also different in each message: {% for h in bulk.hidden %}<span class="mono">{{ h }}</span>{{ ', ' if not loop.last }}{% endfor %}.</p>{% endif %}

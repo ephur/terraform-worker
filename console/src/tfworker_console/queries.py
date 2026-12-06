@@ -1316,18 +1316,29 @@ def run_plans(
     provenance = (session.get(db.Plan, (first.store, first.plan_id)).body or {}).get(
         "provenance"
     ) or {}
-    repo = provenance.get("repository") or {}
+    repo = provenance.get("repository")
+    repo = repo if isinstance(repo, dict) else {}
+    labels = provenance.get("labels")
+    metadata = provenance.get("metadata")
     return RunPlans(
         run_id=run_id,
         planned_at=first.created_at,
         plans=plans,
         stores=sorted({r.store for r in rows}),
         deployments=sorted({r.deployment for r in rows}),
-        commit=repo.get("sha"),
-        branch=repo.get("branch"),
-        labels=provenance.get("labels") or {},
-        metadata=provenance.get("metadata") or {},
+        commit=_text(repo.get("sha")),
+        branch=_text(repo.get("branch")),
+        labels=(
+            {str(k): str(v) for k, v in labels.items()}
+            if isinstance(labels, dict)
+            else {}
+        ),
+        metadata=metadata if isinstance(metadata, dict) else {},
     )
+
+
+def _text(value) -> Optional[str]:
+    return value if isinstance(value, str) else None
 
 
 def definition(

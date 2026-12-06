@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 from test_actions import BUCKET, HOUR, NOW, OPERATOR, VIEWER, manifest, refused
@@ -55,14 +56,31 @@ class Run(Triggers):
         with self.sessions() as session:
             return queries.run_plans(session, Scope(resolver=_resolver()), run_id, NOW)
 
-    def batch(self, action="apply", who=OPERATOR, expected=None, plans=None, **kw):
+    def batch(
+        self,
+        action="apply",
+        who=OPERATOR,
+        expected=None,
+        plans=None,
+        digest=None,
+        new_run_id=None,
+        **kw,
+    ):
         plans = plans or [(i.plan.store, i.plan.plan_id) for i in self.run().plans]
         actions = self.actions(**kw)
         if expected is None:
             preview = actions.batch_preview(who, plans, action, NOW, lambda s, p: None)
             expected = len(preview.ready)
         return actions.trigger_batch(
-            who, plans, action, NOW, lambda s, p: f"https://c/{p}", expected, "bulk"
+            who,
+            plans,
+            action,
+            NOW,
+            lambda s, p: f"https://c/{p}",
+            expected,
+            "bulk",
+            digest=digest,
+            new_run_id=new_run_id,
         )
 
 
@@ -277,20 +295,22 @@ class TestScreens:
         assert 'Type <span class="mono">apply 2</span> to confirm' in confirm
         assert '<span class="mono">dns</span> in east: the plan is stale' in confirm
         assert "Also different in each message" in confirm
-        ascending = client.get("/runs/run-1/apply?sort=data.deployment&order=asc").text
-        descending = client.get(
-            "/runs/run-1/apply?sort=data.deployment&order=desc"
-        ).text
-        assert ascending.index("p-east-net</a>") < ascending.index("p-west-net</a>")
-        assert descending.index("p-west-net</a>") < descending.index("p-east-net</a>")
-        assert 'aria-sort="descending"' in descending
+        assert '<script src="/static/sort.js" defer></script>' in confirm
+        assert "data-sort>deployment</button>" in confirm
+        assert "data-v='\"west\"'" in confirm
+        script = client.get("/static/sort.js")
+        assert script.headers["content-type"].startswith("text/javascript")
+        assert "data-sort" in script.text
+        digest = re.search(r'name="digest" value="(\w+)"', confirm).group(1)
         wrong = client.post(
-            "/runs/run-1/apply", data={"expected": "2", "confirm": "apply 3"}
+            "/runs/run-1/apply",
+            data={"expected": "2", "confirm": "apply 3", "digest": digest},
         )
         assert "type apply 2 to confirm" in wrong.text
         assert received(world.sqs, world.apply_url) == []
         done = client.post(
-            "/runs/run-1/apply", data={"expected": "2", "confirm": " apply  2 "}
+            "/runs/run-1/apply",
+            data={"expected": "2", "confirm": " apply  2 ", "digest": digest},
         )
         assert done.url.path == "/runs/run-1"
         assert "apply requested for 2 of 2 plans" in done.text
@@ -333,21 +353,167 @@ class TestApi:
         )
 
 
-def test_sorted_rows_numbers_text_and_missing():
-    from tfworker_console.web import _sorted_rows
-
-    rows = [{"fields": f} for f in ({"n": "b"}, {}, {"n": 10}, {"n": 2}, {"n": "a"})]
-    assert [r["fields"].get("n") for r in _sorted_rows(rows, "n", False)] == [
-        2,
-        10,
-        "a",
-        "b",
-        None,
-    ]
-
-
-def test_trigger_why_for_an_unconfigured_store():
+def test_trigger_why_for_an_unconfigured_store(world, client):  # noqa: F811
     from tfworker_console.api import trigger_why
 
+    actions = client.app.state.actions
     plan = type("P", (), {"store": "gone"})()
     assert trigger_why(None, OPERATOR, plan, "apply") == "store gone is not configured"
+    plan.store = "quiet"
+    assert trigger_why(actions, OPERATOR, plan, "plan") == (
+        "no re-plan trigger is configured for store quiet"
+    )
+
+
+RUN_ID = "01JF5C2X7HJ0R3T8KQ4M6V9B2D"
+
+
+class TestExactly:
+    def test_a_different_set_of_plans_sends_nothing(self, world):
+        refused(lambda: world.batch(digest="0" * 20), 409, "not the ones confirmed")
+        assert received(world.sqs, world.apply_url) == []
+
+    def test_the_previewed_set_sends(self, world):
+        plans = [(i.plan.store, i.plan.plan_id) for i in world.run().plans]
+        preview = world.actions().batch_preview(
+            OPERATOR, plans, "apply", NOW, lambda s, p: None
+        )
+        assert world.batch(expected=2, digest=preview.digest).outcome == "done"
+
+    def test_replan_uses_the_previewed_run_id(self, world):
+        world.batch("plan", new_run_id=RUN_ID)
+        bodies = received(world.sqs, world.plan_url)
+        assert {b["data"]["run_id"] for b in bodies} == {RUN_ID}
+
+    def test_a_bad_run_id_is_refused(self, world):
+        refused(
+            lambda: world.batch("plan", new_run_id="nope", expected=3),
+            400,
+            "not a run id",
+        )
+
+    def test_a_replan_is_held_back(self, world):
+        world.batch("plan")
+        refused(lambda: world.batch("plan", expected=3), 409, "none of these plans")
+
+
+class TestPartial:
+    def failing(self, fail):
+        class Queue:
+            calls = 0
+
+            def send_message(self, **kw):
+                import botocore.exceptions
+
+                Queue.calls += 1
+                if Queue.calls in fail:
+                    raise botocore.exceptions.ClientError(
+                        {"Error": {"Code": "AccessDenied", "Message": "no"}},
+                        "SendMessage",
+                    )
+                return {"MessageId": "m"}
+
+        return lambda spec: Queue()
+
+    def test_failures_are_capped_and_partial(self, world):
+        for n in range(5):
+            world.add_plan(planned("east", f"svc-{n}", f"p-svc-{n}"))
+            state(world, "east", f"svc-{n}")
+        world.reconcile()
+        result = world.batch(queue_client_for=self.failing({1, 2, 3, 4, 5}))
+        assert result.outcome == "partial"
+        assert "5 failed" in result.message and "and 2 more" in result.message
+        assert result.message.endswith("see the audit log")
+
+    def test_a_database_error_is_one_failure(self, world, monkeypatch):
+        from sqlalchemy.exc import OperationalError
+
+        from tfworker_console.actions import Actions
+
+        real = Actions._audit_start
+        calls = []
+
+        def flaky(self, *args):
+            calls.append(1)
+            if len(calls) == 1:
+                raise OperationalError("insert", {}, Exception("locked"))
+            return real(self, *args)
+
+        monkeypatch.setattr(Actions, "_audit_start", flaky)
+        result = world.batch()
+        assert result.outcome == "partial" and "locked" in result.message
+        assert len(received(world.sqs, world.apply_url)) == 1
+
+    def test_partial_is_not_a_success_notice(
+        self, world, client, monkeypatch  # noqa: F811
+    ):  # noqa: F811
+        monkeypatch.setattr(
+            client.app.state.actions, "_queue_client_for", self.failing({1})
+        )
+        confirm = client.get("/runs/run-1/apply").text
+        digest = re.search(r'name="digest" value="(\w+)"', confirm).group(1)
+        done = client.post(
+            "/runs/run-1/apply",
+            data={"expected": "2", "confirm": "apply 2", "digest": digest},
+        )
+        assert 'class="notice bad"' in done.text and "1 failed" in done.text
+
+    def test_long_notices_are_cut(self, world, client, monkeypatch):  # noqa: F811
+        from tfworker_console.actions import ActionResult
+
+        monkeypatch.setattr(
+            client.app.state.actions,
+            "trigger_batch",
+            lambda *a, **k: ActionResult("apply-all", "done", "x" * 5000),
+        )
+        done = client.post(
+            "/runs/run-1/apply", data={"expected": "2", "confirm": "apply 2"}
+        )
+        assert "x" * 1000 in done.text and "x" * 1001 not in done.text
+
+
+class TestWholeRun:
+    def test_filters_are_ignored(self, world, client):  # noqa: F811
+        page = client.get("/runs/run-1?deployment=east").text
+        assert "p-west-net" in page
+        confirm = client.get("/runs/run-1/apply?deployment=east").text
+        assert "Apply 2 current plans" in confirm
+        assert "<option" in confirm and "Sandbox" in confirm
+
+    def test_odd_provenance_does_not_break_the_page(self, world):
+        from tfworker_console import db
+
+        with world.sessions() as session:
+            for row in session.query(db.Plan).all():
+                body = dict(row.body)
+                body["provenance"] = {"labels": {"n": 1}, "repository": "x"}
+                row.body = body
+            session.commit()
+        run = world.run()
+        assert run.labels == {"n": "1"} and run.commit is None
+
+
+class TestPreviewApi:
+    def test_preview_then_send_exactly_that(self, world, client):  # noqa: F811
+        preview = client.get("/api/v1/runs/run-1/replan/preview").json()
+        assert preview["expected"] == 3 and preview["skipped"] == []
+        assert preview["broken"] == []
+        done = client.post(
+            "/api/v1/runs/run-1/replan",
+            json={
+                "expected": preview["expected"],
+                "digest": preview["digest"],
+                "new_run_id": preview["new_run_id"],
+            },
+        )
+        assert done.status_code == 200, done.text
+        bodies = received(world.sqs, world.plan_url)
+        assert {b["data"]["run_id"] for b in bodies} == {preview["new_run_id"]}
+
+    def test_preview_lists_skipped_plans(self, world, client):  # noqa: F811
+        preview = client.get("/api/v1/runs/run-1/apply/preview").json()
+        assert [p["plan_id"] for p in preview["send"]] == ["p-east-net", "p-west-net"]
+        (skipped,) = preview["skipped"]
+        assert skipped["plan_id"] == "p-east-dns" and "stale" in skipped["reason"]
+        assert client.get("/api/v1/runs/run-1/destroy/preview").status_code == 404
+        assert client.get("/api/v1/runs/nope/apply/preview").status_code == 404

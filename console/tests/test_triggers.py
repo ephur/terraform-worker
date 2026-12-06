@@ -543,7 +543,8 @@ class TestApply:
         world.add_plan(manifest())
         world.reconcile()
         world.send(action="plan")
-        world.send(action="plan")
+        refused(lambda: world.send(action="plan"), 409, "asked for this re-plan")
+        world.send(action="plan", now=NOW + HOUR)
         messages = sqs.receive_message(
             QueueUrl=url, AttributeNames=["All"], MaxNumberOfMessages=10
         )["Messages"]
@@ -768,8 +769,8 @@ class TestScreens:
         ],
     )
     def test_apply_blocked_reasons(self, fields, why):
-        from tfworker_console.queries import PlanView
         from tfworker_console.api import _apply_blocked
+        from tfworker_console.queries import PlanView
 
         values = dict(
             store="prod",

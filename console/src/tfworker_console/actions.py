@@ -21,8 +21,10 @@ the dead holder's lease object. State is read only to re-check a plan.
 Every attempt is audited: done, unchanged, refused, forbidden or failed.
 """
 
+import hashlib
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Callable, Dict, List, Optional, Tuple
@@ -59,6 +61,9 @@ CLIENT_ERRORS = (
 TEXT = 2048
 # a second apply of the same plan inside this window is held back
 RESEND_AFTER = timedelta(minutes=15)
+# failed sends of a batch named in its outcome; the audit log has them all
+FAILURES_SHOWN = 3
+ULID = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")
 
 
 class ActionError(Exception):
@@ -476,14 +481,19 @@ class Actions:
         url_for: Callable[[str, str], Optional[str]],
         expected: int,
         reason: str = "",
+        digest: Optional[str] = None,
+        new_run_id: Optional[str] = None,
     ) -> ActionResult:
         """
         Send a trigger for each of `plans` that passes its checks, each sent
         and audited on its own. Nothing is sent when any message can't be
-        rendered, or when the number that would be sent is not `expected`,
-        the number the caller confirmed.
+        rendered, when the number that would be sent is not `expected`, or,
+        given the `digest` of a preview, when the plans that would be sent
+        are not the ones previewed. Re-plans use `new_run_id` when given.
         """
-        batch = self._batch(principal, plans, action, now, url_for, project=True)
+        batch = self._batch(
+            principal, plans, action, now, url_for, project=True, new_run_id=new_run_id
+        )
         label = triggers.LABELS[action].lower()
         if batch.broken:
             first = batch.broken[0]
@@ -499,6 +509,11 @@ class Actions:
                 f"{len(batch.ready)} plans can be sent a {label} now, not the "
                 f"{expected} confirmed; nothing was sent, so review them again"
             )
+        if digest is not None and digest != batch.digest:
+            raise Refused(
+                f"the plans that can be sent a {label} now are not the ones "
+                "confirmed; nothing was sent, so review them again"
+            )
         sent, failed = [], []
         for check in batch.ready:
             try:
@@ -511,9 +526,10 @@ class Actions:
                     lambda check=check: self._send(check),
                 )
                 sent.append(check)
-            except ActionError as e:
+            except (ActionError, SQLAlchemyError) as e:
+                why = str(e) if isinstance(e, ActionError) else describe(e)
                 failed.append(
-                    f"{check.target.definition} in {check.target.deployment}: {e}"
+                    f"{check.target.definition} in {check.target.deployment}: {why}"
                 )
         detail = f"{label} requested for {len(sent)} of {len(batch.ready)} plans"
         if action == "plan":
@@ -521,15 +537,26 @@ class Actions:
         if batch.skipped:
             detail += f"; {len(batch.skipped)} skipped"
         if failed:
-            detail += "; failed: " + "; ".join(failed)
+            shown = failed[:FAILURES_SHOWN]
+            detail += f"; {len(failed)} failed: " + "; ".join(shown)
+            if len(failed) > len(shown):
+                detail += f"; and {len(failed) - len(shown)} more"
+            detail += "; see the audit log"
         if not sent:
             raise Failed(detail)
-        return ActionResult(f"{triggers.VERBS[action]}-all", "done", detail)
+        return ActionResult(
+            f"{triggers.VERBS[action]}-all", "partial" if failed else "done", detail
+        )
 
-    def _batch(self, principal, plans, action, now, url_for, project):
+    def _batch(self, principal, plans, action, now, url_for, project, new_run_id=None):
         if action not in triggers.ACTIONS:
             raise NotFound(f"no trigger named {action}")
-        new_run_id = new_ulid() if action == "plan" else None
+        if action == "plan":
+            new_run_id = new_run_id or new_ulid()
+            if not ULID.match(new_run_id):
+                raise Invalid(f"{new_run_id} is not a run id")
+        else:
+            new_run_id = None
         checks = []
         for store, plan_id in plans:
             try:
@@ -646,6 +673,9 @@ class Actions:
         manifest = found[0]
         if action == "apply":
             self._check_apply(client, config, plans, target, manifest, now, project)
+        recent = self._recent(target, action, now)
+        if recent:
+            raise Refused(recent)
         return spec, manifest
 
     def _check_apply(self, client, config, plans, target, manifest, now, project):
@@ -664,9 +694,6 @@ class Actions:
         verdict = self._verdict(client, config, target, manifest, now)
         if verdict is not None:
             raise Refused(f"the plan is {verdict[0]}: {verdict[1]}")
-        recent = self._recent_apply(target, now)
-        if recent:
-            raise Refused(recent)
 
     @staticmethod
     def _newer_pending(plans, target, manifest, now) -> Optional[str]:
@@ -687,13 +714,13 @@ class Actions:
             newer.append(other)
         return max(newer, key=lambda m: m.created_at).plan_id if newer else None
 
-    def _recent_apply(self, target, now) -> Optional[str]:
-        """Why a second apply of the same plan is held back, if it was asked for recently."""
+    def _recent(self, target, action, now) -> Optional[str]:
+        """Why a second apply or re-plan of the same plan is held back, if one was sent recently."""
         with self.sessions() as session:
             entry_id = session.scalar(
                 select(db.AuditEntry.id)
                 .where(
-                    db.AuditEntry.action == "plan.apply",
+                    db.AuditEntry.action == f"plan.{triggers.VERBS[action]}",
                     db.AuditEntry.outcome == "done",
                     db.AuditEntry.store == target.store,
                     db.AuditEntry.target == target.target,
@@ -706,7 +733,8 @@ class Actions:
         if not entry:
             return None
         return (
-            f"{entry.actor} asked for this apply at {entry.at:%Y-%m-%d %H:%M} UTC; "
+            f"{entry.actor} asked for this {triggers.LABELS[action].lower()} at "
+            f"{entry.at:%Y-%m-%d %H:%M} UTC; "
             "wait for that run, or try again after "
             f"{int(RESEND_AFTER.total_seconds() // 60)} minutes"
         )
@@ -839,6 +867,12 @@ class BatchCheck:
     @property
     def broken(self) -> List[TriggerCheck]:
         return [c for c in self.checks if c.broken]
+
+    @property
+    def digest(self) -> str:
+        """Names the set of plans that would be sent, to confirm exactly those."""
+        keys = sorted(f"{c.target.store}\n{c.target.target}" for c in self.ready)
+        return hashlib.sha256("\n\n".join(keys).encode()).hexdigest()[:20]
 
 
 def trigger_context(
