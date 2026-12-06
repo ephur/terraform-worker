@@ -520,3 +520,34 @@ class TestPreviewApi:
         assert skipped["plan_id"] == "p-east-dns" and "stale" in skipped["reason"]
         assert client.get("/api/v1/runs/run-1/destroy/preview").status_code == 404
         assert client.get("/api/v1/runs/nope/apply/preview").status_code == 404
+
+
+class TestBulkColumns:
+    def preview(self, *bodies):
+        from types import SimpleNamespace
+
+        from tfworker_console.web import bulk_preview
+
+        ready = [
+            SimpleNamespace(message=SimpleNamespace(body=b, event_id=b.get("id")))
+            for b in bodies
+        ]
+        return bulk_preview(SimpleNamespace(ready=ready))
+
+    def test_every_field_is_a_column_and_differing_ones_shown(self):
+        found = self.preview(
+            {"id": "e1", "data": {"a": 1, "b": "x"}},
+            {"id": "e2", "data": {"a": 2, "b": "x", "c": "<b>"}},
+        )
+        assert found["columns"] == [
+            {"path": "id", "differs": True, "shown": False},
+            {"path": "data.a", "differs": True, "shown": True},
+            {"path": "data.b", "differs": False, "shown": False},
+            {"path": "data.c", "differs": True, "shown": True},
+        ]
+        assert "data.c" not in found["rows"][0]["fields"]
+        assert found["rows"][1]["fields"]["data.c"] == "<b>"
+
+    def test_no_messages(self):
+        found = self.preview()
+        assert found["columns"] == [] and found["rows"] == []

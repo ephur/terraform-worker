@@ -35,58 +35,80 @@
 })();
 
 // A bulk preview's column picker: every message field can be a column, those
-// that differ are shown by default, and the choice is kept in this browser.
+// that differ are shown by default, and the fields ticked or unticked against
+// that default are kept in this browser.
 (function () {
   if (window.tfworkerColumns) return;
   window.tfworkerColumns = true;
   var KEY = "tfworker.bulk.columns";
+  function set(list) {
+    var found = Object.create(null);
+    (list || []).forEach(function (p) { if (typeof p === "string") found[p] = true; });
+    return found;
+  }
   function saved() {
     try {
-      var list = JSON.parse(localStorage.getItem(KEY));
-      return Array.isArray(list) ? list : null;
+      var choice = JSON.parse(localStorage.getItem(KEY));
+      return choice && typeof choice === "object" && !Array.isArray(choice)
+        ? { added: set(choice.added), removed: set(choice.removed) }
+        : { added: set(), removed: set() };
     } catch (e) {
-      return null;
+      return { added: set(), removed: set() };
     }
   }
-  function save(list) {
+  function save(choice) {
     try {
-      if (list === null) localStorage.removeItem(KEY);
-      else localStorage.setItem(KEY, JSON.stringify(list));
+      localStorage.setItem(KEY, JSON.stringify({
+        added: Object.keys(choice.added), removed: Object.keys(choice.removed)
+      }));
     } catch (e) { /* storage can be off; the choice then lasts this page */ }
   }
   function setup(picker) {
-    var table = picker.parentNode.nextElementSibling.querySelector("table");
+    if (picker.hasAttribute("data-ready")) return;
+    picker.setAttribute("data-ready", "");
+    var table = picker.closest(".bulk-tools").nextElementSibling.querySelector("table");
     var boxes = Array.prototype.slice.call(picker.querySelectorAll("input[type=checkbox]"));
     var count = picker.querySelector("[data-colcount]");
-    function show(paths) {
-      var on = {};
-      paths.forEach(function (p) { on[p] = true; });
-      boxes.forEach(function (b) { b.checked = !!on[b.value]; });
-      table.querySelectorAll("[data-col]").forEach(function (cell) {
-        cell.hidden = !on[cell.getAttribute("data-col")];
+    var heads = Array.prototype.slice.call(table.tHead.rows[0].cells);
+    function show() {
+      var choice = saved(), shown = 0;
+      boxes.forEach(function (b) {
+        var path = b.value, on = b.hasAttribute("data-default");
+        if (choice.added[path]) on = true;
+        if (choice.removed[path]) on = false;
+        b.checked = on;
+        if (on) shown += 1;
+        heads.forEach(function (th, index) {
+          if (th.getAttribute("data-col") !== path) return;
+          th.hidden = !on;
+          if (!on) th.removeAttribute("aria-sort");
+          Array.prototype.forEach.call(table.tBodies[0].rows, function (row) {
+            if (row.cells[index]) row.cells[index].hidden = !on;
+          });
+        });
       });
-      count.textContent = String(paths.filter(function (p) {
-        return boxes.some(function (b) { return b.value === p; });
-      }).length);
+      count.textContent = String(shown);
     }
-    function defaults() {
-      return boxes.filter(function (b) { return b.hasAttribute("data-default"); })
-        .map(function (b) { return b.value; });
-    }
-    var stored = saved();
-    var known = stored && stored.filter(function (p) {
-      return boxes.some(function (b) { return b.value === p; });
-    });
-    show(known && known.length ? known : defaults());
+    show();
     picker.addEventListener("change", function (event) {
-      if (event.target.type !== "checkbox") return;
-      var paths = boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
-      save(paths);
-      show(paths);
+      var box = event.target;
+      if (box.type !== "checkbox") return;
+      var choice = saved(), path = box.value, byDefault = box.hasAttribute("data-default");
+      delete choice.added[path];
+      delete choice.removed[path];
+      if (box.checked && !byDefault) choice.added[path] = true;
+      if (!box.checked && byDefault) choice.removed[path] = true;
+      save(choice);
+      show();
     });
     picker.querySelector("[data-colreset]").addEventListener("click", function () {
-      save(null);
-      show(defaults());
+      var choice = saved();
+      boxes.forEach(function (b) {
+        delete choice.added[b.value];
+        delete choice.removed[b.value];
+      });
+      save(choice);
+      show();
     });
     picker.querySelector("[data-colfilter]").addEventListener("input", function (event) {
       var needle = event.target.value.trim().toLowerCase();
@@ -94,11 +116,24 @@
         b.parentNode.hidden = needle !== "" && b.value.toLowerCase().indexOf(needle) < 0;
       });
     });
+    picker.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape" || !picker.open) return;
+      picker.open = false;
+      picker.querySelector("summary").focus();
+    });
+    var note = picker.closest(".bulk-tools").parentNode.querySelector("[data-colnote]");
+    if (note) note.hidden = true;
     picker.hidden = false;
   }
-  function start() {
-    document.querySelectorAll("[data-colpick]").forEach(setup);
+  function start(root) {
+    (root || document).querySelectorAll("[data-colpick]").forEach(setup);
   }
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  document.addEventListener("htmx:load", function (event) { start(event.target); });
+  document.addEventListener("click", function (event) {
+    document.querySelectorAll("[data-colpick][open]").forEach(function (picker) {
+      if (!picker.contains(event.target)) picker.open = false;
+    });
+  });
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { start(); });
   else start();
 })();

@@ -8,8 +8,10 @@
       <div class="colpick-menu">
         <div class="colpick-head"><b>Show columns</b><button type="button" class="linklike" data-colreset>Reset to differing fields</button></div>
         <input type="search" placeholder="Filter fields" aria-label="Filter fields" data-colfilter>
+        <div role="group" aria-label="Columns to show">
         {% for c in bulk.columns %}<label><input type="checkbox" value="{{ c.path }}"{% if c.shown %} checked data-default{% endif %}><span class="mono">{{ c.path }}</span><span class="muted">{{ 'differs' if c.differs else 'same in all' }}</span></label>
-        {% endfor %}<p class="hint">Saved in this browser only.</p>
+        {% endfor %}</div>
+        <p class="hint">Saved in this browser only.</p>
       </div>
     </details>
   </div>
@@ -23,9 +25,10 @@
     {% for row in bulk.rows %}{% set t = row.check.target %}
     <tr>
       <td data-v='{{ t.target | tojson }}'><a class="mono" href="{{ link('/plans/' ~ (t.store | urlencode) ~ '/' ~ (t.target | urlencode)) }}">{{ t.target }}</a><br><span class="muted" style="font-size: 12px">{{ t.definition }} in {{ t.deployment }}</span></td>
-      {% for c in bulk.columns %}{% set v = row.fields.get(c.path) %}<td class="mono" data-col="{{ c.path }}"{% if not c.shown %} hidden{% endif %}{% if v is not none %} data-v='{{ v | tojson }}'{% endif %}>{% if v is none %}<span class="muted">-</span>{% else %}{{ v }}{% endif %}</td>{% endfor %}
+      {% for c in bulk.columns %}{% set v = row.fields.get(c.path) %}<td class="mono"{% if not c.shown %} hidden{% endif %}{% if v is not none %} data-v='{{ v | tojson }}'{% endif %}>{% if v is none %}<span class="muted">-</span>{% else %}{{ v }}{% endif %}</td>{% endfor %}
       <td><details><summary class="muted" style="cursor: pointer; font-size: 12px">Full message</summary><pre>{{ row.text }}</pre></details></td>
     </tr>
     {% endfor %}
     </tbody>
   </table></div>
+  {% set quiet = bulk.columns | selectattr('differs') | rejectattr('shown') | list %}{% if quiet %}<p class="hint" data-colnote>Also different in each message: {% for c in quiet %}<span class="mono">{{ c.path }}</span>{{ ', ' if not loop.last }}{% endfor %}.</p>{% endif %}
