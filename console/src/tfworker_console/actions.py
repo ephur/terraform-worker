@@ -581,8 +581,6 @@ class Actions:
             raise Failed(f"the message could not be sent: {_describe(e)}") from e
         label = triggers.LABELS[action].lower()
         detail = f"{label} requested for {target.definition} in {target.deployment}"
-        if action == "plan":
-            detail += f" as run {new_run_id}"
         return ActionResult(
             triggers.VERBS[action],
             "done",

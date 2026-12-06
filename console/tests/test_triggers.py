@@ -197,9 +197,7 @@ class TestRender:
     def test_the_defaults_use_every_variable(self, action):
         text = json.dumps(triggers.DEFAULT_MESSAGES[action])
         used = {name for name in triggers.VARIABLES if "{{ " + name + " }}" in text}
-        expected = set(triggers.VARIABLES) - {"action"}
-        if action == "apply":
-            expected -= {"new_run_id"}
+        expected = set(triggers.VARIABLES) - {"action", "new_run_id"}
         assert used == expected
 
     def test_group_id_must_render(self):
@@ -574,12 +572,11 @@ class TestReplan:
         world.state(serial=9)
         world.reconcile()
         result = world.send(action="plan")
-        assert "as run" in result.message
+        assert "as run" not in result.message
         (body,) = received(world.sqs, world.plan_url)
         assert body["type"] == "io.tfworker.plan.requested.v1"
         data = body["data"]
-        assert data["run_id"] != "run-1" and len(data["run_id"]) == 26
-        assert data["source_run_id"] == "run-1"
+        assert data["run_id"] == "run-1"
         assert data["source_plan_id"] == "plan-1"
         assert data["labels"] == {"origin": "ci"}
         assert data["metadata"] == {"pipeline": "4821", "attempt": 2}
