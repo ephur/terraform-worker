@@ -99,6 +99,7 @@ DEFAULT_MESSAGES: Dict[str, Dict[str, Any]] = {
     },
 }
 
+# configured messages are test-rendered with these values when the stores file loads
 SAMPLE_CONTEXT: Dict[str, Any] = {
     "action": "apply",
     "deployment": "prod",
