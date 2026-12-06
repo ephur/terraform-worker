@@ -1,6 +1,6 @@
 # Screens and API
 
-Each screen has the same data as JSON under `/api/v1`, with the OpenAPI description at `/docs`. Every view takes `store` and `deployment` query parameters, repeatable, to narrow it, and `group` to scope it to [deployment groups](groups.md). The pickers at the top of each screen set them.
+Most screens have the same data as JSON under `/api/v1` (the API column), with the OpenAPI description at `/docs`. Every view takes `store` and `deployment` query parameters, repeatable, to narrow it, and `group` to scope it to [deployment groups](groups.md). The pickers at the top of each screen set them.
 
 `definitions` narrows every view to definitions whose name matches a regular expression ([RE2 syntax](https://github.com/google/re2/wiki/Syntax), matched anywhere in the name, case-sensitive, up to 200 characters), such as `^net` or `dns|vpc`. RE2 runs in linear time, so no pattern can stall the console; it has no backreferences or lookarounds. Type it in the Definitions field beside the pickers. It follows navigation like the pickers and shows in the filter bar. On the screens, a pattern that doesn't compile matches nothing and the filter bar shows why; the API answers 422. Deployments and runs are kept when they hold a matching definition.
 
@@ -12,7 +12,7 @@ Each screen has the same data as JSON under `/api/v1`, with the OpenAPI descript
 | `/plans/{store}/{plan_id}` | `GET /api/v1/plans/{store}/{plan_id}` | one plan: the resources it changes grouped by action (replace, delete, update, create, import), the names and actions of the outputs it changes (never their values), its base serial and last re-check, the modules it was made with, kept apart from its resources (from the run record for manifests written before the worker recorded them), how its apply ended, provenance, history, and its sibling plans |
 | `/locks` | `GET /api/v1/locks` | held locks, `live` or `stale` |
 | `/runs` | `GET /api/v1/runs`, `GET /api/v1/runs/{store}/{record_id}` | run records, and the full record |
-| `/runs/{run_id}` | `GET /api/v1/runs/{run_id}/apply/preview`, `.../replan/preview` | the plans a run id made across deployments and stores, with the labels and metadata recorded with them, and [Apply all current and Re-plan all](actions.md#a-whole-run) |
+| `/runs/{run_id}` | — | the plans a run id made across deployments and stores, with the labels and metadata recorded with them, and [Apply all current and Re-plan all](actions.md#a-whole-run) |
 | `/audit` | `GET /api/v1/audit` | [plan and lock actions](actions.md#audit-log), newest first |
 
 Several runs can each leave a pending plan for the same definition against the same state. These are siblings: any one of them can be applied, and applying it makes the worker mark the rest stale. The screens badge each plan with its sibling count, and list a definition's pending plans together. Plans show resource addresses and actions only; the worker records no attribute values. Module sources are a record of what a plan or run used, not a health signal: modules can track branches, so only a plan with changes says a definition differs from its configuration.
