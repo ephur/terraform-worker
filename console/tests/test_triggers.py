@@ -83,7 +83,7 @@ class TestMerge:
             ({"message_group_id": "{% if %}"}, "message_group_id|if"),
             ({"bogus": 1}, "bogus|extra"),
             ({"message": {"when": __import__("datetime").date(2026, 1, 1)}}, "JSON"),
-            ({"message": {"n": float("nan")}}, "JSON number"),
+            ({"message": {"n": float("nan")}}, "is not JSON"),
             ({"credentials": {"role_arn": "a", "profile": "b"}}, "not both"),
         ],
     )
