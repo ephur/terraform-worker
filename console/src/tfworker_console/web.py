@@ -639,7 +639,10 @@ def audit_page(
 
 @router.get("/static/sort.js", include_in_schema=False)
 def sort_script():
-    """Sorts a table by a column heading's button; no data leaves the page."""
+    """
+    Sorts a table by a column heading's button and picks a bulk preview's
+    columns, kept in the browser; no data leaves the page.
+    """
     return Response(
         SORT_SCRIPT,
         media_type="text/javascript",
@@ -695,22 +698,26 @@ def _count_by(items) -> dict:
 def bulk_preview(batch) -> dict:
     """
     What a bulk confirm page shows of a batch's messages: the fields they
-    share, then one row per message with the fields that differ as columns.
+    share, then one row per message with every field as a column, those that
+    differ shown until the column picker says otherwise.
     """
     sendable = batch.ready
     common, varying = triggers.shared([c.message.body for c in sendable])
-    cols = triggers.columns([c.message for c in sendable], varying)
+    shown = set(triggers.columns([c.message for c in sendable], varying))
+    rows = [
+        {
+            "check": c,
+            "fields": triggers.fields(c.message.body),
+            "text": json.dumps(c.message.body, indent=2, ensure_ascii=False),
+        }
+        for c in sendable
+    ]
+    paths = list(dict.fromkeys(p for row in rows for p in row["fields"]))
     return {
-        "rows": [
-            {
-                "check": c,
-                "fields": triggers.fields(c.message.body),
-                "text": json.dumps(c.message.body, indent=2, ensure_ascii=False),
-            }
-            for c in sendable
+        "rows": rows,
+        "columns": [
+            {"path": p, "differs": p in varying, "shown": p in shown} for p in paths
         ],
-        "columns": cols,
-        "hidden": [p for p in varying if p not in cols],
         "common_text": common is not None
         and json.dumps(common, indent=2, ensure_ascii=False),
     }
