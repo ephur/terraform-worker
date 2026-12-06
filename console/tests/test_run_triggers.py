@@ -294,13 +294,16 @@ class TestScreens:
         assert triggers.PER_MESSAGE in confirm
         assert 'Type <span class="mono">apply 2</span> to confirm' in confirm
         assert '<span class="mono">dns</span> in east: the plan is stale' in confirm
-        assert "Also different in each message" in confirm
+        assert "data-colpick hidden" in confirm
+        assert 'type="checkbox" value="data.deployment" checked data-default' in confirm
+        # each message's own event id differs but is left to the picker
+        assert 'data-col="id" hidden' in confirm
         assert '<script src="/static/sort.js" defer></script>' in confirm
         assert "data-sort>deployment</button>" in confirm
         assert "data-v='\"west\"'" in confirm
         script = client.get("/static/sort.js")
         assert script.headers["content-type"].startswith("text/javascript")
-        assert "data-sort" in script.text
+        assert "data-sort" in script.text and "tfworker.bulk.columns" in script.text
         digest = re.search(r'name="digest" value="(\w+)"', confirm).group(1)
         wrong = client.post(
             "/runs/run-1/apply",

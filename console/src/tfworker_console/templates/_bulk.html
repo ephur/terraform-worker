@@ -1,20 +1,31 @@
-{# A batch's messages: the fields they share, then one row per message, sortable by column with /static/sort.js. Needs bulk (web.bulk_preview) and n. #}
+{# A batch's messages: the fields they share, then one row per message, sortable by column and with columns picked by /static/sort.js. Needs bulk (web.bulk_preview) and n. #}
   <div class="card-head" style="margin: 0"><span class="muted" style="font-size: 12px">Same in all {{ n }} message{{ '' if n == 1 else 's' }}</span><span class="muted" style="font-size: 12px">rendered just now, nothing sent yet</span></div>
   <pre>{{ bulk.common_text }}</pre>
+  <div class="bulk-tools">
+    <span class="muted" style="font-size: 12px">One row per message. Click a heading to sort, again to reverse.</span>
+    <details class="colpick" data-colpick hidden>
+      <summary class="btn btn-sm">Columns (<span data-colcount>{{ bulk.columns | selectattr('shown') | list | length }}</span>)</summary>
+      <div class="colpick-menu">
+        <div class="colpick-head"><b>Show columns</b><button type="button" class="linklike" data-colreset>Reset to differing fields</button></div>
+        <input type="search" placeholder="Filter fields" aria-label="Filter fields" data-colfilter>
+        {% for c in bulk.columns %}<label><input type="checkbox" value="{{ c.path }}"{% if c.shown %} checked data-default{% endif %}><span class="mono">{{ c.path }}</span><span class="muted">{{ 'differs' if c.differs else 'same in all' }}</span></label>
+        {% endfor %}<p class="hint">Saved in this browser only.</p>
+      </div>
+    </details>
+  </div>
   <div class="table-card bulk"><table>
     <thead><tr>
       <th><button class="sort" type="button" data-sort>Plan</button></th>
-      {% for c in bulk.columns %}<th><button class="sort" type="button" data-sort>{{ c[5:] if c.startswith('data.') else c }}</button></th>{% endfor %}
+      {% for c in bulk.columns %}<th data-col="{{ c.path }}"{% if not c.shown %} hidden{% endif %}><button class="sort" type="button" data-sort>{{ c.path[5:] if c.path.startswith('data.') else c.path }}</button></th>{% endfor %}
       <th><span class="sr-only">Message</span></th>
     </tr></thead>
     <tbody>
     {% for row in bulk.rows %}{% set t = row.check.target %}
     <tr>
       <td data-v='{{ t.target | tojson }}'><a class="mono" href="{{ link('/plans/' ~ (t.store | urlencode) ~ '/' ~ (t.target | urlencode)) }}">{{ t.target }}</a><br><span class="muted" style="font-size: 12px">{{ t.definition }} in {{ t.deployment }}</span></td>
-      {% for c in bulk.columns %}{% set v = row.fields.get(c) %}<td class="mono"{% if v is not none %} data-v='{{ v | tojson }}'{% endif %}>{% if v is none %}<span class="muted">-</span>{% else %}{{ v }}{% endif %}</td>{% endfor %}
+      {% for c in bulk.columns %}{% set v = row.fields.get(c.path) %}<td class="mono" data-col="{{ c.path }}"{% if not c.shown %} hidden{% endif %}{% if v is not none %} data-v='{{ v | tojson }}'{% endif %}>{% if v is none %}<span class="muted">-</span>{% else %}{{ v }}{% endif %}</td>{% endfor %}
       <td><details><summary class="muted" style="cursor: pointer; font-size: 12px">Full message</summary><pre>{{ row.text }}</pre></details></td>
     </tr>
     {% endfor %}
     </tbody>
   </table></div>
-  {% if bulk.hidden %}<p class="hint">Also different in each message: {% for h in bulk.hidden %}<span class="mono">{{ h }}</span>{{ ', ' if not loop.last }}{% endfor %}.</p>{% endif %}
