@@ -17,12 +17,16 @@ from tfworker.util.duration import format_duration
 from . import db, queries, triggers
 from .actions import ActionError
 from .api import (
+    _filter_text,
     _plan_url,
     get_now,
     get_scope,
     get_session,
+    plan_filters,
     run_candidates,
     run_preview,
+    set_candidates,
+    set_preview,
     stale_after,
     trigger_why,
     whole_run,
@@ -386,6 +390,32 @@ def plans_page(
             "outputs_only": outputs_only,
         },
         notice=request.session.pop("notice", None),
+        bulk_counts=_bulk_counts(
+            request,
+            lambda: queries.plan_set(
+                session,
+                scope,
+                now,
+                status,
+                q.strip(),
+                siblings,
+                deletes,
+                over_ttl,
+                local_modules,
+                outputs_only,
+            ),
+        ),
+        bulk_args=_plan_args(
+            plan_filters(
+                status or "all",
+                q,
+                siblings,
+                deletes,
+                over_ttl,
+                local_modules,
+                outputs_only,
+            )
+        ),
         shown=shown,
         plans=shown.plans,
         first=start + 1,
@@ -759,6 +789,155 @@ def run_trigger(
         )
 
     return _act(request, page, act)
+
+
+def _plan_args(filters: dict) -> dict:
+    """The plans list's query string for these filters."""
+    status = filters["status"]
+    args = {"status": "all" if status is None else status}
+    if args["status"] == "pending":
+        args = {}
+    args.update({k: "true" for k, v in filters.items() if v is True})
+    if filters["q"]:
+        args["q"] = filters["q"]
+    return args
+
+
+def _bulk_counts(request: Request, matches) -> Optional[dict]:
+    """
+    How many of a filtered screen's matches each bulk trigger would send,
+    or None when no store has triggers.
+    """
+    actions = request.app.state.actions
+    if actions is None or not any(
+        store.triggers.spec(action) is not None
+        for store in actions.stores.values()
+        for action in triggers.ACTIONS
+    ):
+        return None
+    principal = getattr(request.state, "principal", None)
+    plans = matches()
+    counts = {
+        action: len(set_candidates(actions, principal, plans, action)[0])
+        for action in triggers.ACTIONS
+    }
+    counts["total"] = plans.total
+    counts["truncated"] = plans.truncated
+    return counts
+
+
+def _bulk_page(request, session, scope, now, plans, verb, **page):
+    """The confirm page of a bulk trigger over a filtered screen's matches."""
+    action = triggers.BY_VERB.get(verb)
+    if action is None or request.app.state.actions is None:
+        raise HTTPException(404, f"no bulk action {verb}")
+    batch, skipped = set_preview(request, plans, action, now)
+    return _render(
+        request,
+        "bulk_trigger.html",
+        session,
+        scope,
+        plans=plans,
+        limit=queries.BULK_LIMIT,
+        batch=batch,
+        bulk=bulk_preview(batch),
+        skipped=skipped,
+        touched_groups=sorted({c.target.group for c in batch.ready}),
+        label=triggers.LABELS[action],
+        verb=verb,
+        action=action,
+        phrase=f"{verb} {len(batch.ready)}",
+        **page,
+    )
+
+
+def _bulk_send(request, plans, verb, form, now, back, what):
+    action = triggers.BY_VERB.get(verb)
+    if action is None:
+        raise HTTPException(404, f"no bulk action {verb}")
+
+    def act(actions):
+        expected = form["expected"]
+        if " ".join(form["confirm"].split()) != f"{verb} {expected}":
+            raise ActionError(f"type {verb} {expected} to confirm")
+        if plans.truncated:
+            raise ActionError(
+                f"more than {queries.BULK_LIMIT} matches; narrow the filters"
+            )
+        ready, _ = set_candidates(actions, request.state.principal, plans, action)
+        return actions.trigger_batch(
+            request.state.principal,
+            [(i.plan.store, i.plan.plan_id) for i in ready],
+            action,
+            now,
+            lambda store, plan_id: _plan_url(request, store, plan_id),
+            expected,
+            f"{triggers.LABELS[action].lower()} all {what}",
+            digest=form["digest"] or None,
+            new_run_id=form["new_run_id"] or None,
+        )
+
+    return _act(request, back, act)
+
+
+def _bulk_form(
+    expected: int = Form(0),
+    confirm: str = Form(""),
+    digest: str = Form("", max_length=64),
+    new_run_id: str = Form("", max_length=64),
+) -> dict:
+    return dict(
+        expected=expected, confirm=confirm, digest=digest, new_run_id=new_run_id
+    )
+
+
+@router.get("/bulk/plans/{verb}", response_class=HTMLResponse)
+def plans_trigger_page(
+    verb: str,
+    request: Request,
+    filters: dict = Depends(plan_filters),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    """Confirm Apply all or Re-plan all over every plan the plans list matches."""
+    args = _plan_args(filters)
+    return _bulk_page(
+        request,
+        session,
+        scope,
+        now,
+        queries.plan_set(session, scope, now, **filters),
+        verb,
+        source="plans",
+        back="/plans",
+        args=args,
+        filter_text=_filter_text(scope, **filters),
+    )
+
+
+@router.post("/bulk/plans/{verb}", response_class=HTMLResponse)
+def plans_trigger(
+    verb: str,
+    request: Request,
+    filters: dict = Depends(plan_filters),
+    form: dict = Depends(_bulk_form),
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    plans = queries.plan_set(session, scope, now, **filters)
+    # the sends write the audit log, which a reader left open would block
+    session.close()
+    return _bulk_send(
+        request,
+        plans,
+        verb,
+        form,
+        now,
+        "/plans",
+        f"matching plans ({_filter_text(scope, **filters)})",
+    )
 
 
 @router.get("/runs", response_class=HTMLResponse)

@@ -66,9 +66,11 @@ The API mirrors this. `GET /api/v1/runs/{run_id}/apply/preview` (or `.../replan/
 
 ### Everything a filter matches
 
-`GET /api/v1/bulk/plans/{apply|replan}/preview` and `POST /api/v1/bulk/plans/{apply|replan}` act on every plan the plans list's filters match, every page of it: the same query parameters as `GET /api/v1/plans` (status, the toggles such as `outputs_only`, and search), within the current scope, taking the same body as a run's. Each definition gets one message, from its newest plan that can be sent; its other plans are skipped with why, and an older sibling is skipped for apply as superseded.
+The plans list offers the same two actions over everything its filters match, every page of it, not just what is on screen: **Apply all matching** and **Re-plan all matching** cover every plan the status, toggles (such as "Outputs only") and search match, within the current scope. Each definition gets one message, from its newest plan that can be sent; its other plans are skipped with why, and an older sibling is skipped for apply as superseded. The buttons show only when a store has triggers configured.
 
-Unlike a run, the scope filters (store, deployment, group, definitions) apply here: they are part of what you filtered. One bulk action covers at most 250 matches; with more, narrow the filters. The checks, digest and per-message audit are the same as for a run, and the audit reason names the filters, such as `apply all matching plans (status=pending, outputs_only, deployment=east)`, scope included.
+The API is `GET /api/v1/bulk/plans/{apply|replan}/preview` and `POST /api/v1/bulk/plans/{apply|replan}`, with the plans list's query parameters and the same body as a run's.
+
+Unlike a run, the scope filters (store, deployment, group, definitions) apply here: they are part of what you filtered. One bulk action covers at most 250 matches; with more, narrow the filters. The confirmation, checks, `apply N` confirm, digest and per-message audit are the same as for a run, and the audit reason names the filters, such as `apply all matching plans (status=pending, outputs_only, deployment=east)`, scope included.
 
 Who may send is decided by one check, given the user, the action, and the plan's store, deployment, definition and group. Today it allows the operator role on the plan's group.
 

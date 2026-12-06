@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% set what = 'definitions Fleet matches' if source == 'fleet' else 'plans the list matches' %}
+{% block title %}{{ label }} all {{ what }} · tfworker console{% endblock %}
+{% block content %}<script src="/static/sort.js" defer></script>{% set n = bulk.rows | length %}{% set back_href = link(back, **args) %}
+<div class="page-head"><div><nav class="crumbs" aria-label="Breadcrumb"><a href="{{ back_href }}">{{ 'Fleet' if source == 'fleet' else 'Plans' }}</a> / {{ label | lower }} all matching</nav></div></div>
+<section class="card confirm wide" aria-labelledby="confirm-title">
+  {% if action == 'apply' %}
+  <h1 id="confirm-title" style="font-size: 20px">Apply {{ n }} plan{{ '' if n == 1 else 's' }} for the {{ what }}?</h1>
+  <p class="hint">Filters: <span class="mono">{{ filter_text }}</span>{% if scope_query %}, within the current scope{% endif %}. Every match was checked just now, including those on other pages. One message per definition{% if source == 'fleet' %}, for its newest current pending plan{% endif %}; the worker checks each plan again before applying it.</p>
+  {% else %}
+  <h1 id="confirm-title" style="font-size: 20px">Re-plan {{ n }} definition{{ '' if n == 1 else 's' }} for the {{ what }}?</h1>
+  <p class="hint">Filters: <span class="mono">{{ filter_text }}</span>{% if scope_query %}, within the current scope{% endif %}. One message per definition, each asking for a new plan made with the inputs recorded on its newest matching plan. They share the new run id <span class="mono">{{ batch.new_run_id }}</span>, so the new plans appear together on one run page.</p>
+  {% endif %}
+  {% if plans.truncated %}
+  <p class="notice bad" role="alert">The filters match {{ plans.total }}, more than the {{ limit }} one bulk action can cover. Narrow them and try again.</p>
+  {% elif batch.broken %}
+  <p class="notice bad" role="alert">{{ batch.broken | length }} message{{ '' if batch.broken | length == 1 else 's' }} can't be rendered, so nothing can be sent. {{ batch.broken[0].target.definition }} in {{ batch.broken[0].target.deployment }}: {{ batch.broken[0].refused }}.</p>
+  {% elif not n %}
+  <p class="notice bad" role="alert">Nothing these filters match can be sent a {{ label | lower }} now.</p>
+  {% else %}
+  {% include "_bulk.html" %}
+  <p class="hint">Every message rendered without errors; one render error blocks the whole batch. The ids in the messages are made again when they are sent.</p>
+  {% endif %}
+  {% if skipped %}
+  <details{% if skipped | length <= 10 %} open{% endif %}><summary class="muted" style="cursor: pointer; font-size: 12px">Skipped {{ skipped | length }}</summary>
+    <ul class="hint" style="margin: 6px 0 0; padding-left: 18px">{% for p, why in skipped %}<li><span class="mono">{{ p.definition }}</span> in {{ p.deployment }}: {{ why }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  {% if n and not batch.broken and not plans.truncated %}
+  <form class="confirm-form" method="post" action="{{ link(request.url.path, **args) }}">
+    <input type="hidden" name="expected" value="{{ n }}">
+    <input type="hidden" name="digest" value="{{ batch.digest }}">
+    {% if batch.new_run_id %}<input type="hidden" name="new_run_id" value="{{ batch.new_run_id }}">{% endif %}
+    <label class="hint" for="confirm-phrase">{% if touched_groups %}This touches {{ touched_groups | join(', ') }}. {% endif %}Type <span class="mono">{{ phrase }}</span> to confirm.</label>
+    <input id="confirm-phrase" class="typed" name="confirm" required autocomplete="off" pattern="\s*{{ phrase | replace(' ', '\\s+') }}\s*" placeholder="{{ phrase }}">
+    <div class="row">
+      <a class="btn btn-ghost" href="{{ back_href }}">Cancel</a>
+      <button class="btn {% if action == 'apply' %}btn-apply{% else %}btn-primary{% endif %}" type="submit">Send {{ n }} {{ 'applies' if action == 'apply' else 're-plans' }}</button>
+    </div>
+  </form>
+  {% else %}
+  <div class="row"><a class="btn" href="{{ back_href }}">Back</a></div>
+  {% endif %}
+</section>
+{% endblock %}
