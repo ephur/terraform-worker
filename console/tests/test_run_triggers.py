@@ -328,6 +328,10 @@ class TestScreens:
             data={"expected": "2", "confirm": "apply 3", "digest": digest},
         )
         assert "type apply 2 to confirm" in wrong.text
+        bare = client.post(
+            "/runs/run-1/apply", data={"expected": "2", "confirm": "apply 2"}
+        )
+        assert "review the run again" in bare.text
         assert received(world.sqs, world.apply_url) == []
         done = client.post(
             "/runs/run-1/apply",
@@ -489,7 +493,8 @@ class TestPartial:
             lambda *a, **k: ActionResult("apply-all", "done", "x" * 5000),
         )
         done = client.post(
-            "/runs/run-1/apply", data={"expected": "2", "confirm": "apply 2"}
+            "/runs/run-1/apply",
+            data={"expected": "2", "confirm": "apply 2", "digest": "d"},
         )
         assert "x" * 1000 in done.text and "x" * 1001 not in done.text
 
