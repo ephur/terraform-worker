@@ -177,6 +177,7 @@ def plans(
     deletes: bool = False,
     over_ttl: bool = False,
     local_modules: bool = False,
+    outputs_only: bool = False,
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
@@ -186,8 +187,9 @@ def plans(
     resource a pending plan changes; `siblings` keeps plans that share their
     definition and deployment with other pending plans, `deletes` plans that
     delete or replace something, `over_ttl` plans past their expiry or their
-    group's plan TTL, and `local_modules` plans from runs that used local
-    module paths.
+    group's plan TTL, `local_modules` plans from runs that used local
+    module paths, and `outputs_only` plans that change outputs but no
+    resources.
     """
     return queries.plans(
         session,
@@ -201,6 +203,7 @@ def plans(
         deletes,
         over_ttl,
         local_modules,
+        outputs_only,
     )
 
 

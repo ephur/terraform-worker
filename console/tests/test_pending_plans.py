@@ -11,6 +11,7 @@ from tfworker.report.models import (
     LOCAL_MODULE_TAG,
     BackendLocation,
     ModuleSource,
+    OutputChange,
     ResourceChange,
 )
 
@@ -538,3 +539,107 @@ class TestApi:
         assert [r["plan_id"] for r in rows] == ["plan-1"]
         rows = client.get("/api/v1/plans?local_modules=true&over_ttl=true").json()
         assert rows == []
+
+
+def output_only(plan_id="plan-9", definition="dns", **fields):
+    summary = ChangeSummary(
+        outputs=[
+            OutputChange(name="zone_id", actions=["update"]),
+            OutputChange(name="old_name", actions=["delete"]),
+        ],
+        output_changes=2,
+    )
+    return manifest(
+        plan_id=plan_id,
+        run_id=f"run-{plan_id}",
+        created=NOW - HOUR,
+        changes=summary,
+        definition=definition,
+        plan_key=f"tf/east/{definition}/{plan_id}.tfplan",
+        **fields,
+    )
+
+
+@pytest.fixture
+def outputs(three):  # noqa: F811
+    """`three`, plus a dns plan that only changes outputs and one for cache."""
+    from test_actions import BUCKET
+    from test_reconcile import put
+
+    three.add_plan(output_only())
+    three.add_plan(output_only("plan-8", definition="cache"))
+    for definition in ("cache", "dns"):
+        put(three.s3, BUCKET, f"tf/east/{definition}/terraform.tfstate", "{}")
+    three.reconcile()
+    return three
+
+
+class TestOutputsOnly:
+    def test_filter_and_count(self, outputs, sessions):  # noqa: F811
+        shown = page(sessions, outputs_only=True)
+        assert sorted(p.plan_id for p in shown.plans) == ["plan-8", "plan-9"]
+        assert all(p.outputs_only for p in shown.plans)
+        assert shown.outputs_only == 2
+        assert not any(p.outputs_only for p in page(sessions, deletes=True).plans)
+
+    def test_plan_detail_lists_outputs(self, outputs, sessions):  # noqa: F811
+        with sessions() as session:
+            view = queries.plan(session, Scope(), "prod", "plan-9", NOW)
+            preview = queries.plan_preview(session, Scope(), "prod", "plan-9")
+            assert queries.plan_preview(session, Scope(), "prod", "nope") is None
+            mixed = queries.plan(session, Scope(), "prod", "plan-1", NOW)
+        assert view.plan.outputs_only and view.changes == []
+        assert [(o.name, o.actions) for o in view.outputs] == [
+            ("zone_id", ["update"]),
+            ("old_name", ["delete"]),
+        ]
+        assert preview.resources == [] and len(preview.outputs) == 2
+        assert not mixed.plan.outputs_only and mixed.outputs == []
+
+    def test_a_destroy_plan_is_not_outputs_only(self, world, sessions):  # noqa: F811
+        world.add_plan(output_only(destroy=True))
+        world.reconcile()
+        assert page(sessions, outputs_only=True).plans == []
+
+    def test_fleet_health(self, outputs, sessions):  # noqa: F811
+        with sessions() as session:
+            fleet = queries.definition_healths(session, Scope(), NOW)
+        by_name = {h.definition: h for h in fleet}
+        assert by_name["cache"].outputs_only
+        # dns also has plan-3, which changes a resource
+        assert not by_name["dns"].outputs_only
+        assert not by_name["network"].outputs_only
+
+    def test_screens(self, outputs, client):  # noqa: F811
+        listed = client.get("/plans?outputs_only=true").text
+        assert "plan-9" in listed and "plan-1" not in listed
+        assert "outputs only" in listed
+        assert 'href="/plans?outputs_only=true"' in client.get("/plans").text
+        plan = client.get("/plans/prod/plan-9").text
+        assert "Outputs · 2" in plan and "output.zone_id" in plan
+        assert "~2 outputs" in plan
+        assert "output.old_name" in client.get("/plans/prod/plan-9/changes").text
+        rows = client.get("/api/v1/plans?outputs_only=true").json()
+        assert sorted(r["plan_id"] for r in rows) == ["plan-8", "plan-9"]
+        detail = client.get("/api/v1/plans/prod/plan-9").json()
+        assert [o["name"] for o in detail["outputs"]] == ["zone_id", "old_name"]
+
+    def test_fleet_split(self, outputs, client):  # noqa: F811
+        changes = client.get("/?health=changes").text
+        assert "Outputs only (1)" in changes and "Resource changes (2)" in changes
+        only = client.get("/?health=changes&changes=outputs").text
+        assert ">cache<" in only and ">network<" not in only
+        rest = client.get("/?health=changes&changes=resources").text
+        assert ">network<" in rest and ">cache<" not in rest
+        # the split only applies to changes
+        assert "Outputs only (" not in client.get("/?health=ok&changes=outputs").text
+
+    def test_status_event_shows_output_count(self, world, sessions):  # noqa: F811
+        event = queries._event(
+            {
+                "run_id": "r",
+                "at": NOW,
+                "changes": {"add": 0, "change": 0, "destroy": 0, "output_changes": 3},
+            }
+        )
+        assert event.outputs == 3
