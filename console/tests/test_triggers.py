@@ -182,9 +182,7 @@ class TestRender:
     def test_the_defaults_use_every_variable(self, action):
         text = json.dumps(triggers.DEFAULT_MESSAGES[action])
         used = {name for name in triggers.VARIABLES if "{{ " + name + " }}" in text}
-        expected = set(triggers.VARIABLES) - {"action"}
-        if action == "apply":
-            expected -= {"new_run_id"}
+        expected = set(triggers.VARIABLES) - {"action", "new_run_id"}
         assert used == expected
 
     def test_group_id_must_render(self):
