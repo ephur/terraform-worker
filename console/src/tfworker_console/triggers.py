@@ -94,24 +94,6 @@ DEFAULT_MESSAGES: Dict[str, Dict[str, Any]] = {
     },
 }
 
-SAMPLE_CONTEXT: Dict[str, Any] = {
-    "action": "apply",
-    "deployment": "prod",
-    "definition": "network",
-    "store": "prod",
-    "run_id": "01JF3KQ8ZC4V6W2N9D7XRT5M1A",
-    "plan_id": "01JF3KR1A2B3C4D5E6F7G8H9JK",
-    "new_run_id": "01JF5C2X7HJ0R3T8KQ4M6V9B2D",
-    "event_id": "01JF5C2W0000000000000000Q8",
-    "console_url": "https://console.example.com/plans/prod/01JF3KR1A2B3C4D5E6F7G8H9JK",
-    "user": "jdoe",
-    "commit": "4be1c09",
-    "branch": "main",
-    "labels": {"origin": "ci"},
-    "metadata": {"pipeline": "4821"},
-    "plan_created_at": "2026-12-05T14:03:00+00:00",
-    "plan_expires_at": "2026-12-12T14:03:00+00:00",
-}
 
 _ONE_EXPRESSION = re.compile(
     r"^\s*\{\{-?(?P<expr>(?:(?!-?\}\}|\{\{).)*)-?\}\}\s*$", re.S
