@@ -29,7 +29,7 @@ from typing import Callable, Dict, Optional, Tuple
 from urllib.parse import quote
 
 import botocore.exceptions
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from tfworker.backends.lock import LockInfo, WorkerLease
@@ -580,7 +580,13 @@ class Actions:
                 select(db.AuditEntry.id)
                 .where(
                     db.AuditEntry.action == "plan.apply",
-                    db.AuditEntry.outcome == "done",
+                    # a send still in flight counts; this request's own entry is at `now`
+                    or_(
+                        db.AuditEntry.outcome == "done",
+                        and_(
+                            db.AuditEntry.outcome == "started", db.AuditEntry.at < now
+                        ),
+                    ),
                     db.AuditEntry.store == target.store,
                     db.AuditEntry.target == target.target,
                     db.AuditEntry.at >= now - RESEND_AFTER,
