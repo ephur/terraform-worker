@@ -21,7 +21,7 @@ from tfworker.report import (
     Provenance,
     RunRecord,
 )
-from tfworker.report.models import LOCAL_MODULE_TAG, ResourceChange
+from tfworker.report.models import LOCAL_MODULE_TAG, OutputChange, ResourceChange
 from tfworker.report.status import merge_status
 
 from . import db
@@ -253,6 +253,29 @@ def _runs(now: datetime) -> List[Tuple[str, RunRecord]]:
             ),
         )
     )
+    # search/service saved a plan that only changes outputs (see _plans)
+    at = now - 5 * hour
+    runs.append(
+        (
+            "demo-prod",
+            _record(
+                "search",
+                9,
+                at,
+                [
+                    _result(
+                        "search",
+                        "service",
+                        [
+                            _phase("plan", "succeeded", at),
+                            _phase("apply", "skipped", at, "saved for approval"),
+                        ],
+                        changes=ChangeSummary(output_changes=len(DEMO_OUTPUTS)),
+                    )
+                ],
+            ),
+        )
+    )
     # edge/cdn was planned and saved more than a day ago and nobody has
     # approved it: changes, and over Production's one-day TTL (see _plans)
     at = now - 30 * hour
@@ -322,6 +345,13 @@ DEMO_RESOURCES = [
 ]
 
 
+DEMO_OUTPUTS = [
+    ("endpoint_url", ["update"]),
+    ("replica_hosts", ["create"]),
+    ("legacy_index_name", ["delete"]),
+]
+
+
 def _plan(
     deployment: str,
     definition: str,
@@ -329,13 +359,19 @@ def _plan(
     at: datetime,
     status: Optional[str] = None,
     resources: int = len(DEMO_RESOURCES),
+    outputs: int = 0,
 ) -> PlanManifest:
     plan_id = f"{deployment}-{definition}-{number}"
     changes = ChangeSummary(
         resources=[
             ResourceChange(address=address, actions=actions, importing=importing)
             for address, actions, importing in DEMO_RESOURCES[:resources]
-        ]
+        ],
+        outputs=[
+            OutputChange(name=name, actions=actions)
+            for name, actions in DEMO_OUTPUTS[:outputs]
+        ],
+        output_changes=min(outputs, len(DEMO_OUTPUTS)),
     )
     for rc in changes.resources:
         changes.add += "create" in rc.actions
@@ -468,6 +504,11 @@ def seed(session: Session, now: datetime) -> bool:
         ("demo-prod", _plan("edge", "network", 9, now - 3 * hour)),
         ("demo-prod", _plan("edge", "network", 8, now - 4 * hour, resources=5)),
         ("demo-prod", _plan("edge", "cdn", 10, now - 30 * hour, resources=3)),
+        # search/service only changes outputs
+        (
+            "demo-prod",
+            _plan("search", "service", 9, now - 5 * hour, resources=0, outputs=3),
+        ),
         # plans that have moved on
         ("demo-prod", _plan("edge", "network", 7, now - 50 * hour, status="applied")),
         (
