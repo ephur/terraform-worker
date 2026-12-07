@@ -154,6 +154,12 @@ class TestList:
         assert "expires never" in lines[0]
         assert lines[1].startswith("B  def  pending  -")
 
+    def test_lists_output_changes(self, env, capsys):
+        state, s3 = env
+        save(s3, "A", changes=ChangeSummary(output_changes=2))
+        command(state).list_plans((), None, False)
+        assert "+0 ~0 -0 outputs:2" in capsys.readouterr().out
+
     def test_filters(self, env, capsys):
         state, s3 = env
         save(s3, "A")

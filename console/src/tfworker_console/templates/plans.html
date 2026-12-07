@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% from "_event.html" import changes %}{% from "_plan.html" import siblings_badge %}
 {% block title %}Plans · tfworker console{% endblock %}
 {% block content %}
-{% set keep = dict(status=(None if status == 'pending' else status), q=q, siblings=flags.siblings or None, deletes=flags.deletes or None, over_ttl=flags.over_ttl or None, local_modules=flags.local_modules or None) %}
+{% set keep = dict(status=(None if status == 'pending' else status), q=q, siblings=flags.siblings or None, deletes=flags.deletes or None, over_ttl=flags.over_ttl or None, local_modules=flags.local_modules or None, outputs_only=flags.outputs_only or None) %}
 {% macro toggle(name) %}{% set args = dict(keep) %}{% set _ = args.update({name: (None if flags[name] else 'true')}) %}{{ link('/plans', **args) }}{% endmacro %}
 {% macro with_status(value) %}{% set args = dict(keep) %}{% set _ = args.update({'status': (None if value == 'pending' else value)}) %}{{ link('/plans', **args) }}{% endmacro %}
 <div class="page-head">
@@ -11,6 +11,7 @@
     <div class="kpi"><b>{{ shown.with_siblings }}</b>with siblings</div>
     <div class="kpi"><b>{{ shown.over_ttl }}</b>expired or over TTL</div>
     <div class="kpi"><b>{{ shown.with_deletes }}</b>delete or replace</div>
+    <div class="kpi"><b>{{ shown.outputs_only }}</b>outputs only</div>
   </div>
 </div>
 {% include "_notice.html" %}
@@ -24,7 +25,7 @@
 <nav class="filters" aria-label="Filter plans">
   {% for value in ('pending', 'applied', 'failed', 'stale', 'all') %}<a href="{{ with_status(value) }}"{% if status == value %} aria-current="true"{% endif %}>{{ value | capitalize }}</a>{% endfor %}
   <span class="muted" style="align-self: center">·</span>
-  {% for name, text in (('siblings', 'Has siblings'), ('deletes', 'Deletes or replaces'), ('over_ttl', 'Expired or over TTL'), ('local_modules', 'Local modules')) %}<a href="{{ toggle(name) }}"{% if flags[name] %} aria-current="true"{% endif %}>{{ text }}</a>{% endfor %}
+  {% for name, text in (('siblings', 'Has siblings'), ('deletes', 'Deletes or replaces'), ('over_ttl', 'Expired or over TTL'), ('local_modules', 'Local modules'), ('outputs_only', 'Outputs only')) %}<a href="{{ toggle(name) }}"{% if flags[name] %} aria-current="true"{% endif %}>{{ text }}</a>{% endfor %}
 </nav>
 <div class="card table-card"><table>
   <thead><tr><th>Definition</th><th>Plan</th><th>Status</th><th>Changes</th><th>Base</th><th>Saved</th><th>Expires</th><th>Actions</th></tr></thead>
@@ -40,8 +41,8 @@
         {% if p.matched %}<br>{% for a in p.matched %}<span class="mono muted" style="font-size: 11.5px">{{ a }}</span><br>{% endfor %}{% endif %}</td>
       <td><a class="mono" href="{{ href }}">{{ p.plan_id }}</a>{% if p.destroy %} <span class="hc h-failing">destroy</span>{% endif %}{% if p.storage == 'preview' %} <span class="muted">preview</span>{% endif %} {{ siblings_badge(p) }}</td>
       <td><span class="pill s-{{ p.status }}">{{ p.status }}</span>{% if p.expired %} <span class="hc h-failing">expired</span>{% elif p.over_ttl %} <span class="hc h-warn" title="older than the group's plan TTL">over TTL</span>{% endif %}</td>
-      <td>{{ changes(p.add, p.change, p.destroy_count) }}
-        {% if p.resource_count %}<details class="lazy" hx-get="{{ link('/plans/' ~ (p.store | urlencode) ~ '/' ~ (p.plan_id | urlencode) ~ '/changes') }}" hx-trigger="toggle once" hx-target="find .lazy-body" hx-swap="innerHTML"><summary>{{ p.resource_count }} change{{ '' if p.resource_count == 1 else 's' }}</summary><div class="lazy-body" style="min-width: 300px"><span class="muted" style="font-size: 12px">Loading…</span></div></details>{% endif %}</td>
+      <td>{{ changes(p.add, p.change, p.destroy_count) }}{% if p.outputs_only %} <span class="otag" title="Changes no resources, only outputs">outputs only</span>{% endif %}
+        {% if p.resource_count or p.outputs_only %}<details class="lazy" hx-get="{{ link('/plans/' ~ (p.store | urlencode) ~ '/' ~ (p.plan_id | urlencode) ~ '/changes') }}" hx-trigger="toggle once" hx-target="find .lazy-body" hx-swap="innerHTML"><summary>{% if p.resource_count %}{{ p.resource_count }} change{{ '' if p.resource_count == 1 else 's' }}{% else %}Outputs{% endif %}</summary><div class="lazy-body" style="min-width: 300px"><span class="muted" style="font-size: 12px">Loading…</span></div></details>{% endif %}</td>
       <td class="mono muted">{{ p.base_serial if p.base_serial is not none else '-' }}</td>
       <td>{{ p.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
       <td class="muted">{{ p.expires_at.strftime('%Y-%m-%d %H:%M') if p.expires_at else '-' }}</td>
