@@ -13,6 +13,7 @@ from .models import (  # noqa: F401
     DefinitionResult,
     DefinitionStatus,
     ModuleSource,
+    OutputChange,
     PhaseResult,
     Provenance,
     RepositoryState,
