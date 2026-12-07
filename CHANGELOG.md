@@ -1,6 +1,7 @@
 # Unreleased
 
 ## Features
+- `reporting.metadata` records free-form facts from the configuration with each run and saved plan (#360). The map is rendered with the rest of the config, usually from `env`, and recorded verbatim as `provenance.metadata` in run records and plan manifests (and so in their events), for tools that act on a plan later. Values are strings, numbers or booleans; keys set to null are dropped and empty strings are kept. It is stored in plain text, so never put secrets in it. See "Metadata" under "Run reporting".
 - Plan manifests and run records list the names of changed outputs with their actions (`changes.outputs`, from terraform's `output_changes`), and count them in `changes.output_changes`, so a plan that only changes outputs no longer looks empty (#290). Output values are never recorded, sensitive or not. Like resource addresses, output names are always in plan manifests and in run records only with `reporting.resources` on; the count is always kept. `worker plans list` shows the count. Additive within `tfworker.plan/v1`, `tfworker.run/v1` and `tfworker.status/v1`.
 
 ## Fixes

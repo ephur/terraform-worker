@@ -180,6 +180,11 @@ def plan_storage(app_state) -> str:
     return "run"
 
 
+def _metadata(app_state) -> dict:
+    reporting = getattr(getattr(app_state, "loaded_config", None), "reporting", None)
+    return dict(getattr(reporting, "metadata", None) or {})
+
+
 def run_provenance(app_state) -> Provenance:
     """Observable facts about the current run, for run records and plan manifests."""
     from tfworker.cli_options import parse_labels
@@ -196,6 +201,7 @@ def run_provenance(app_state) -> Provenance:
         version = ".".join(str(part) for part in version)
     return Provenance(
         labels=parse_labels(getattr(root, "run_label", None)),
+        metadata=_metadata(app_state),
         plan_storage=plan_storage(app_state),
         repository=repo,
         worker_version=_worker_version(),

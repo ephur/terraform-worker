@@ -381,3 +381,12 @@ class TestSchema:
             assert (
                 on_disk == schema
             ), f"run python -m tfworker.report.schema {published}"
+
+
+def test_provenance_metadata_round_trips_types():
+    from tfworker.report import Provenance
+
+    source = Provenance(metadata={"s": "117", "b": False, "i": 1, "f": 1.0})
+    back = Provenance.model_validate_json(source.model_dump_json())
+    assert back.metadata == source.metadata
+    assert [type(v) for v in back.metadata.values()] == [str, bool, int, float]
