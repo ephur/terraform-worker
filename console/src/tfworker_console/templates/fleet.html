@@ -23,6 +23,7 @@
   <form class="toolbar" method="get" action="/" role="search">
     {% for key, value in scope_pairs %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
     {% if health %}<input type="hidden" name="health" value="{{ health }}">{% endif %}
+    {% if changes %}<input type="hidden" name="changes" value="{{ changes }}">{% endif %}
     <label class="field"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <input type="search" name="q" value="{{ q }}" placeholder="Search definitions, deployments, groups" aria-label="Search definitions"></label>
   </form>
@@ -41,6 +42,11 @@
     <h2 id="list-title">{% if health %}{{ health | capitalize }}{% else %}Needs attention{% endif %}</h2>
     <span class="muted">{{ matched }} definition{{ '' if matched == 1 else 's' }}{% if q %} matching “{{ q }}”{% endif %}{% if not health %}, worst first{% endif %}</span>
     {% if health or q %}<a class="btn btn-ghost" style="height: 28px" href="{{ link('/') }}">Clear filter ✕</a>{% endif %}
+    {% if health == 'changes' %}<nav class="filters" style="margin-left: auto" aria-label="Split changes">
+      <a href="{{ link('/', health='changes', q=q) }}"{% if not changes %} aria-current="true"{% endif %}>All changes ({{ change_counts.outputs + change_counts.resources }})</a>
+      <a href="{{ link('/', health='changes', changes='outputs', q=q) }}"{% if changes == 'outputs' %} aria-current="true"{% endif %}>Outputs only ({{ change_counts.outputs }})</a>
+      <a href="{{ link('/', health='changes', changes='resources', q=q) }}"{% if changes == 'resources' %} aria-current="true"{% endif %}>Resource changes ({{ change_counts.resources }})</a>
+    </nav>{% endif %}
   </div>
   {% if items %}
   <div class="cards">
@@ -53,6 +59,7 @@
       <div class="tags">
         <span class="tag tag-strong">{{ h.deployment }}</span><span class="tag">{{ h.group }}</span><span class="tag">store {{ h.store }}</span>
         {% if h.locked and h.health != 'locked' %}<span class="tag hc h-locked">locked</span>{% endif %}
+        {% if h.outputs_only %}<span class="otag" title="Every pending plan changes outputs only">outputs only</span>{% endif %}
       </div>
       <dl class="facts">
         <div><dt>Last apply</dt><dd>{{ event(h.last_apply) }}</dd></div>
@@ -67,8 +74,8 @@
   <div class="pager">
     <span>Showing {{ first }}–{{ first + items | length - 1 }} of {{ matched }}</span>
     <span style="display: flex; gap: 6px">
-      {% if page > 1 %}<a class="btn" href="{{ link('/', health=health, q=q, page=page - 1) }}">Previous</a>{% else %}<span class="btn" aria-disabled="true">Previous</span>{% endif %}
-      {% if page < pages %}<a class="btn" href="{{ link('/', health=health, q=q, page=page + 1) }}">Next</a>{% else %}<span class="btn" aria-disabled="true">Next</span>{% endif %}
+      {% if page > 1 %}<a class="btn" href="{{ link('/', health=health, changes=changes, q=q, page=page - 1) }}">Previous</a>{% else %}<span class="btn" aria-disabled="true">Previous</span>{% endif %}
+      {% if page < pages %}<a class="btn" href="{{ link('/', health=health, changes=changes, q=q, page=page + 1) }}">Next</a>{% else %}<span class="btn" aria-disabled="true">Next</span>{% endif %}
     </span>
   </div>
   {% endif %}

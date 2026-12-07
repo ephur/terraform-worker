@@ -79,7 +79,7 @@ def merge_status(
                 continue
             if applied_before is not None and event.at < applied_before:
                 continue
-            changed = bool(result.changes.total)
+            changed = result.changes.has_changes
             if not changed:
                 # the state matches the config, so an older pending plan is moot
                 if status.pending_plan and event.at >= status.pending_plan.at:
