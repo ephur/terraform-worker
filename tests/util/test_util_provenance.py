@@ -212,3 +212,24 @@ def test_generated_run_id_is_shared_across_threads(monkeypatch):
     with ThreadPoolExecutor(8) as pool:
         ids = set(pool.map(lambda _: provenance.current_run_id(state)[0], range(32)))
     assert len(ids) == 1
+
+
+class TestRunProvenance:
+    def _app_state(self, reporting):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            root_options=SimpleNamespace(run_label=None, config_file=None),
+            loaded_config=SimpleNamespace(reporting=reporting),
+            terraform_options=SimpleNamespace(plan_file_path=None),
+        )
+
+    def test_metadata_from_reporting(self):
+        from tfworker.custom_types.config_file import ReportingOptions
+
+        reporting = ReportingOptions(metadata={"pipeline": "4821", "flag": True})
+        result = provenance.run_provenance(self._app_state(reporting))
+        assert result.metadata == {"pipeline": "4821", "flag": True}
+
+    def test_no_reporting_no_metadata(self):
+        assert provenance.run_provenance(self._app_state(None)).metadata == {}

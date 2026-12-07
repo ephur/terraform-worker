@@ -8,7 +8,7 @@ can be sensitive.
 """
 
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -176,6 +176,7 @@ class Provenance(_Model):
     """Observable facts about where a run came from."""
 
     labels: Dict[str, str] = Field(default_factory=dict)
+    metadata: Dict[str, Union[str, bool, int, float]] = Field(default_factory=dict)
     plan_storage: PlanStorage = "run"
     repository: Optional[RepositoryState] = None
     worker_version: Optional[str] = None

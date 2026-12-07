@@ -65,6 +65,68 @@ class TestReporting:
         with pytest.raises(ValidationError):
             ConfigFile(reporting={"status_retries": 0})
 
+    def test_metadata_defaults_to_empty(self):
+        assert ConfigFile(reporting={}).reporting.metadata == {}
+        assert ConfigFile(reporting={"metadata": None}).reporting.metadata == {}
+
+    def test_metadata_drops_nulls_and_keeps_empty_strings(self):
+        reporting = ConfigFile(
+            reporting={
+                "metadata": {
+                    "pipeline": "4821",
+                    "unset": None,
+                    "requested_by": "",
+                    "attempt": 2,
+                    "ratio": 0.5,
+                    "retry": False,
+                }
+            }
+        ).reporting
+        assert reporting.metadata == {
+            "pipeline": "4821",
+            "requested_by": "",
+            "attempt": 2,
+            "ratio": 0.5,
+            "retry": False,
+        }
+        assert reporting.metadata["retry"] is False
+
+    @pytest.mark.parametrize("value", [{"nested": 1}, [1, 2]])
+    def test_metadata_refuses_nested_values(self, value):
+        with pytest.raises(ValidationError, match="strings, numbers or booleans"):
+            ConfigFile(reporting={"metadata": {"key": value}})
+
+    def test_metadata_refuses_dates_with_a_hint(self):
+        import datetime
+
+        with pytest.raises(ValidationError, match="quote dates"):
+            ConfigFile(reporting={"metadata": {"built": datetime.date(2026, 12, 5)}})
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+    def test_metadata_refuses_non_finite_numbers(self, value):
+        with pytest.raises(ValidationError, match="finite"):
+            ConfigFile(reporting={"metadata": {"ratio": value}})
+
+    @pytest.mark.parametrize("key", [1, True, None])
+    def test_metadata_refuses_non_string_keys(self, key):
+        with pytest.raises(ValidationError, match="keys must be strings"):
+            ConfigFile(reporting={"metadata": {key: "a"}})
+
+    def test_metadata_joins_surrogate_pairs(self):
+        reporting = ConfigFile(
+            reporting={"metadata": {"note": "deploy \ud83d\ude80"}}
+        ).reporting
+        assert reporting.metadata["note"] == "deploy \U0001f680"
+        assert reporting.model_dump_json()
+
+    def test_metadata_refuses_lone_surrogates(self):
+        with pytest.raises(ValidationError, match="unicode"):
+            ConfigFile(reporting={"metadata": {"note": "\ud83d"}})
+
+    def test_metadata_must_be_a_map(self):
+        with pytest.raises(ValidationError):
+            ConfigFile(reporting={"metadata": ["a"]})
+
     def test_frozen_with_the_config(self):
         config = ConfigFile(reporting={"resources": False}).freeze()
         with pytest.raises(Exception):
