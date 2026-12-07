@@ -26,6 +26,8 @@ templates.env.globals["format_duration"] = format_duration
 router = APIRouter(include_in_schema=False)
 
 FLEET_PAGE_SIZE = 48
+# how Fleet splits the definitions with changes
+CHANGE_KINDS = ("outputs", "resources")
 # activity entries sent per deployment on a definition page
 ACTIVITY_ROWS = 50
 PLANS_PAGE_SIZE = 50
@@ -222,15 +224,26 @@ def fleet_page(
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
     unreported: bool = False,
+    changes: Optional[str] = None,
 ):
     if health not in queries.HEALTH_ORDER:
         health = None
+    if health != "changes" or changes not in CHANGE_KINDS:
+        changes = None
     scoped = queries.definition_healths(session, scope, now)
     needle = q.strip().lower()
     everything = [h for h in scoped if _matches(h, needle)] if needle else scoped
+    change_counts = {}
     if health:
         items = [h for h in everything if h.health == health]
-    else:
+    if health == "changes":
+        change_counts = {
+            "outputs": sum(h.outputs_only for h in items),
+            "resources": sum(not h.outputs_only for h in items),
+        }
+        if changes:
+            items = [h for h in items if h.outputs_only == (changes == "outputs")]
+    elif not health:
         quiet = queries.QUIET - {"unreported"} if unreported else queries.QUIET
         items = [h for h in everything if h.health not in quiet]
     pages = max(1, -(-len(items) // FLEET_PAGE_SIZE))
@@ -251,6 +264,8 @@ def fleet_page(
         page=page,
         pages=pages,
         unreported=unreported,
+        changes=changes,
+        change_counts=change_counts,
         **_deployment_section(session, scope, now, scoped, everything, health, needle),
     )
 
@@ -345,6 +360,7 @@ def plans_page(
     deletes: bool = False,
     over_ttl: bool = False,
     local_modules: bool = False,
+    outputs_only: bool = False,
     page: int = Query(1, ge=1),
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
@@ -365,6 +381,7 @@ def plans_page(
             local_modules,
             offset=(number - 1) * PLANS_PAGE_SIZE,
             limit=PLANS_PAGE_SIZE,
+            outputs_only=outputs_only,
         )
 
     shown = shown_page(page)
@@ -385,6 +402,7 @@ def plans_page(
             "deletes": deletes,
             "over_ttl": over_ttl,
             "local_modules": local_modules,
+            "outputs_only": outputs_only,
         },
         notice=request.session.pop("notice", None),
         shown=shown,
@@ -403,14 +421,15 @@ def plan_changes_fragment(
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
 ):
-    changes = queries.plan_changes(session, scope, plan_store, plan_id)
-    if changes is None:
+    preview = queries.plan_preview(session, scope, plan_store, plan_id)
+    if preview is None:
         raise HTTPException(404, f"no plan {plan_id} in {plan_store}")
     return templates.TemplateResponse(
         request,
         "_plan_changes.html",
         {
-            "changes": changes,
+            "changes": preview.resources,
+            "outputs": preview.outputs,
             "store": plan_store,
             "plan_id": plan_id,
             "link": _link(scope),
