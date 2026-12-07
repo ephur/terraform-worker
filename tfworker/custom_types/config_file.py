@@ -1,7 +1,17 @@
+import math
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    field_validator,
+)
 
 from tfworker.definitions.model import DefinitionRemoteOptions
 from tfworker.util.duration import parse_duration
@@ -102,6 +112,9 @@ class LockingOptions(FreezableBaseModel):
         return value
 
 
+MetadataValue = Union[StrictStr, StrictBool, StrictInt, StrictFloat]
+
+
 class ReportingOptions(FreezableBaseModel):
     """
     What run reporting records beside each run's state.
@@ -122,6 +135,44 @@ class ReportingOptions(FreezableBaseModel):
         True,
         description="Record only runs that keep their plans in the backend (--backend-plans)",
     )
+    metadata: Dict[str, MetadataValue] = Field(
+        default_factory=dict,
+        description="Free-form facts recorded verbatim with each run and saved plan; "
+        "scalar values only, keys set to null are dropped. Never put secrets here.",
+    )
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _metadata(cls, value: Any) -> Any:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            return value
+        out = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError(f"{key!r}: keys must be strings; quote the key")
+            if item is None:
+                continue
+            out[key] = _metadata_value(key, item)
+        return out
+
+
+def _metadata_value(key: str, item: Any) -> Any:
+    if not isinstance(item, (str, bool, int, float)):
+        raise ValueError(
+            f"{key}: values must be strings, numbers or booleans; "
+            "quote dates and other values YAML would convert"
+        )
+    if isinstance(item, float) and not math.isfinite(item):
+        raise ValueError(f"{key}: numbers must be finite")
+    if isinstance(item, str):
+        # PyYAML reads a JSON-escaped character outside the BMP as two surrogates
+        try:
+            item = item.encode("utf-16", "surrogatepass").decode("utf-16")
+        except UnicodeDecodeError:
+            raise ValueError(f"{key}: not valid unicode") from None
+    return item
 
 
 class GlobalVars(FreezableBaseModel):
