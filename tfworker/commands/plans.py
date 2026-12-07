@@ -107,6 +107,8 @@ class PlansCommand(BaseCommand):
                 if m.changes
                 else "-"
             )
+            if m.changes and m.changes.output_changes:
+                changes += f" outputs:{m.changes.output_changes}"
             expires = m.expires_at.isoformat() if m.expires_at else "never"
             kind = " destroy" if m.destroy else ""
             if m.status == "pending" and m.is_expired(self._now()):
