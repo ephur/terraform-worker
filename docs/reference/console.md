@@ -240,6 +240,7 @@ Named by `TFWORKER_CONSOLE_STORES_FILE`. See
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `stores` | list of object |  | The stores; names must be unique. |
+| `trigger` | map of any |  | Apply and re-plan triggers for every store; see [Triggers](#triggers). |
 
 ### stores[]
 
@@ -250,6 +251,7 @@ Named by `TFWORKER_CONSOLE_STORES_FILE`. See
 | `bucket` | string | required | The worker's `--backend-bucket`. |
 | `prefix` | string | `terraform/state/{deployment}` | The worker's `--backend-prefix`, with `{deployment}` as one whole path segment. The default is the worker's own. |
 | `credentials` | object |  | How to reach the bucket; boto3's usual chain when left out. |
+| `trigger` | map of any |  | This store's apply and re-plan triggers, deep-merged over the top-level `trigger`; `~` removes an inherited key. |
 
 ### stores[].credentials
 
@@ -261,6 +263,103 @@ An assumed role, a named profile, or the ambient credentials when both are unset
 | `external_id` | string |  | External id for the assumed role; needs `role_arn`. |
 | `session_name` | string | `tfworker-console` | Session name for the assumed role. |
 | `profile` | string |  | Named AWS profile; not with `role_arn`. Never uses the base role. |
+
+## Triggers
+
+`trigger` at the top of the stores file applies to every store, and a
+store's own `trigger` is deep-merged over it. See
+[Apply and re-plan triggers](../console/actions.md#apply-and-re-plan-triggers).
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `apply` | object |  | Ask for an apply of a pending saved plan. |
+| `plan` | object |  | Ask for a new plan made with a saved plan's inputs. |
+
+### trigger.apply, trigger.plan
+
+Where one action's messages go, and what they say.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | Show and send this action. |
+| `queue_url` | string | required | The SQS queue's URL. |
+| `region` | string | required | The queue's region. |
+| `credentials` | object |  | How to reach the queue, the same shapes as a store's; never taken from the store. The base role or ambient credentials when left out. |
+| `message` | map of any |  | The message as a YAML mapping of Jinja string values; replaces the built-in default when set. |
+| `message_group_id` | string |  | FIFO queues: a Jinja string for the message group id. An apply is deduplicated per plan, a re-plan per message. |
+
+`credentials` takes the fields of [stores[].credentials](#storescredentials).
+
+### Message variables
+
+| Variable | Value |
+| --- | --- |
+| `action` | `apply` or `plan`. |
+| `deployment` | The plan's deployment. |
+| `definition` | The plan's definition; each message is for this one definition. |
+| `store` | The console store the plan is in. |
+| `run_id` | The run id of the source plan. |
+| `plan_id` | The source plan's id. |
+| `new_run_id` | Re-plan only: a new ULID run id, for a message that starts a new run instead of re-planning in the source plan's run. |
+| `event_id` | A new ULID for this message. |
+| `console_url` | Link to the source plan's page; needs `TFWORKER_CONSOLE_PUBLIC_URL`. |
+| `user` | The console user who asked. |
+| `commit` | The commit of the configuration checkout recorded on the plan. |
+| `branch` | The branch of that checkout. |
+| `labels` | The run's `--run-label` values, a map. |
+| `metadata` | The run's `reporting.metadata`, a map. |
+| `plan_created_at` | When the source plan was made (ISO 8601). |
+| `plan_expires_at` | When the source plan expires (ISO 8601), if it does. |
+
+### Default apply message
+
+``` yaml
+message:
+  specversion: '1.0'
+  id: '{{ event_id }}'
+  type: io.tfworker.apply.requested.v1
+  source: '{{ console_url }}'
+  subject: '{{ deployment }}/{{ definition }}'
+  datacontenttype: application/json
+  data:
+    run_id: '{{ run_id }}'
+    plan_id: '{{ plan_id }}'
+    deployment: '{{ deployment }}'
+    definition: '{{ definition }}'
+    store: '{{ store }}'
+    requested_by: '{{ user }}'
+    commit: '{{ commit }}'
+    branch: '{{ branch }}'
+    labels: '{{ labels }}'
+    metadata: '{{ metadata }}'
+    plan_created_at: '{{ plan_created_at }}'
+    plan_expires_at: '{{ plan_expires_at }}'
+```
+
+### Default plan message
+
+``` yaml
+message:
+  specversion: '1.0'
+  id: '{{ event_id }}'
+  type: io.tfworker.plan.requested.v1
+  source: '{{ console_url }}'
+  subject: '{{ deployment }}/{{ definition }}'
+  datacontenttype: application/json
+  data:
+    run_id: '{{ run_id }}'
+    source_plan_id: '{{ plan_id }}'
+    deployment: '{{ deployment }}'
+    definition: '{{ definition }}'
+    store: '{{ store }}'
+    requested_by: '{{ user }}'
+    commit: '{{ commit }}'
+    branch: '{{ branch }}'
+    labels: '{{ labels }}'
+    metadata: '{{ metadata }}'
+    plan_created_at: '{{ plan_created_at }}'
+    plan_expires_at: '{{ plan_expires_at }}'
+```
 
 ## Groups file
 
