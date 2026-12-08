@@ -146,16 +146,24 @@ class TestRender:
             with pytest.raises(triggers.TemplateError, match="is not JSON"):
                 triggers.render({"v": bad}, self.context)
 
-    def test_unquoted_yaml_dates_and_times_are_sent_as_iso_strings(self):
+    def test_unquoted_yaml_dates_and_timestamps_are_sent_as_iso_strings(self):
         message = yaml.safe_load(
-            "day: 2026-12-05\nat: 2026-12-05T10:30:00Z\nlist: [2026-01-02]\n"
+            "day: 2026-12-05\n"
+            "at: 2026-12-05T10:30:00Z\n"
+            "local: 2026-12-05 10:30:00\n"
+            "list: [2026-01-02]\n"
+            "nested: {since: 2026-01-03}\n"
         )
         out = triggers.render(message, self.context)
         assert out == {
             "day": "2026-12-05",
             "at": "2026-12-05T10:30:00+00:00",
+            "local": "2026-12-05T10:30:00",
             "list": ["2026-01-02"],
+            "nested": {"since": "2026-01-03"},
         }
+        built = triggers.build({"apply": spec(message=message)}, None)
+        assert built.apply.message == message
         assert triggers.render({"t": datetime.time(9, 5)}, self.context) == {
             "t": "09:05:00"
         }

@@ -387,7 +387,7 @@ class TestApi:
         )
 
 
-def test_trigger_why_for_an_unconfigured_store(world, client):  # noqa: F811
+def test_trigger_is_blocked_for_an_unconfigured_store(world, client):  # noqa: F811
     from tfworker_console.api import trigger_blocked_reason
 
     actions = client.app.state.actions
@@ -430,7 +430,7 @@ class TestExactly:
             "not a run id",
         )
 
-    def test_a_replan_is_held_back(self, world):
+    def test_a_second_replan_within_15_minutes_is_refused(self, world):
         world.batch("plan")
         refused(lambda: world.batch("plan", expected=3), 409, "none of these plans")
 
