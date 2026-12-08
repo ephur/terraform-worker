@@ -1,4 +1,4 @@
-{# A batch's messages: the fields they share, then one row per message, sortable by column and with columns picked by /static/columns.js. Needs bulk (web.bulk_preview) and n. #}
+{# A batch's messages: the fields they share, then one row per message, sortable by column with /static/sort.js and with columns picked by /static/columns.js. Needs bulk (web.bulk_preview) and n. #}
   <div class="card-head" style="margin: 0"><span class="muted" style="font-size: 12px">Same in all {{ n }} message{{ '' if n == 1 else 's' }}</span><span class="muted" style="font-size: 12px">rendered just now, nothing sent yet</span></div>
   <pre>{{ bulk.common_text }}</pre>
   <div class="bulk-tools">
