@@ -44,7 +44,7 @@ Register the console with the provider as a web application using the authorizat
     TFWORKER_CONSOLE_OIDC_CLIENT_SECRET=...     # leave out for a public client
     TFWORKER_CONSOLE_ROLES_FILE=/etc/tfworker-console/roles.yaml
 
-The console uses PKCE and checks the ID token's signature against the provider's published keys, along with its issuer, audience, expiry and nonce. The claims and scopes it uses can be changed; see the [reference](../reference/console.md#settings).
+With a client secret, the console authenticates to the token endpoint with HTTP Basic (`client_secret_basic`), so register the client for that method. The console uses PKCE and checks the ID token's signature against the provider's published keys, along with its issuer, audience, expiry and nonce. The claims and scopes it uses can be changed; see the [reference](../reference/console.md#settings).
 
 The roles file maps values of the groups claim to roles:
 

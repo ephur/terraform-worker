@@ -25,6 +25,7 @@ from tfworker_console.auth import (
     OIDCClient,
     Principal,
     RolesFile,
+    _provider_error,
     check_password,
     hash_password,
     load_roles,
@@ -526,8 +527,12 @@ class StubProvider:
                 "error_description": "Cannot supply multiple client credentials.",
             }
         if header:
-            basic = base64.b64decode(header.removeprefix("Basic ")).decode()
-            ok = basic == f"{CLIENT_ID}:{self.secret}"
+            scheme, _, value = header.partition(" ")
+            try:
+                basic = base64.b64decode(value, validate=True).decode()
+            except ValueError:
+                basic = None
+            ok = scheme == "Basic" and basic == f"{CLIENT_ID}:{self.secret}"
         else:
             ok = self.secret is None and form.get("client_id") == CLIENT_ID
         return None if ok else {"error": "invalid_client"}
@@ -885,10 +890,51 @@ class TestSSO:
         self, sso, provider, caplog
     ):
         provider.secret = "rotated"
-        refused = sso_sign_in(sso, provider)
+        start = sso.get("/login/sso", follow_redirects=False)
+        code, state = provider.authorize(start.headers["location"])
+        refused = sso.get(f"/auth/callback?code={code}&state={state}")
         assert refused.status_code == 401 and "refused the sign-in" in refused.text
         assert "HTTP 401 invalid_client" in caplog.text
-        assert "rotated" not in caplog.text
+        basic = base64.b64encode(f"{CLIENT_ID}:s3cret".encode()).decode()
+        for leaked in ("s3cret", basic, code):
+            assert leaked not in caplog.text
+
+    def test_a_non_basic_authorization_header_is_an_invalid_client(self, provider):
+        for header in ("Bearer abc", "Basic not-base64!", "Basic"):
+            assert provider.client_auth_error({"authorization": header}, {}) == {
+                "error": "invalid_client"
+            }
+
+    @pytest.mark.parametrize(
+        "response, logged",
+        [
+            (
+                httpx.Response(
+                    400, json={"error": "invalid_grant", "error_description": "used"}
+                ),
+                "invalid_grant: used",
+            ),
+            (httpx.Response(400, json={"error": "invalid_client"}), "invalid_client"),
+            (
+                httpx.Response(400, json={"error_description": "no code"}),
+                "(no error): no code",
+            ),
+            (httpx.Response(400, text="<html>"), "(no JSON error)"),
+            (httpx.Response(400, json=["invalid_grant"]), "(no JSON error)"),
+            (
+                httpx.Response(400, json={"error": "x\r\nforged\x1b[0m"}),
+                "xforged[0m",
+            ),
+            (
+                httpx.Response(
+                    400, json={"error": "e" * 200, "error_description": "d" * 900}
+                ),
+                "e" * 100 + ": " + "d" * 500,
+            ),
+        ],
+    )
+    def test_provider_error(self, response, logged):
+        assert _provider_error(response) == logged
 
     def test_break_glass_only_while_sso_is_enforced(
         self, engine, sessions, files  # noqa: F811

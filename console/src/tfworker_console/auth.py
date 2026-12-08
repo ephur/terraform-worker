@@ -304,15 +304,20 @@ def pkce_pair() -> tuple:
     return verifier, challenge
 
 
+def _printable(value: object, limit: int) -> str:
+    """Printable ASCII only (RFC 6749 5.2), so provider text can't forge log lines."""
+    return "".join(c for c in str(value) if " " <= c <= "~")[:limit]
+
+
 def _provider_error(response: httpx.Response) -> str:
     """The OAuth error and description from a failed token response."""
     try:
         body = response.json()
-        error = str(body.get("error", ""))[:100]
-        description = str(body.get("error_description", ""))[:500]
+        error = _printable(body.get("error", ""), 100) or "(no error)"
+        description = _printable(body.get("error_description", ""), 500)
     except (ValueError, AttributeError):
         return "(no JSON error)"
-    return f"{error}: {description}" if description else error or "(no error)"
+    return f"{error}: {description}" if description else error
 
 
 class OIDCClient:
