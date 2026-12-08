@@ -2,7 +2,7 @@
 
 from dataclasses import asdict
 from datetime import datetime, timezone
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -277,6 +277,68 @@ def _plan_url(request: Request, store: str, plan_id: str) -> Optional[str]:
     """A plan's link for messages; only from the public URL, never the request's host."""
     base = request.app.state.settings.public_url
     return base and triggers.plan_url(base, store, plan_id)
+
+
+def trigger_why(
+    actions: Optional[Actions],
+    principal: Optional[Principal],
+    plan: queries.PlanView,
+    action: str,
+    newer: bool = False,
+) -> Optional[str]:
+    """
+    Judges from the projection why a plan can't be sent a trigger, or None.
+    The send itself checks again against the store.
+    """
+    if actions is None or plan.store not in actions.stores:
+        return f"store {plan.store} is not configured"
+    if actions.stores[plan.store].triggers.spec(action) is None:
+        return (
+            f"no {triggers.LABELS[action].lower()} trigger is configured for "
+            f"store {plan.store}"
+        )
+    why = actions.policy.denied(
+        principal, action, plan.store, plan.deployment, plan.definition, plan.group
+    )
+    if why is None and action == "apply":
+        why = _apply_blocked(plan, newer)
+    return why
+
+
+def _apply_blocked(plan: queries.PlanView, newer: bool) -> Optional[str]:
+    if plan.status != "pending":
+        return f"the plan is {plan.status}"
+    if plan.storage != "backend":
+        return f"the plan is kept {plan.storage}, not in the backend"
+    if plan.expired:
+        return "the plan has expired"
+    if plan.over_ttl:
+        return "the plan is older than its group's plan TTL"
+    if newer:
+        return "superseded by a newer pending plan"
+    return None
+
+
+def whole_run(scope: Scope) -> Scope:
+    """A scope for a whole run: what the caller may see, whatever filters are set."""
+    return Scope(resolver=scope.resolver, allowed=scope.allowed)
+
+
+def run_candidates(
+    actions: Optional[Actions],
+    principal: Optional[Principal],
+    run: queries.RunPlans,
+    action: str,
+) -> Tuple[List[queries.RunPlan], List[Tuple[queries.RunPlan, str]]]:
+    """A run's plans a bulk trigger would check and send, and the rest with why not."""
+    ready, skipped = [], []
+    for item in run.plans:
+        why = trigger_why(actions, principal, item.plan, action, item.newer)
+        if why:
+            skipped.append((item, why))
+        else:
+            ready.append(item)
+    return ready, skipped
 
 
 class PlanAction(BaseModel):

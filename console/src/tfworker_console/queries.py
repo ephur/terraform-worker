@@ -362,6 +362,26 @@ class DefinitionView(BaseModel):
     deployments: List[DefinitionDeployment]
 
 
+class RunPlan(BaseModel):
+    plan: PlanView
+    # a newer plan for the definition and deployment could be applied instead
+    newer: bool = False
+
+
+class RunPlans(BaseModel):
+    """The plans a run id made, across the deployments and stores it touched."""
+
+    run_id: str
+    planned_at: datetime
+    plans: List[RunPlan]
+    stores: List[str]
+    deployments: List[str]
+    commit: Optional[str] = None
+    branch: Optional[str] = None
+    labels: Dict[str, str] = {}
+    metadata: Dict[str, object] = {}
+
+
 class TimelineEntry(BaseModel):
     at: datetime
     store: str
@@ -1353,6 +1373,95 @@ def runs(
     query = query.order_by(db.Run.started_at.desc(), db.Run.record_id.desc())
     rows = db.by_key(session, db.Run, session.execute(query.limit(limit)))
     return [_run_view(row, scope) for row in rows]
+
+
+def run_plans(
+    session: Session, scope: Scope, run_id: str, now: datetime
+) -> Optional[RunPlans]:
+    """The plans recorded under `run_id`, grouped by deployment, or None."""
+    rows = list(
+        session.scalars(
+            select(db.Plan)
+            .options(defer(db.Plan.body))
+            .where(db.Plan.run_id == run_id, *scope.where(db.Plan))
+            .order_by(db.Plan.store, db.Plan.deployment, db.Plan.definition)
+        )
+    )
+    if not rows:
+        found = session.execute(
+            select(db.Run.store, db.Run.deployment, db.Run.started_at).where(
+                db.Run.run_id == run_id, *scope.where(db.Run)
+            )
+        ).all()
+        if not found:
+            return None
+        return RunPlans(
+            run_id=run_id,
+            planned_at=min(r.started_at for r in found),
+            plans=[],
+            stores=sorted({r.store for r in found}),
+            deployments=sorted({r.deployment for r in found}),
+        )
+    keys = list({(r.store, r.deployment, r.definition) for r in rows})
+    newest = {
+        (store, deployment, name): created
+        for store, deployment, name, created in session.execute(
+            select(
+                db.Plan.store,
+                db.Plan.deployment,
+                db.Plan.definition,
+                func.max(db.Plan.created_at),
+            )
+            .where(
+                *_applicable(now),
+                tuple_(db.Plan.store, db.Plan.deployment, db.Plan.definition).in_(keys),
+            )
+            .group_by(db.Plan.store, db.Plan.deployment, db.Plan.definition)
+        )
+    }
+    plans = [
+        RunPlan(
+            plan=_plan_view(row, now, scope),
+            newer=(row.store, row.deployment, row.definition) in newest
+            and newest[(row.store, row.deployment, row.definition)] > row.created_at,
+        )
+        for row in rows
+    ]
+    plans.sort(
+        key=lambda p: (
+            scope.resolver.rank(p.plan.group),
+            p.plan.store,
+            p.plan.deployment,
+            p.plan.definition,
+        )
+    )
+    first = min(rows, key=lambda r: r.created_at)
+    provenance = (session.get(db.Plan, (first.store, first.plan_id)).body or {}).get(
+        "provenance"
+    ) or {}
+    repo = provenance.get("repository")
+    repo = repo if isinstance(repo, dict) else {}
+    labels = provenance.get("labels")
+    metadata = provenance.get("metadata")
+    return RunPlans(
+        run_id=run_id,
+        planned_at=first.created_at,
+        plans=plans,
+        stores=sorted({r.store for r in rows}),
+        deployments=sorted({r.deployment for r in rows}),
+        commit=_text(repo.get("sha")),
+        branch=_text(repo.get("branch")),
+        labels=(
+            {str(k): str(v) for k, v in labels.items()}
+            if isinstance(labels, dict)
+            else {}
+        ),
+        metadata=metadata if isinstance(metadata, dict) else {},
+    )
+
+
+def _text(value) -> Optional[str]:
+    return value if isinstance(value, str) else None
 
 
 def definition(

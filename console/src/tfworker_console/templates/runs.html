@@ -7,7 +7,7 @@
   {% for r in runs %}
   <tr><td>{{ r.started_at.strftime('%Y-%m-%d %H:%M') }}</td><td>{{ r.deployment }}</td><td>{{ r.group }}</td><td><span class="pill s-{{ r.status }}">{{ r.status }}</span></td>
       <td>{{ r.actions|join(', ') }}</td><td>{{ r.definitions|join(', ') }}</td>
-      <td><a href="/api/v1/runs/{{ r.store | urlencode }}/{{ r.record_id | urlencode }}"><code>{{ r.run_id }}</code></a></td></tr>
+      <td><a href="{{ link('/runs/' ~ (r.run_id | urlencode)) }}"><code>{{ r.run_id }}</code></a> <a class="muted" style="font-size: 11.5px" href="/api/v1/runs/{{ r.store | urlencode }}/{{ r.record_id | urlencode }}">record</a></td></tr>
   {% else %}<tr><td colspan="7" class="muted">No runs.</td></tr>{% endfor %}
 </table></div>
 {% endblock %}

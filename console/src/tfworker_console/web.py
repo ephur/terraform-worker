@@ -16,7 +16,16 @@ from tfworker.util.duration import format_duration
 
 from . import db, queries, triggers
 from .actions import ActionError
-from .api import _plan_url, get_now, get_scope, get_session, stale_after
+from .api import (
+    _plan_url,
+    get_now,
+    get_scope,
+    get_session,
+    run_candidates,
+    stale_after,
+    trigger_why,
+    whole_run,
+)
 from .queries import Scope
 
 templates = Jinja2Templates(
@@ -151,9 +160,8 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
 
 def _trigger_states(request: Request):
     """
-    Judges from the projection which trigger buttons a plan gets: none when
-    its store has no triggers, otherwise each action with why it is
-    disabled. The send itself checks again against the store.
+    Which trigger buttons a plan gets: none when its store has no triggers,
+    otherwise each action with why it is disabled.
     """
     actions = request.app.state.actions
     principal = getattr(request.state, "principal", None)
@@ -164,47 +172,17 @@ def _trigger_states(request: Request):
         config = actions.stores[plan.store].triggers
         if config.spec("apply") is None and config.spec("plan") is None:
             return []
-        out = []
-        for action in triggers.ACTIONS:
-            why = None
-            if config.spec(action) is None:
-                why = f"no {triggers.LABELS[action].lower()} trigger is configured for store {plan.store}"
-            else:
-                why = actions.policy.denied(
-                    principal,
-                    action,
-                    plan.store,
-                    plan.deployment,
-                    plan.definition,
-                    plan.group,
-                )
-            if why is None and action == "apply":
-                why = _apply_blocked(plan, newer)
-            out.append(
-                {
-                    "action": action,
-                    "verb": triggers.VERBS[action],
-                    "label": triggers.LABELS[action],
-                    "why": why,
-                }
-            )
-        return out
+        return [
+            {
+                "action": action,
+                "verb": triggers.VERBS[action],
+                "label": triggers.LABELS[action],
+                "why": trigger_why(actions, principal, plan, action, newer),
+            }
+            for action in triggers.ACTIONS
+        ]
 
     return states
-
-
-def _apply_blocked(plan, newer: bool) -> Optional[str]:
-    if plan.status != "pending":
-        return f"the plan is {plan.status}"
-    if plan.storage != "backend":
-        return f"the plan is kept {plan.storage}, not in the backend"
-    if plan.expired:
-        return "the plan has expired"
-    if plan.over_ttl:
-        return "the plan is older than its group's plan TTL"
-    if newer:
-        return "superseded by a newer pending plan"
-    return None
 
 
 def _matches(item: queries.DefinitionHealth, needle: str) -> bool:
@@ -622,6 +600,50 @@ def audit_page(
     return _render(
         request, "audit.html", session, scope, entries=queries.audit(session, scope)
     )
+
+
+@router.get("/runs/{run_id}", response_class=HTMLResponse)
+def run_page(
+    run_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    """The plans a run id made, across deployments and stores."""
+    scope = whole_run(scope)
+    run = queries.run_plans(session, scope, run_id, now)
+    if run is None:
+        raise HTTPException(404, f"no plans for run {run_id}")
+    actions = request.app.state.actions
+    principal = getattr(request.state, "principal", None)
+    bulk = {
+        action: run_candidates(actions, principal, run, action)
+        for action in triggers.ACTIONS
+    }
+    return _render(
+        request,
+        "run.html",
+        session,
+        scope,
+        run=run,
+        counts={action: len(ready) for action, (ready, _) in bulk.items()},
+        statuses=_count_by(run.plans),
+        triggers_on=any(_trigger_states(request)(i.plan, i.newer) for i in run.plans),
+        notice=request.session.pop("notice", None),
+    )
+
+
+def _count_by(items) -> dict:
+    counts: dict = {}
+    for item in items:
+        status = (
+            "superseded"
+            if item.newer and item.plan.status == "pending"
+            else item.plan.status
+        )
+        counts[status] = counts.get(status, 0) + 1
+    return counts
 
 
 @router.get("/runs", response_class=HTMLResponse)
