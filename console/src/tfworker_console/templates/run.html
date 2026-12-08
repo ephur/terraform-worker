@@ -7,6 +7,12 @@
     <h1 class="mono" style="font-size: 22px; font-weight: 600">{{ run.run_id }}</h1>
     <p>Planned {{ run.planned_at.strftime('%Y-%m-%d %H:%M') }} · {{ run.deployments | length }} deployment{{ '' if run.deployments | length == 1 else 's' }} in {{ run.stores | length }} store{{ '' if run.stores | length == 1 else 's' }}{% if run.commit %} · commit <span class="mono">{{ run.commit[:7] }}</span>{% endif %}{% if run.branch %} on <span class="mono">{{ run.branch }}</span>{% endif %}</p>
   </div>
+  {% if triggers_on %}
+  <div class="triggers">
+    {% if counts.apply %}<a class="btn btn-apply" href="{{ link(base ~ '/apply') }}">Apply all current ({{ counts.apply }})</a>{% else %}<span class="btn" aria-disabled="true" title="No plan in this run can be applied now">Apply all current (0)</span>{% endif %}
+    {% if counts.plan %}<a class="btn" href="{{ link(base ~ '/replan') }}">Re-plan all ({{ counts.plan }})</a>{% else %}<span class="btn" aria-disabled="true" title="No plan in this run can be re-planned by you">Re-plan all (0)</span>{% endif %}
+  </div>
+  {% endif %}
 </div>
 {% include "_notice.html" %}
 <div class="kpis" aria-label="Plans in this run" style="margin-bottom: 16px">
@@ -21,21 +27,24 @@
 </section>
 {% endif %}
 <div class="card table-card"><table>
-  <tr><th>Definition</th><th>Plan</th><th>Changes</th><th>Status</th>{% if triggers_on %}<th><span class="sr-only">Actions</span></th>{% endif %}</tr>
+  <tr><th>Definition</th><th>Plan</th><th>Changes</th><th>Status</th>{% if triggers_on %}<th>Apply all current</th><th><span class="sr-only">Actions</span></th>{% endif %}</tr>
   {% set ns = namespace(dep=None) %}
   {% for item in run.plans %}{% set p = item.plan %}
   {% if ns.dep != (p.store, p.deployment) %}{% set ns.dep = (p.store, p.deployment) %}
-  <tr class="dep"><td colspan="{{ 5 if triggers_on else 4 }}">{{ p.deployment }} <span class="muted" style="font-weight: 400">· {{ p.group }} · store {{ p.store }}</span></td></tr>
+  <tr class="dep"><td colspan="{{ 6 if triggers_on else 4 }}">{{ p.deployment }} <span class="muted" style="font-weight: 400">· {{ p.group }} · store {{ p.store }}</span></td></tr>
   {% endif %}
+  {% set why = apply_why.get((p.store, p.plan_id)) %}
   <tr>
     <td class="mono"><a href="/definitions/{{ p.definition | urlencode }}{% if scope_query %}?{{ scope_query }}{% endif %}">{{ p.definition }}</a></td>
     <td><a class="mono" href="{{ link('/plans/' ~ (p.store | urlencode) ~ '/' ~ (p.plan_id | urlencode)) }}">{{ p.plan_id }}</a></td>
     <td>{{ changes(p.add, p.change, p.destroy_count) }}</td>
     <td><span class="pill s-{{ p.status }}">{{ p.status }}</span>{% if item.newer and p.status == 'pending' %} <span class="pill s-superseded">superseded</span>{% endif %}</td>
     {% if triggers_on %}
+    <td>{% if why %}<span class="muted">skipped</span><br><span class="muted" style="font-size: 12px">{{ why }}</span>{% else %}<span class="hc h-ok">will send</span>{% endif %}</td>
     <td>{{ trigger_buttons(p, item.newer, quiet=True) }}</td>
     {% endif %}
   </tr>
   {% endfor %}
 </table></div>
+{% if triggers_on %}<p class="note">Apply all current sends one message per definition, each for that definition only. Re-plan all sends one per definition, each re-planning in this run, so the new plans replace these on this page. Every send is in the audit log.</p>{% endif %}
 {% endblock %}

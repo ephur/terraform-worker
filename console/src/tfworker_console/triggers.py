@@ -16,7 +16,7 @@ import datetime
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Literal, Mapping, Optional
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Tuple
 from urllib.parse import quote
 
 from jinja2 import TemplateSyntaxError, Undefined, UndefinedError
@@ -376,6 +376,60 @@ class Policy:
         if principal is None or not principal.allows("operator", group):
             return f"needs the operator role on {group}"
         return None
+
+
+PER_MESSAGE = "\u2039per message\u203a"
+
+
+def _leaves(value: Any, prefix: str = "") -> Dict[str, Any]:
+    if isinstance(value, Mapping) and value:
+        out: Dict[str, Any] = {}
+        for key, item in value.items():
+            out.update(_leaves(item, f"{prefix}{key}."))
+        return out
+    return {prefix[:-1]: json.dumps(value, sort_keys=True)}
+
+
+def _marked(value: Any, varying: set, prefix: str = "") -> Any:
+    if isinstance(value, Mapping) and value:
+        return {k: _marked(v, varying, f"{prefix}{k}.") for k, v in value.items()}
+    return PER_MESSAGE if prefix[:-1] in varying else value
+
+
+def fields(body: Any) -> Dict[str, Any]:
+    """A message's leaf values by dotted path, such as data.deployment."""
+    return {path: json.loads(text) for path, text in _leaves(body).items()}
+
+
+def columns(messages: List[Rendered], varying: List[str]) -> List[str]:
+    """
+    The fields a bulk preview shows as columns by default: those that differ
+    between messages, apart from each message's own event id and links.
+    """
+    found = [fields(m.body) for m in messages]
+
+    def quiet(path: str) -> bool:
+        values = [f.get(path) for f in found]
+        if all(v == m.event_id for v, m in zip(values, messages)):
+            return True
+        return all(
+            isinstance(v, str) and v.startswith(("http://", "https://")) for v in values
+        )
+
+    return [p for p in varying if not quiet(p)]
+
+
+def shared(bodies: List[Any]) -> Tuple[Any, List[str]]:
+    """
+    What several messages have in common: the first message with each field
+    that differs between them shown as PER_MESSAGE, and those fields' paths.
+    """
+    if not bodies:
+        return None, []
+    leaves = [_leaves(body) for body in bodies]
+    paths = list(dict.fromkeys(p for found in leaves for p in found))
+    varying = [p for p in paths if len({found.get(p) for found in leaves}) > 1]
+    return _marked(bodies[0], set(varying)), varying
 
 
 def variables_table() -> List[str]:

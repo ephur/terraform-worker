@@ -215,6 +215,15 @@
   .confirm pre { margin: 0; padding: 12px; border-radius: 10px; background: var(--bg-deep); border: 1px solid var(--rule); font: 12px/1.5 var(--mono); color: var(--soft); max-height: 420px; overflow: auto; }
   .confirm .row { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
   .hint { font-size: 12px; color: var(--muted); margin: 0; }
+  .confirm.wide { max-width: 1100px; }
+  .bulk { border: 1px solid var(--rule); border-radius: 10px; overflow: auto; }
+  .bulk pre { max-width: 640px; }
+  button.sort { all: unset; cursor: pointer; }
+  button.sort:hover, button.sort:focus-visible { color: var(--cyan); }
+  th[aria-sort=ascending] button.sort::after { content: ' \25B2'; }
+  th[aria-sort=descending] button.sort::after { content: ' \25BC'; }
+  .confirm-form { display: flex; flex-direction: column; gap: 8px; }
+  input.typed { height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--rule); background: var(--bg-deep); color: var(--fg); font: 13px var(--mono); }
   @media (max-width: 720px) {
     .who { margin-left: 0; } .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .deploys li { grid-template-columns: 1fr auto; } .deploys .deploy-n { grid-row: 1; grid-column: 2; } .deploys .tags, .deploys .bar { grid-column: 1 / -1; } .deploys .tags { flex-wrap: wrap; } .deploys .counts { justify-content: flex-start; }
