@@ -1,12 +1,12 @@
 {% extends "base.html" %}
-{% set what = 'plans the list matches' %}
+{% set what = 'definitions Fleet matches' if source == 'fleet' else 'plans the list matches' %}
 {% block title %}{{ label }} all {{ what }} · tfworker console{% endblock %}
 {% block content %}<script src="/static/sort.js" defer></script>{% set n = bulk.rows | length %}{% set back_href = link(back, **args) %}
-<div class="page-head"><div><nav class="crumbs" aria-label="Breadcrumb"><a href="{{ back_href }}">Plans</a> / {{ label | lower }} all matching</nav></div></div>
+<div class="page-head"><div><nav class="crumbs" aria-label="Breadcrumb"><a href="{{ back_href }}">{{ 'Fleet' if source == 'fleet' else 'Plans' }}</a> / {{ label | lower }} all matching</nav></div></div>
 <section class="card confirm wide" aria-labelledby="confirm-title">
   {% if action == 'apply' %}
   <h1 id="confirm-title" style="font-size: 20px">Apply {{ n }} plan{{ '' if n == 1 else 's' }} for the {{ what }}?</h1>
-  <p class="hint">Filters: <span class="mono">{{ filter_text }}</span>{% if scope_query %}, within the current scope{% endif %}. Every match was checked just now, including those on other pages. One message per definition; the worker checks each plan again before applying it.</p>
+  <p class="hint">Filters: <span class="mono">{{ filter_text }}</span>{% if scope_query %}, within the current scope{% endif %}. Every match was checked just now, including those on other pages. One message per definition{% if source == 'fleet' %}, for its newest current pending plan{% endif %}; the worker checks each plan again before applying it.</p>
   {% else %}
   <h1 id="confirm-title" style="font-size: 20px">Re-plan {{ n }} definition{{ '' if n == 1 else 's' }} for the {{ what }}?</h1>
   <p class="hint">Filters: <span class="mono">{{ filter_text }}</span>{% if scope_query %}, within the current scope{% endif %}. One message per definition, each asking for a new plan made with the inputs recorded on its newest matching plan. Each re-plans in its source plan's run; a message that sends <span class="mono">new_run_id</span> starts run <span class="mono">{{ batch.new_run_id }}</span> instead, shared by all of them.</p>
