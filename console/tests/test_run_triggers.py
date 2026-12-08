@@ -315,13 +315,16 @@ class TestScreens:
         assert triggers.PER_MESSAGE in confirm
         assert 'Type <span class="mono">apply 2</span> to confirm' in confirm
         assert '<span class="mono">dns</span> in east: the plan is stale' in confirm
-        assert "Also different in each message" in confirm
+        assert "data-colpick hidden" in confirm
+        assert 'type="checkbox" value="data.deployment" checked data-default' in confirm
+        # each message's own event id differs but is left to the picker
+        assert 'data-col="id" hidden' in confirm
         assert '<script src="/static/sort.js" defer></script>' in confirm
         assert "data-sort>deployment</button>" in confirm
         assert "data-v='\"west\"'" in confirm
         script = client.get("/static/sort.js")
         assert script.headers["content-type"].startswith("text/javascript")
-        assert "data-sort" in script.text
+        assert "data-sort" in script.text and "tfworker.bulk.columns" in script.text
         digest = re.search(r'name="digest" value="(\w+)"', confirm).group(1)
         wrong = client.post(
             "/runs/run-1/apply",
@@ -544,3 +547,34 @@ class TestPreviewApi:
         assert skipped["plan_id"] == "p-east-dns" and "stale" in skipped["reason"]
         assert client.get("/api/v1/runs/run-1/destroy/preview").status_code == 404
         assert client.get("/api/v1/runs/nope/apply/preview").status_code == 404
+
+
+class TestBulkColumns:
+    def preview(self, *bodies):
+        from types import SimpleNamespace
+
+        from tfworker_console.web import bulk_preview
+
+        ready = [
+            SimpleNamespace(message=SimpleNamespace(body=b, event_id=b.get("id")))
+            for b in bodies
+        ]
+        return bulk_preview(SimpleNamespace(ready=ready))
+
+    def test_every_field_is_a_column_and_differing_ones_shown(self):
+        found = self.preview(
+            {"id": "e1", "data": {"a": 1, "b": "x"}},
+            {"id": "e2", "data": {"a": 2, "b": "x", "c": "<b>"}},
+        )
+        assert found["columns"] == [
+            {"path": "id", "differs": True, "shown": False},
+            {"path": "data.a", "differs": True, "shown": True},
+            {"path": "data.b", "differs": False, "shown": False},
+            {"path": "data.c", "differs": True, "shown": True},
+        ]
+        assert "data.c" not in found["rows"][0]["fields"]
+        assert found["rows"][1]["fields"]["data.c"] == "<b>"
+
+    def test_no_messages(self):
+        found = self.preview()
+        assert found["columns"] == [] and found["rows"] == []
