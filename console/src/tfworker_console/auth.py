@@ -14,6 +14,7 @@ password with optional TOTP. Integrations use API tokens. With
 import base64
 import hashlib
 import hmac
+import logging
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -31,6 +32,8 @@ from sqlalchemy.orm import Session
 
 from . import db
 from .settings import load_config_file
+
+log = logging.getLogger(__name__)
 
 Role = Literal["viewer", "operator", "admin"]
 RANKS: Dict[str, int] = {"viewer": 0, "operator": 1, "admin": 2}
@@ -301,6 +304,17 @@ def pkce_pair() -> tuple:
     return verifier, challenge
 
 
+def _provider_error(response: httpx.Response) -> str:
+    """The OAuth error and description from a failed token response."""
+    try:
+        body = response.json()
+        error = str(body.get("error", ""))[:100]
+        description = str(body.get("error_description", ""))[:500]
+    except (ValueError, AttributeError):
+        return "(no JSON error)"
+    return f"{error}: {description}" if description else error or "(no error)"
+
+
 class OIDCClient:
     """
     The authorization code flow with PKCE against one issuer, such as Okta,
@@ -377,14 +391,22 @@ class OIDCClient:
             "code": code,
             "redirect_uri": redirect_uri,
             "code_verifier": verifier,
-            "client_id": self.client_id,
         }
-        auth = (self.client_id, self.client_secret) if self.client_secret else None
+        # one authentication method per request (RFC 6749 2.3)
+        auth = None
+        if self.client_secret:
+            auth = (self.client_id, self.client_secret)
+        else:
+            data["client_id"] = self.client_id
         endpoint = self.metadata["token_endpoint"]
         try:
             with self._http() as client:
                 response = client.post(endpoint, data=data, auth=auth, timeout=10)
             if response.status_code != 200:
+                log.warning(
+                    f"token request refused: HTTP {response.status_code} "
+                    f"{_provider_error(response)}"
+                )
                 raise AuthError("the identity provider refused the sign-in")
             id_token = response.json().get("id_token")
         except (httpx.HTTPError, ValueError) as e:

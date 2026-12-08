@@ -29,6 +29,7 @@ from tfworker_console.auth import (
     hash_password,
     load_roles,
     new_token,
+    pkce_pair,
     token_hash,
 )
 from tfworker_console.cli import main
@@ -514,6 +515,22 @@ class StubProvider:
         self.token_status = 200
         self.claims = {}
         self.jwks_fetches = 0
+        self.secret = "s3cret"
+
+    def client_auth_error(self, headers, form):
+        """Like Okta: one authentication method, with the right credentials."""
+        header = headers.get("authorization")
+        if header and "client_id" in form:
+            return {
+                "error": "invalid_request",
+                "error_description": "Cannot supply multiple client credentials.",
+            }
+        if header:
+            basic = base64.b64decode(header.removeprefix("Basic ")).decode()
+            ok = basic == f"{CLIENT_ID}:{self.secret}"
+        else:
+            ok = self.secret is None and form.get("client_id") == CLIENT_ID
+        return None if ok else {"error": "invalid_client"}
 
     def jwks(self):
         jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(self.key.public_key()))
@@ -561,6 +578,9 @@ class StubProvider:
             return httpx.Response(200, json=self.jwks())
         if path == "/token":
             form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+            refused = self.client_auth_error(request.headers, form)
+            if refused:
+                return httpx.Response(401, json=refused)
             params = self.codes.pop(form["code"], None)
             if params is None or self.token_status != 200:
                 return httpx.Response(self.token_status if params else 400)
@@ -842,6 +862,33 @@ class TestSSO:
         )
         with pytest.raises(AuthError, match="no ID token"):
             client.exchange("c", "v", "r", "n")
+
+    def test_a_public_client_sends_its_id_in_the_body(self, provider):
+        provider.secret = None
+        client = OIDCClient(
+            ISSUER,
+            CLIENT_ID,
+            None,
+            "openid",
+            http=lambda: httpx.Client(transport=httpx.MockTransport(provider.handler)),
+            clock=NOW.timestamp,
+        )
+        verifier, challenge = pkce_pair()
+        provider.codes["c"] = {
+            "nonce": "n",
+            "redirect_uri": "r",
+            "code_challenge": challenge,
+        }
+        assert client.exchange("c", verifier, "r", "n")["sub"]
+
+    def test_a_refused_token_request_logs_the_provider_error(
+        self, sso, provider, caplog
+    ):
+        provider.secret = "rotated"
+        refused = sso_sign_in(sso, provider)
+        assert refused.status_code == 401 and "refused the sign-in" in refused.text
+        assert "HTTP 401 invalid_client" in caplog.text
+        assert "rotated" not in caplog.text
 
     def test_break_glass_only_while_sso_is_enforced(
         self, engine, sessions, files  # noqa: F811
