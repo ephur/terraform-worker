@@ -349,6 +349,8 @@ class DefinitionDeployment(BaseModel):
     # the newest of pending_plans
     pending_plan: Optional[PlanView] = None
     pending_plans: List[PlanView] = []
+    # the newest plan of any status, when none is pending, to re-plan from
+    latest_plan: Optional[PlanView] = None
     # the riskiest changes of the newest pending plan
     preview: List[ResourceChangeView] = []
     lock: Optional[LockView] = None
@@ -1392,9 +1394,13 @@ def definition(
         ]
         pending = [p.model_copy(update={"siblings": len(pending) - 1}) for p in pending]
         preview = []
+        latest = None
         if pending:
             newest = session.get(db.Plan, (pending[0].store, pending[0].plan_id))
             preview = _riskiest(newest.body, 3)
+        else:
+            row = session.scalars(plans.limit(1)).first()
+            latest = row and _plan_view(row, now, scope)
         recent_keys = session.execute(
             select(db.Run.store, db.Run.record_id)
             .join(
@@ -1424,6 +1430,7 @@ def definition(
                 health=health,
                 pending_plan=pending[0] if pending else None,
                 pending_plans=pending,
+                latest_plan=latest,
                 preview=preview,
                 lock=lock_rows.get(key),
                 recent_runs=runs,

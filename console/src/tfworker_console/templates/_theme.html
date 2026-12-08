@@ -205,6 +205,16 @@
   .kpi b { display: block; font: 600 18px var(--mono); color: var(--fg); }
   tr.dep td { background: var(--bg-deep); font-weight: 600; font-size: 12.5px; }
   details.lazy > summary { cursor: pointer; color: var(--cyan); font-size: 12px; }
+  .btn-apply { background: var(--green); border-color: var(--green); color: var(--bg); font-weight: 600; }
+  .btn-apply:hover { color: var(--bg); }
+  .btn-sm { height: 30px; padding: 0 11px; font-size: 12.5px; }
+  .triggers { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
+  .triggers .why { flex-basis: 100%; text-align: right; font-size: 11.5px; color: var(--pink); }
+  .sib-row .triggers { grid-column: 2; }
+  .confirm { max-width: 820px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .confirm pre { margin: 0; padding: 12px; border-radius: 10px; background: var(--bg-deep); border: 1px solid var(--rule); font: 12px/1.5 var(--mono); color: var(--soft); max-height: 420px; overflow: auto; }
+  .confirm .row { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+  .hint { font-size: 12px; color: var(--muted); margin: 0; }
   @media (max-width: 720px) {
     .who { margin-left: 0; } .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .deploys li { grid-template-columns: 1fr auto; } .deploys .deploy-n { grid-row: 1; grid-column: 2; } .deploys .tags, .deploys .bar { grid-column: 1 / -1; } .deploys .tags { flex-wrap: wrap; } .deploys .counts { justify-content: flex-start; }

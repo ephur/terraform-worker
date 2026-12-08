@@ -2,6 +2,7 @@ import json
 
 import boto3
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from test_actions import (
     BUCKET,
@@ -19,13 +20,16 @@ from test_actions import (
 from test_reconcile import aws  # noqa: F401
 from test_reconcile import engine  # noqa: F401
 from test_reconcile import sessions  # noqa: F401
+from test_reconcile import bucket, put, status
 from tfworker.report import Provenance
 from tfworker.report.models import RepositoryState
+from tfworker.util.plan_manifest import S3ManifestStore
 
 from tfworker_console import triggers
 from tfworker_console.actions import Actions, trigger_context
+from tfworker_console.app import create_app
 from tfworker_console.reconcile import Reconciler
-from tfworker_console.settings import ConfigError
+from tfworker_console.settings import ConfigError, ConsoleSettings
 from tfworker_console.stores import StoreConfig, StoresFile, load_stores
 
 QUEUE = "https://sqs.us-east-1.amazonaws.com/123456789012/apply"
@@ -587,3 +591,237 @@ class TestReplan:
         world.add_plan(manifest())
         world.reconcile()
         refused(lambda: world.send(action="plan", who=VIEWER), 403, "operator")
+
+
+class TestPreview:
+    def test_renders_without_sending_or_auditing(self, world):
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        check = world.actions().trigger_preview(
+            OPERATOR, "prod", "plan-1", "apply", NOW, URL
+        )
+        assert check.refused is None and check.queue == QUEUE
+        assert check.message.body["data"]["plan_id"] == "plan-1"
+        assert received(world.sqs, world.apply_url) == [] and world.audit() == []
+
+    def test_says_why_it_would_be_refused(self, world):
+        world.add_plan(manifest())
+        world.state(serial=5)
+        world.reconcile()
+        check = world.actions().trigger_preview(
+            OPERATOR, "prod", "plan-1", "apply", NOW, URL
+        )
+        assert "stale" in check.refused and check.message is None
+        denied = world.actions().trigger_preview(
+            VIEWER, "prod", "plan-1", "plan", NOW, URL
+        )
+        assert "operator" in denied.refused
+
+    def test_a_store_error(self, world):
+        world.add_plan(manifest())
+        world.reconcile()
+        world.state()
+        world.s3.put_object(
+            Bucket=BUCKET, Key="tf/east/network/terraform.tfstate", Body=b"[1]"
+        )
+        check = world.actions().trigger_preview(
+            OPERATOR, "prod", "plan-1", "apply", NOW, URL
+        )
+        assert "could not be read" in check.refused
+
+    def test_previewing_does_not_project(self, world, mocker):
+        world.add_plan(manifest())
+        world.reconcile()
+        world.plans().write(
+            world.plans().record_key("network", "plan-1"),
+            manifest().moved("discarded", NOW),
+        )
+        check = world.actions().trigger_preview(
+            OPERATOR, "prod", "plan-1", "apply", NOW, URL
+        )
+        assert "discarded" in check.refused
+        assert world.row().status == "pending"
+
+    def test_a_message_that_does_not_render(self, world):
+        world.store = store_with(
+            {"plan": spec(message={"x": "{{ metadata.attempt / 0 }}"})}
+        )
+        world.add_plan(manifest(provenance=PROVENANCE))
+        world.reconcile()
+        check = world.actions().trigger_preview(
+            OPERATOR, "prod", "plan-1", "plan", NOW, URL
+        )
+        assert "can't be rendered" in check.refused
+        refused(lambda: world.send(action="plan"), 409, "can't be rendered")
+
+
+@pytest.fixture
+def client(world, engine, tmp_path):  # noqa: F811
+    stores = tmp_path / "stores.yaml"
+    stores.write_text(
+        "trigger:\n"
+        f"  apply:\n    queue_url: {QUEUE}\n    region: us-east-1\n"
+        f"  plan:\n    queue_url: {PLAN_QUEUE}\n    region: us-east-1\n"
+        "stores:\n  - name: prod\n    region: us-east-1\n    bucket: state\n"
+        "    prefix: tf/{deployment}\n"
+        "  - name: quiet\n    region: us-east-1\n    bucket: quiet\n"
+        "    trigger:\n      apply: ~\n      plan: ~\n"
+    )
+    groups = tmp_path / "groups.yaml"
+    groups.write_text(
+        "groups:\n  - name: Production\n    plan_ttl: 1d\n  - name: Sandbox\n"
+        "rules:\n  - match: 'sandbox-*'\n    group: Sandbox\n"
+        "  - match: '*'\n    group: Production\n"
+    )
+    app = create_app(
+        ConsoleSettings(
+            database_url=engine.url.render_as_string(hide_password=False),
+            stores_file=str(stores),
+            groups_file=str(groups),
+            reconcile_interval=0,
+            public_url="https://console.example.com/",
+        )
+    )
+    app.state.sessions = world.sessions
+    app.state.actions.sessions = world.sessions
+    app.state.clock = lambda: NOW
+    return TestClient(app)
+
+
+class TestScreens:
+    def test_plan_page_confirm_and_send(self, world, client):
+        world.add_plan(manifest(provenance=PROVENANCE))
+        world.state()
+        world.reconcile()
+        page = client.get("/plans/prod/plan-1").text
+        assert 'href="/plans/prod/plan-1/apply"' in page
+        assert 'href="/plans/prod/plan-1/replan"' in page
+        confirm = client.get("/plans/prod/plan-1/apply").text
+        assert 'Apply <span class="mono">network</span> in east?' in confirm
+        assert "io.tfworker.apply.requested.v1" in confirm
+        assert "https://console.example.com/plans/prod/plan-1" in confirm
+        assert 'action="/plans/prod/plan-1/apply"' in confirm
+        done = client.post("/plans/prod/plan-1/apply", data={"back": "plan"})
+        assert done.url.path == "/plans/prod/plan-1"
+        assert 'class="notice ok"' in done.text and "apply requested" in done.text
+        assert len(received(world.sqs, world.apply_url)) == 1
+        assert "plan.apply" in client.get("/audit").text
+
+    def test_a_refused_confirm_page(self, world, client):
+        world.add_plan(manifest())
+        world.state(serial=8)
+        world.reconcile()
+        confirm = client.get("/plans/prod/plan-1/apply").text
+        assert "can't be sent" in confirm and "stale" in confirm
+        assert "Send apply" not in confirm
+
+    def test_unknown_pages(self, world, client):
+        world.add_plan(manifest())
+        world.reconcile()
+        assert client.get("/plans/prod/plan-1/destroy").status_code == 404
+        assert client.get("/plans/prod/nope/replan").status_code == 404
+
+    def test_definition_page_buttons_and_reasons(self, world, client):
+        world.add_plan(manifest())
+        world.add_plan(
+            manifest(
+                plan_id="plan-2",
+                run_id="run-2",
+                created=NOW - HOUR / 2,
+                plan_key="tf/east/run-2/network/terraform.tfplan",
+            )
+        )
+        world.add_plan(manifest(deployment="west", plan_id="plan-3", status="applied"))
+        for deployment in ("east", "west"):
+            put(
+                world.s3,
+                BUCKET,
+                f"tf/{deployment}/_tfworker/status/network.json",
+                status(deployment, f"tf/{deployment}", "network"),
+            )
+        world.reconcile()
+        page = client.get("/definitions/network").text
+        assert 'href="/plans/prod/plan-2/apply"' in page
+        assert 'href="/plans/prod/plan-1/apply"' not in page
+        assert "superseded by a newer pending plan" in page
+        assert 'href="/plans/prod/plan-1/replan"' in page
+        # west has no pending plan: re-plan from its newest, no apply
+        assert "No plan is pending" in page
+        assert 'href="/plans/prod/plan-3/replan"' in page
+        assert "the plan is applied" not in page
+
+    def test_no_buttons_for_a_viewer(self, world, client, monkeypatch):
+        world.add_plan(manifest())
+        world.reconcile()
+        monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", VIEWER)
+        page = client.get("/plans/prod/plan-1").text
+        assert 'href="/plans/prod/plan-1/apply"' not in page
+        assert "needs the operator role on Production" in page
+
+    def test_a_store_without_triggers_has_no_buttons(self, world, client):
+        quiet = bucket("quiet")
+        plans = S3ManifestStore(quiet, "quiet", "terraform/state/east")
+        plan = manifest(
+            plan_id="quiet-1", plan_key="terraform/state/east/network/terraform.tfplan"
+        )
+        plans.write(plans.record_key("network", "quiet-1"), plan)
+        Reconciler(
+            load_stores(client.app.state.settings.stores_file),
+            world.sessions,
+            lambda: NOW,
+            GROUPS,
+        ).reconcile_all()
+        page = client.get("/plans/quiet/quiet-1").text
+        assert "/quiet-1/apply" not in page and "Re-plan" not in page
+
+    @pytest.mark.parametrize(
+        "fields, why",
+        [
+            (dict(status="applied"), "the plan is applied"),
+            (dict(storage="local"), "kept local"),
+            (dict(expired=True), "expired"),
+            (dict(over_ttl=True), "plan TTL"),
+        ],
+    )
+    def test_apply_blocked_reasons(self, fields, why):
+        from tfworker_console.queries import PlanView
+        from tfworker_console.web import _apply_blocked
+
+        values = dict(
+            store="prod",
+            deployment="east",
+            group="Production",
+            definition="network",
+            plan_id="p",
+            run_id="r",
+            status="pending",
+            storage="backend",
+            destroy=False,
+            created_at=NOW,
+        )
+        plan = PlanView(**{**values, **fields})
+        assert why in _apply_blocked(plan, False)
+        assert _apply_blocked(PlanView(**values), False) is None
+
+    def test_viewers_are_refused_on_screens_and_api(self, world, client, monkeypatch):
+        world.add_plan(manifest())
+        world.reconcile()
+        monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", VIEWER)
+        page = client.post("/plans/prod/plan-1/apply", data={"back": "plan"})
+        assert 'class="notice bad"' in page.text and "operator role" in page.text
+        api = client.post("/api/v1/plans/prod/plan-1/replan")
+        assert api.status_code == 403
+        assert received(world.sqs, world.plan_url) == []
+
+    def test_api(self, world, client):
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        response = client.post("/api/v1/plans/prod/plan-1/replan")
+        assert response.status_code == 200, response.text
+        assert response.json()["action"] == "replan"
+        (body,) = received(world.sqs, world.plan_url)
+        assert body["source"] == "https://console.example.com/plans/prod/plan-1"
+        again = client.post("/api/v1/plans/prod/plan-1/apply")
+        assert again.status_code == 200

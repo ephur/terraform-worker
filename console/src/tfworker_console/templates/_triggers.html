@@ -1,0 +1,10 @@
+{# Apply and Re-plan buttons for one plan; each opens a confirm page that shows the message. #}
+{% macro trigger_buttons(plan, newer=False, only=None) %}{% set states = trigger_states(plan, newer) | selectattr('action', 'in', [only] if only else ['apply', 'plan']) | list %}{% if states %}
+<span class="triggers">
+  {% set whys = [] %}
+  {% for t in states %}
+  {% if t.why %}<span class="btn btn-sm" aria-disabled="true" title="{{ t.why }}">{{ t.label }}</span>{% set _ = whys.append(t.label ~ ': ' ~ t.why) %}
+  {% else %}<a class="btn btn-sm{% if t.action == 'apply' %} btn-apply{% endif %}" href="{{ link('/plans/' ~ (plan.store | urlencode) ~ '/' ~ (plan.plan_id | urlencode) ~ '/' ~ t.verb) }}">{{ t.label }}</a>{% endif %}
+  {% endfor %}
+  {% if whys %}<span class="why">{{ whys | join('; ') }}</span>{% endif %}
+</span>{% endif %}{% endmacro %}
