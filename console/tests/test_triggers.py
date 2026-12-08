@@ -1,8 +1,20 @@
 import json
 
+import boto3
 import pytest
 from pydantic import ValidationError
-from test_actions import BUCKET, NOW
+from test_actions import (
+    BUCKET,
+    GROUPS,
+    NOW,
+    OPERATOR,
+    SANDBOX_OPERATOR,
+    STALE_AFTER,
+    VIEWER,
+    World,
+    manifest,
+    refused,
+)
 from test_reconcile import aws  # noqa: F401
 from test_reconcile import engine  # noqa: F401
 from test_reconcile import sessions  # noqa: F401
@@ -10,6 +22,8 @@ from tfworker.report import Provenance
 from tfworker.report.models import RepositoryState
 
 from tfworker_console import triggers
+from tfworker_console.actions import Actions, trigger_context
+from tfworker_console.reconcile import Reconciler
 from tfworker_console.settings import ConfigError
 from tfworker_console.stores import StoreConfig, StoresFile, load_stores
 
@@ -190,6 +204,34 @@ class TestRender:
         with pytest.raises(triggers.TemplateError, match="nothing"):
             triggers.render_message("apply", mine, self.context)
 
+    def test_the_documented_variables_are_the_context(self):
+        target = type(
+            "T", (), {"store": "prod", "deployment": "east", "definition": "network"}
+        )
+        context = trigger_context(
+            "plan",
+            target,
+            manifest(provenance=PROVENANCE),
+            OPERATOR,
+            URL,
+            "new-run",
+            "event",
+        )
+        assert list(context) == list(triggers.VARIABLES)
+        assert set(triggers.SAMPLE_CONTEXT) == set(triggers.VARIABLES)
+        assert context["metadata"] == {"pipeline": "4821", "attempt": 2}
+        assert (context["commit"], context["branch"]) == ("4be1c09", "main")
+
+    def test_a_manifest_without_metadata(self):
+        target = type(
+            "T", (), {"store": "prod", "deployment": "east", "definition": "network"}
+        )
+        context = trigger_context(
+            "apply", target, manifest(expires_at=None), OPERATOR, URL, "r", "e"
+        )
+        assert context["metadata"] == {} and context["commit"] is None
+        assert context["new_run_id"] is None and context["plan_expires_at"] is None
+
 
 class TestStoresFile:
     def test_global_and_store_triggers(self, tmp_path):
@@ -238,3 +280,233 @@ STORE = StoreConfig(
     prefix="tf/{deployment}",
     trigger=TRIGGER,
 )
+
+
+def store_with(trigger):
+    return StoreConfig(
+        name="prod",
+        region="us-east-1",
+        bucket=BUCKET,
+        prefix="tf/{deployment}",
+        trigger=trigger,
+    )
+
+
+def queue(name):
+    sqs = boto3.client("sqs", region_name="us-east-1")
+    return sqs.create_queue(QueueName=name)["QueueUrl"], sqs
+
+
+def received(sqs, url):
+    messages = sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10).get(
+        "Messages", []
+    )
+    return [json.loads(m["Body"]) for m in messages]
+
+
+class Triggers(World):
+    def __init__(self, sessions, store=STORE):  # noqa: F811
+        super().__init__(sessions)
+        self.store = store
+        self.apply_url, self.sqs = queue("apply")
+        self.plan_url, _ = queue("plan")
+
+    def reconcile(self):
+        Reconciler([self.store], self.sessions, lambda: NOW, GROUPS).reconcile_all()
+
+    def actions(self, **kw) -> Actions:
+        return Actions({"prod": self.store}, self.sessions, GROUPS, STALE_AFTER, **kw)
+
+    def send(
+        self, action="apply", who=OPERATOR, plan_id="plan-1", now=NOW, url=URL, **kw
+    ):
+        return self.actions(**kw).trigger(who, "prod", plan_id, action, now, url)
+
+
+@pytest.fixture
+def world(aws, sessions):  # noqa: F811
+    return Triggers(sessions)
+
+
+class TestApply:
+    def test_sends_one_definition_and_audits(self, world):
+        world.add_plan(manifest(provenance=PROVENANCE))
+        world.state()
+        world.reconcile()
+        result = world.send()
+        assert result.outcome == "done" and "message" in result.message
+        (body,) = received(world.sqs, world.apply_url)
+        assert body["type"] == "io.tfworker.apply.requested.v1"
+        assert body["subject"] == "east/network"
+        assert body["source"] == URL
+        data = body["data"]
+        assert data["definition"] == "network" and data["plan_id"] == "plan-1"
+        assert data["run_id"] == "run-1" and data["requested_by"] == "olga"
+        assert data["metadata"] == {"pipeline": "4821", "attempt": 2}
+        assert "branch" in data and "plan_expires_at" in data
+        (entry,) = world.audit()
+        assert entry.action == "plan.apply" and entry.outcome == "done"
+        assert entry.target == "plan-1" and "message" in entry.detail
+        # the console never moves the plan
+        assert world.row().status == "pending"
+
+    def test_a_custom_message(self, world):
+        store = store_with(
+            {
+                "apply": spec(
+                    message={
+                        "limit": "{{ definition }}",
+                        "pr": "{{ metadata.pull_request }}",
+                        "attempt": "{{ metadata.attempt }}",
+                    }
+                )
+            }
+        )
+        world.store = store
+        world.add_plan(manifest(provenance=PROVENANCE))
+        world.state()
+        world.reconcile()
+        world.send()
+        assert received(world.sqs, world.apply_url) == [
+            {"limit": "network", "attempt": 2}
+        ]
+
+    @pytest.mark.parametrize(
+        "plan, state, match",
+        [
+            (dict(status="applied"), 3, "applied, not pending"),
+            (dict(storage="local"), 3, "kept local"),
+        ],
+    )
+    def test_refuses_plans_that_are_not_current(self, world, plan, state, match):
+        world.add_plan(manifest(**plan))
+        world.state(serial=state)
+        world.reconcile()
+        refused(lambda: world.send(), 409, match)
+        assert received(world.sqs, world.apply_url) == []
+        assert world.audit()[-1].outcome == "refused"
+
+    def test_authorization(self, world):
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        refused(lambda: world.send(who=VIEWER), 403, "operator role on Production")
+        # a group the caller can't see is not there at all
+        refused(lambda: world.send(who=SANDBOX_OPERATOR), 404, "no plan")
+        assert [e.outcome for e in world.audit()] == ["forbidden"]
+
+    def test_a_narrower_policy_plugs_in(self, world):
+        class OnlyDns(triggers.Policy):
+            def denied(self, principal, action, store, deployment, definition, group):
+                if definition != "dns":
+                    return f"{principal.name} may only {action} dns"
+                return None
+
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        refused(lambda: world.send(policy=OnlyDns()), 403, "olga may only apply dns")
+
+    def test_no_trigger_for_the_store(self, world):
+        world.store = store_with({"plan": spec()})
+        world.add_plan(manifest())
+        world.reconcile()
+        refused(lambda: world.send(), 409, "no apply trigger is configured")
+
+    def test_unknown(self, world):
+        world.add_plan(manifest())
+        world.reconcile()
+        refused(lambda: world.send(action="destroy"), 404, "no trigger named")
+        refused(lambda: world.send(plan_id="nope"), 404, "no plan nope")
+
+    def test_a_missing_manifest(self, world):
+        key = world.add_plan(manifest())
+        world.reconcile()
+        world.s3.delete_object(Bucket=BUCKET, Key=key)
+        refused(lambda: world.send(), 409, "gone or unreadable")
+
+    def test_a_failed_send(self, world):
+        class Broken:
+            def send_message(self, **kw):
+                raise RuntimeError("queue is down")
+
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        refused(
+            lambda: world.send(queue_client_for=lambda spec: Broken()), 502, "failed"
+        )
+        assert world.audit()[-1].outcome == "failed"
+
+    def test_a_queue_that_refuses(self, world):
+        world.store = store_with(
+            {"apply": spec(queue_url=QUEUE.replace("apply", "missing"))}
+        )
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        refused(lambda: world.send(), 502, "message could not be sent")
+
+    def test_without_a_console_url(self, world):
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        world.send(url=None)
+        (body,) = received(world.sqs, world.apply_url)
+        assert "source" not in body
+
+    def test_fifo_queues(self, world):
+        sqs = boto3.client("sqs", region_name="us-east-1")
+        url = sqs.create_queue(
+            QueueName="apply.fifo", Attributes={"FifoQueue": "true"}
+        )["QueueUrl"]
+        world.store = store_with(
+            {"apply": spec(queue_url=url, message_group_id="{{ deployment }}")}
+        )
+        world.add_plan(manifest())
+        world.state()
+        world.reconcile()
+        world.send()
+        messages = sqs.receive_message(QueueUrl=url, AttributeNames=["All"])["Messages"]
+        assert messages[0]["Attributes"]["MessageGroupId"] == "east"
+        assert messages[0]["Attributes"]["MessageDeduplicationId"] == "apply-plan-1"
+
+    def test_fifo_defaults(self, world):
+        sqs = boto3.client("sqs", region_name="us-east-1")
+        url = sqs.create_queue(QueueName="plan.fifo", Attributes={"FifoQueue": "true"})[
+            "QueueUrl"
+        ]
+        world.store = store_with({"plan": spec(queue_url=url)})
+        world.add_plan(manifest())
+        world.reconcile()
+        world.send(action="plan")
+        world.send(action="plan")
+        messages = sqs.receive_message(
+            QueueUrl=url, AttributeNames=["All"], MaxNumberOfMessages=10
+        )["Messages"]
+        assert {m["Attributes"]["MessageGroupId"] for m in messages} == {"tfworker"}
+        assert len(messages) == 2
+
+
+class TestReplan:
+    @pytest.mark.parametrize("status", ["pending", "stale", "applied", "superseded"])
+    def test_from_any_status(self, world, status):
+        world.add_plan(manifest(status=status, provenance=PROVENANCE))
+        world.state(serial=9)
+        world.reconcile()
+        result = world.send(action="plan")
+        assert "as run" not in result.message
+        (body,) = received(world.sqs, world.plan_url)
+        assert body["type"] == "io.tfworker.plan.requested.v1"
+        data = body["data"]
+        assert data["run_id"] == "run-1"
+        assert data["source_plan_id"] == "plan-1"
+        assert data["labels"] == {"origin": "ci"}
+        assert data["metadata"] == {"pipeline": "4821", "attempt": 2}
+        assert data["commit"] == "4be1c09"
+        assert world.audit()[-1].action == "plan.replan"
+
+    def test_needs_the_role_too(self, world):
+        world.add_plan(manifest())
+        world.reconcile()
+        refused(lambda: world.send(action="plan", who=VIEWER), 403, "operator")
