@@ -28,7 +28,7 @@ function saveColumnChoice(choice) {
       added: Object.keys(choice.added), removed: Object.keys(choice.removed)
     }));
   } catch (e) {
-    // storage can be off; the choice then lasts this page
+    // storage can be off; the default columns then stay
   }
 }
 
