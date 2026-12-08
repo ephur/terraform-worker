@@ -1,3 +1,8 @@
+# Unreleased
+
+## Features and changes
+- An unquoted date or time in a trigger message template (YAML reads `2026-12-05` as a date) is sent as its ISO 8601 string, such as `"2026-12-05"` or `"2026-12-05T10:30:00+00:00"`, instead of being refused with "quote dates and times" (#386).
+
 # 1.1.0 (2026-12-07)
 
 ## Breaking changes

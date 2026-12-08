@@ -1,7 +1,9 @@
+import datetime
 import json
 
 import boto3
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from test_actions import (
@@ -26,7 +28,7 @@ from tfworker.report.models import RepositoryState
 from tfworker.util.plan_manifest import S3ManifestStore
 
 from tfworker_console import triggers
-from tfworker_console.actions import Actions, trigger_context
+from tfworker_console.actions import Actions, build_message_variables
 from tfworker_console.app import create_app
 from tfworker_console.reconcile import Reconciler
 from tfworker_console.settings import ConfigError, ConsoleSettings
@@ -101,7 +103,6 @@ class TestMerge:
             ({"message": {"a": "{{ oops"}}, "oops"),
             ({"message_group_id": "{% if %}"}, "message_group_id|if"),
             ({"bogus": 1}, "bogus|extra"),
-            ({"message": {"when": __import__("datetime").date(2026, 1, 1)}}, "JSON"),
             ({"message": {"n": float("nan")}}, "is not JSON"),
             ({"credentials": {"role_arn": "a", "profile": "b"}}, "not both"),
         ],
@@ -144,6 +145,20 @@ class TestRender:
         for bad in (float("inf"), float("nan")):
             with pytest.raises(triggers.TemplateError, match="is not JSON"):
                 triggers.render({"v": bad}, self.context)
+
+    def test_unquoted_yaml_dates_and_times_are_sent_as_iso_strings(self):
+        message = yaml.safe_load(
+            "day: 2026-12-05\nat: 2026-12-05T10:30:00Z\nlist: [2026-01-02]\n"
+        )
+        out = triggers.render(message, self.context)
+        assert out == {
+            "day": "2026-12-05",
+            "at": "2026-12-05T10:30:00+00:00",
+            "list": ["2026-01-02"],
+        }
+        assert triggers.render({"t": datetime.time(9, 5)}, self.context) == {
+            "t": "09:05:00"
+        }
 
     def test_nulls_and_undefined_are_left_out(self):
         out = triggers.render(
@@ -213,7 +228,7 @@ class TestRender:
         target = type(
             "T", (), {"store": "prod", "deployment": "east", "definition": "network"}
         )
-        context = trigger_context(
+        context = build_message_variables(
             "plan",
             target,
             manifest(provenance=PROVENANCE),
@@ -231,7 +246,7 @@ class TestRender:
         target = type(
             "T", (), {"store": "prod", "deployment": "east", "definition": "network"}
         )
-        context = trigger_context(
+        context = build_message_variables(
             "apply", target, manifest(expires_at=None), OPERATOR, URL, "r", "e"
         )
         assert context["metadata"] == {} and context["commit"] is None
@@ -471,7 +486,7 @@ class TestApply:
         world.reconcile()
         refused(lambda: world.send(), 502, "message could not be sent")
 
-    def test_a_second_apply_is_held_back(self, world):
+    def test_a_second_apply_within_15_minutes_is_refused(self, world):
         world.add_plan(manifest())
         world.state()
         world.reconcile()
@@ -786,7 +801,7 @@ class TestScreens:
         ],
     )
     def test_apply_blocked_reasons(self, fields, why):
-        from tfworker_console.api import _apply_blocked
+        from tfworker_console.api import _apply_blocked_reason
         from tfworker_console.queries import PlanView
 
         values = dict(
@@ -802,8 +817,8 @@ class TestScreens:
             created_at=NOW,
         )
         plan = PlanView(**{**values, **fields})
-        assert why in _apply_blocked(plan, False)
-        assert _apply_blocked(PlanView(**values), False) is None
+        assert why in _apply_blocked_reason(plan, False)
+        assert _apply_blocked_reason(PlanView(**values), False) is None
 
     def test_viewers_are_refused_on_screens_and_api(self, world, client, monkeypatch):
         world.add_plan(manifest())

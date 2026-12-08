@@ -1380,7 +1380,7 @@ def runs(
     return [_run_view(row, scope) for row in rows]
 
 
-def run_plans(
+def load_run_plans(
     session: Session, scope: Scope, run_id: str, now: datetime
 ) -> Optional[RunPlans]:
     """The plans recorded under `run_id`, grouped by deployment, or None."""

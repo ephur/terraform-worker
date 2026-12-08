@@ -26,13 +26,13 @@ from .api import (
     get_scope,
     get_session,
     plan_filters,
-    run_candidates,
     run_preview,
     set_candidates,
     set_preview,
+    split_run_plans,
     stale_after,
-    trigger_why,
-    whole_run,
+    trigger_blocked_reason,
+    unfiltered_scope,
 )
 from .queries import Scope
 
@@ -160,7 +160,7 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
             "scope_query": urlencode(_scope_pairs(scope)),
             "scope_pairs": _scope_pairs(scope),
             "link": _link(scope),
-            "trigger_states": _trigger_states(request),
+            "trigger_buttons_for": _trigger_buttons(request),
             **context,
         },
     )
@@ -168,7 +168,7 @@ def _render(request: Request, name: str, session: Session, scope: Scope, **conte
     return response
 
 
-def _trigger_states(request: Request):
+def _trigger_buttons(request: Request):
     """
     Which trigger buttons a plan gets: none when its store has no triggers,
     otherwise each action with why it is disabled.
@@ -176,7 +176,7 @@ def _trigger_states(request: Request):
     actions = request.app.state.actions
     principal = getattr(request.state, "principal", None)
 
-    def states(plan, newer: bool = False) -> list:
+    def buttons(plan, newer: bool = False) -> list:
         if actions is None or plan.store not in actions.stores:
             return []
         config = actions.stores[plan.store].triggers
@@ -187,12 +187,12 @@ def _trigger_states(request: Request):
                 "action": action,
                 "verb": triggers.VERBS[action],
                 "label": triggers.LABELS[action],
-                "why": trigger_why(actions, principal, plan, action, newer),
+                "why": trigger_blocked_reason(actions, principal, plan, action, newer),
             }
             for action in triggers.ACTIONS
         ]
 
-    return states
+    return buttons
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -659,14 +659,14 @@ def run_page(
     now: datetime = Depends(get_now),
 ):
     """The plans a run id made, with Apply all current and Re-plan all."""
-    scope = whole_run(scope)
-    run = queries.run_plans(session, scope, run_id, now)
+    scope = unfiltered_scope(scope)
+    run = queries.load_run_plans(session, scope, run_id, now)
     if run is None:
         raise HTTPException(404, f"no plans for run {run_id}")
     actions = request.app.state.actions
     principal = getattr(request.state, "principal", None)
     bulk = {
-        action: run_candidates(actions, principal, run, action)
+        action: split_run_plans(actions, principal, run, action)
         for action in triggers.ACTIONS
     }
     return _render(
@@ -678,7 +678,7 @@ def run_page(
         apply_why={(p.store, p.plan_id): why for p, why in bulk["apply"][1]},
         counts={action: len(ready) for action, (ready, _) in bulk.items()},
         statuses=_count_by(run.plans),
-        triggers_on=any(_trigger_states(request)(i.plan, i.newer) for i in run.plans),
+        triggers_on=any(_trigger_buttons(request)(i.plan, i.newer) for i in run.plans),
         notice=request.session.pop("notice", None),
     )
 
@@ -736,7 +736,7 @@ def run_trigger_page(
     action = triggers.BY_VERB.get(verb)
     if action is None or request.app.state.actions is None:
         raise HTTPException(404, f"no page {verb} for run {run_id}")
-    scope = whole_run(scope)
+    scope = unfiltered_scope(scope)
     run, batch, skipped = run_preview(request, session, scope, run_id, action, now)
     return _render(
         request,
@@ -772,7 +772,7 @@ def run_trigger(
     action = triggers.BY_VERB.get(verb)
     if action is None:
         raise HTTPException(404, f"no run action {verb}")
-    run = queries.run_plans(session, whole_run(scope), run_id, now)
+    run = queries.load_run_plans(session, unfiltered_scope(scope), run_id, now)
     if run is None:
         raise HTTPException(404, f"no plans for run {run_id}")
     # the sends write the audit log, which a reader left open would block
@@ -783,7 +783,7 @@ def run_trigger(
             raise ActionError(f"type {verb} {expected} to confirm")
         if not digest:
             raise ActionError("the confirmation is incomplete; review the run again")
-        ready, _ = run_candidates(actions, request.state.principal, run, action)
+        ready, _ = split_run_plans(actions, request.state.principal, run, action)
         return actions.trigger_batch(
             request.state.principal,
             [(i.plan.store, i.plan.plan_id) for i in ready],

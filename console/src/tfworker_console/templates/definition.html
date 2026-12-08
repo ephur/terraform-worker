@@ -39,7 +39,7 @@
       </details>
       {% endif %}
     </div>
-    {% elif d.latest_plan and trigger_states(d.latest_plan) %}
+    {% elif d.latest_plan and trigger_buttons_for(d.latest_plan) %}
     <div class="verdict"><span class="pill s-{{ d.latest_plan.status }}">{{ d.latest_plan.status }}</span><span style="flex: 1">No plan is pending. Re-plan asks for a new plan with the inputs of the newest one, <a class="mono" href="{{ link('/plans/' ~ (d.latest_plan.store | urlencode) ~ '/' ~ (d.latest_plan.plan_id | urlencode)) }}">{{ d.latest_plan.plan_id }}</a>.</span>{{ trigger_buttons(d.latest_plan, only='plan') }}</div>
     {% endif %}
   </article>
