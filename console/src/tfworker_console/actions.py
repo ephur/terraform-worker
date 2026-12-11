@@ -36,7 +36,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from tfworker.backends.lock import LockInfo, WorkerLease
 from tfworker.exceptions import BackendError
-from tfworker.report import PlanManifest
+from tfworker.report import PlanManifest, layout
 from tfworker.report.ulid import new_ulid
 from tfworker.util.plan_manifest import S3ManifestStore, move
 
@@ -222,20 +222,22 @@ class Actions:
         if moved is None:
             raise Refused("the plan changed while acting on it; reload and try again")
         message = f"the plan is now {status}: {note}"
-        if self._owns(config, target, moved.plan_key, ".tfplan"):
+        if moved.plan_key == self._plan_file(config, target, moved.plan_id):
             plans.retire(key, moved)
         else:
-            # a manifest names its plan file; never delete outside the deployment
-            log.warning(f"not removing {moved.plan_key}: outside {target.deployment}")
+            log.warning(
+                f"not removing {moved.plan_key}: not this plan's file in "
+                f"{target.deployment}"
+            )
             message += f"; its plan file {moved.plan_key} was left alone"
         self._project_plan(target.store, moved)
         return ActionResult(action, "done", message, status)
 
     @staticmethod
-    def _owns(config: StoreConfig, target, key: str, suffix: str) -> bool:
-        """Whether `key` is a `suffix` object of this definition in this deployment."""
-        base = f"{config.render(target.deployment)}/{target.definition}/"
-        return key.startswith(base) and key.endswith(suffix) and ".." not in key
+    def _plan_file(config: StoreConfig, target, plan_id: str) -> str:
+        """Where the worker saves this plan's file in this deployment."""
+        path = layout.plan_file(target.definition, plan_id)
+        return f"{config.render(target.deployment)}/{layout.ROOT}/{path}"
 
     def _past_ttl(self, target, manifest: PlanManifest, now) -> Optional[str]:
         if manifest.is_expired(now):

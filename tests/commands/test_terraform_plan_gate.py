@@ -20,7 +20,7 @@ from tfworker.handlers.s3 import S3Handler
 from tfworker.util.plan_manifest import S3ManifestStore
 
 BUCKET = "gate-bucket"
-SLOT = "prefix/def/terraform.tfplan"
+SLOT = "prefix/_tfworker/live/slots/def/default"
 
 
 def make_plan(path: Path, content="v1", serial=4) -> Path:
@@ -82,7 +82,8 @@ def save_plan(cmd, tmp_path, content="v1"):
 
 def status(s3):
     store = S3ManifestStore(s3, BUCKET, "prefix")
-    return store.read(store.current(SLOT))[0].status
+    newest = max(key for key, _ in store.records("def"))
+    return store.read(newest)[0].status
 
 
 def fetch(cmd):
