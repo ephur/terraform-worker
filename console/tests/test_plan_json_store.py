@@ -111,11 +111,14 @@ class TestReconcile:
     def test_too_large_unpacked(self, s3, sessions):  # noqa: F811
         body = gzip.compress(b" " * 5 * 1024**2)
         put_json(s3, body=body)
-        reconcile(sessions, store(max_json_size="1MiB"))
+        reconcile(sessions, store(max_size="1MiB", max_json_size="1MiB"))
         assert kept(sessions) == {"P1": ("alpha", "net", len(body), None)}
         with sessions() as session:
             assert session.get(db.PlanJson, ("prod", "P1")).unpacked > 1024**2
-        assert reconcile(sessions, store(max_json_size="1MiB")).fetched == 0
+        assert (
+            reconcile(sessions, store(max_size="1MiB", max_json_size="1MiB")).fetched
+            == 0
+        )
         reconcile(sessions, store())
         assert kept(sessions) == {"P1": ("alpha", "net", len(body), body)}
         with sessions() as session:

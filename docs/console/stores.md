@@ -42,7 +42,7 @@ Deployments are found by listing the path segment where `{deployment}` sits, and
 
 Each store reconciles in one transaction that holds its row locked, so the schedule, the CLI and other replicas take turns. An object or deployment that can't be read or stored is reported in the store's `last_error`, and the rest still land. `reconcile` exits 1 when any store had errors; with `--no-fail-on-store-errors` it exits 0 unless the console's own database failed.
 
-Accounts, API tokens, the audit log and kept plan JSON are the console's own, so `--rebuild` keeps them. [Deployment groups](groups.md) live in their own file and survive it too.
+Accounts, API tokens, the audit log and kept plan JSON are the console's own, so `--rebuild` keeps them. Kept plan JSON can't be rebuilt once the worker's copy is gone, so back up the database to keep it. [Deployment groups](groups.md) live in their own file and survive it too.
 
 ## Full plans
 
@@ -50,8 +50,8 @@ Full plans are off by default. Turn them on for a store with `full_plans: true`,
 
 ``` yaml
 full_plans:             # for every store
-  max_size: 5MiB        # gzipped, at most 64MiB; larger plans show only their summary
-  max_json_size: 100MiB # unpacked; larger plans show only their summary
+  max_size: 5MiB        # gzipped, at most 16MiB; larger plans show only their summary
+  max_json_size: 100MiB # unpacked, at most 1GiB; larger plans show only their summary
   keep: 400d            # from when the worker wrote it; kept for good when unset
   fetch_limit: 500      # plan JSON read from a store on one reconcile
 stores:
@@ -61,7 +61,7 @@ stores:
     full_plans: true
 ```
 
-The console's copy is gzipped, as the worker wrote it, in its own database. A plan over `max_size`, or over `max_json_size` once unpacked, is noted with its size and its body is left out; raise the limit and the next reconcile reads it if the worker's copy is still there. On MySQL, `max_allowed_packet` must be larger than `max_size`.
+The console's copy is gzipped, as the worker wrote it, in its own database. A plan over `max_size`, or over `max_json_size` once unpacked, is noted with its size and its body is left out; raise the limit and the next reconcile reads it if the worker's copy is still there. On MySQL, `max_allowed_packet` must be larger than `max_size`, and InnoDB refuses a value over a tenth of its redo log (about 10MiB by default); a plan the database refuses is reported as a store error and left out, and the rest of the reconcile still lands.
 
 Each reconcile reads at most `fetch_limit` plan JSON objects from a store, newest first in each deployment, so turning full plans on for a large fleet fills in over several reconciles. Sizes and ages come from the listing, so a worker copy older than `keep` or larger than `max_size` is never downloaded.
 
