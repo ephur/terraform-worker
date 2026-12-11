@@ -44,6 +44,20 @@ Each store reconciles in one transaction that holds its row locked, so the sched
 
 Accounts, API tokens and the audit log are the console's own, so `--rebuild` keeps them. [Deployment groups](groups.md) live in their own file and survive it too.
 
+## Full plans
+
+A deployment can show its saved plans in full, output values included, from the JSON the worker keeps with the s3 handler's [`plan_json`](../reporting.md#saved-plans-and-the-apply-gate) option. It is off unless a store sets `full_plans: true`; a group's `full_plans`, when set, wins over the store's. The console reads a plan's `plan.json.gz` from the store when its page or `GET /api/v1/plans/{store}/{plan_id}/json` asks for it, and keeps no copy, so the bucket's `history` [lifecycle rule](../reporting.md#retention) sets how long full plans can be shown. The top-level `full_plans` block caps what is read: `max_size` (gzipped, default 5MiB) and `max_json_size` (unpacked, default 100MiB); a larger plan shows only its summary. The JSON holds what terraform does not mark sensitive, so turn it on only where everyone who can view the group may see those values.
+
+```yaml
+full_plans:
+  max_size: 5MiB
+stores:
+  - name: prod
+    bucket: tf-state-prod
+    region: us-east-1
+    full_plans: true
+```
+
 ## Permissions
 
 The reconciler never reads state files. It needs `s3:ListBucket` on the prefix, and `s3:GetObject` on `<prefix>/_tfworker/*`, `*.tflock` and `*.tfworker-lease.*`. [Plan and lock actions](actions.md#permissions) need more.

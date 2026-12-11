@@ -8,6 +8,7 @@
 - SSO sign-in works with providers that enforce one client authentication method, such as Okta (#394). With a client secret, the token request sent the client id in the form body as well as in HTTP Basic auth, and Okta refused every sign-in with `invalid_request` ("Cannot supply multiple client credentials"). The client id now goes in the body only for a public client. A refused token request logs the provider's `error` and `error_description`, which the sign-in page still leaves out.
 
 ## Features and changes
+- Full plans, opt-in per store or group (#397): `full_plans: true` on a store (a group's `full_plans` wins when set) lets `GET /api/v1/plans/{store}/{plan_id}/json` return a saved plan's JSON, read from the store on request from the `plan.json.gz` the worker keeps with the s3 handler's `plan_json`. Nothing is copied into the database; the bucket's lifecycle rule sets how long it can be read. The top-level `full_plans` block caps the gzipped (`max_size`, 5MiB) and unpacked (`max_json_size`, 100MiB) size read. See "Full plans" in docs/console/stores.md.
 - An unquoted date or timestamp in a trigger message template (YAML reads `2026-12-05` as a date) is sent as its ISO 8601 string, such as `"2026-12-05"` or `"2026-12-05T10:30:00+00:00"`, instead of being refused with "quote dates and times" (#386). A timestamp without a zone is sent without an offset.
 
 # 1.1.0 (2026-12-07)

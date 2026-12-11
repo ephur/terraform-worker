@@ -15,6 +15,7 @@ from . import api, aws, demo, errors, login, metrics, probes, version, web
 from .actions import Actions
 from .auth import OIDCClient, load_roles
 from .db import engine_from, session_factory
+from .fullplans import FullPlans
 from .groups import load_groups
 from .ingest import EventConsumer, EventIngest
 from .logs import describe
@@ -168,6 +169,7 @@ def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
     app.state.sessions = None
     app.state.reconciler = None
     app.state.actions = None
+    app.state.full_plans = None
     engine = None
     app.state.groups = load_groups(settings.groups_file)
     if settings.demo:
@@ -217,6 +219,9 @@ def create_app(settings: Optional[ConsoleSettings] = None) -> FastAPI:
                 app.state.sessions,
                 app.state.groups,
                 settings.lock_stale_after,
+            )
+            app.state.full_plans = FullPlans(
+                {store.name: store for store in stores}, app.state.groups
             )
         if (
             app.state.reconciler is not None

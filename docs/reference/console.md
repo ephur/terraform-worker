@@ -241,6 +241,7 @@ Named by `TFWORKER_CONSOLE_STORES_FILE`. See
 | --- | --- | --- | --- |
 | `stores` | list of object |  | The stores; names must be unique. |
 | `trigger` | map of any |  | Apply and re-plan triggers for every store; see [Triggers](#triggers). |
+| `full_plans` | object |  | How much plan JSON is read for deployments that show full plans. |
 
 ### stores[]
 
@@ -252,6 +253,7 @@ Named by `TFWORKER_CONSOLE_STORES_FILE`. See
 | `prefix` | string | `terraform/state/{deployment}` | The worker's `--backend-prefix`, with `{deployment}` as one whole path segment. The default is the worker's own. |
 | `credentials` | object |  | How to reach the bucket; boto3's usual chain when left out. |
 | `trigger` | map of any |  | This store's apply and re-plan triggers, deep-merged over the top-level `trigger`; `~` removes an inherited key. |
+| `full_plans` | boolean | `false` | Show full plans, output values included, for this store's deployments, from the plan JSON the worker's s3 handler keeps with `plan_json`; a group's `full_plans` wins when set. |
 
 ### stores[].credentials
 
@@ -263,6 +265,15 @@ An assumed role, a named profile, or the ambient credentials when both are unset
 | `external_id` | string |  | External id for the assumed role; needs `role_arn`. |
 | `session_name` | string | `tfworker-console` | Session name for the assumed role. |
 | `profile` | string |  | Named AWS profile; not with `role_arn`. Never uses the base role. |
+
+### full_plans
+
+How much of a plan's JSON the console reads to show its full plan.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `max_size` | integer | `5242880` | The largest gzipped plan JSON read, at most 64MiB; bytes or a size such as `5MiB`. A larger plan shows only its summary. |
+| `max_json_size` | integer | `104857600` | The largest plan JSON read once unpacked, at most 1GiB and at least `max_size`; bytes or a size such as `100MiB`. A larger plan shows only its summary. |
 
 ## Triggers
 
@@ -379,6 +390,7 @@ Named by `TFWORKER_CONSOLE_GROUPS_FILE`. See
 | `name` | string | required | The group's name, compared without regard to case. `Unassigned` is built in. |
 | `plan_ttl` | number |  | Pending saved plans older than this are flagged `over_ttl`; seconds or a duration such as `1d`. |
 | `force_unlock` | `operators` \| `admins` | `admins` | Who may force-unlock a dead state lock in the group. |
+| `full_plans` | boolean |  | Show full plans, output values included, in the group; the store's `full_plans` when unset. |
 
 ### rules[]
 
