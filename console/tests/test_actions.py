@@ -412,6 +412,18 @@ class TestPlans:
             "gone or unreadable",
         )
 
+    def test_a_record_whose_id_is_not_a_ulid(self, world):
+        plan = manifest(plan_id="odd")
+        store = world.plans(plan.deployment)
+        key = f"tf/east/_tfworker/history/2026/11/plans/{plan.definition}/odd/manifest.json"
+        store.write(key, plan)
+        world.reconcile()
+        refused(
+            lambda: world.actions().plan(OPERATOR, "prod", "odd", "recheck", NOW),
+            409,
+            "no plan record",
+        )
+
     def test_roles(self, world):
         world.add_plan(manifest())
         world.add_plan(manifest(deployment="sandbox-ana", plan_id=PLAN_2))

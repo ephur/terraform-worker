@@ -179,7 +179,7 @@ def plans():
     List, discard and sweep saved plans
 
     Works on the manifests saved plans get in an S3 backend, under
-    `<prefix>/_tfworker/plans/`.
+    `<prefix>/_tfworker/history/YYYY/MM/plans/`.
     """
 
 

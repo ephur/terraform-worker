@@ -142,10 +142,10 @@ def seed(s3, bucket_name, prefix, deployment):
     put(
         s3,
         bucket_name,
-        f"{prefix}/_tfworker/plans/net/P1.json",
+        f"{prefix}/_tfworker/history/2026/11/plans/net/P1/manifest.json",
         manifest(deployment, prefix),
     )
-    put(s3, bucket_name, f"{prefix}/_tfworker/pending/net/P1", "")
+    put(s3, bucket_name, f"{prefix}/_tfworker/live/pending/net/P1", "")
 
 
 def count(sessions, model):
@@ -290,7 +290,7 @@ class TestReconcile:
         put(
             boto3.client("s3", region_name="us-west-2"),
             "dev-state",
-            "tf/sandbox/_tfworker/plans/net/P1.json",
+            "tf/sandbox/_tfworker/history/2026/11/plans/net/P1/manifest.json",
             updated,
         )
         summary = reconciler.reconcile("dev")
@@ -303,7 +303,8 @@ class TestReconcile:
         reconciler.reconcile("dev")
         s3 = boto3.client("s3", region_name="us-west-2")
         s3.delete_object(
-            Bucket="dev-state", Key="tf/sandbox/_tfworker/plans/net/P1.json"
+            Bucket="dev-state",
+            Key="tf/sandbox/_tfworker/history/2026/11/plans/net/P1/manifest.json",
         )
         s3.delete_object(
             Bucket="dev-state", Key="tf/sandbox/_tfworker/live/status/net.json"
@@ -797,7 +798,9 @@ class TestFailures:
     [
         ("live/status/net.json", "status"),
         ("history/2026/11/runs/R.json", "run"),
-        ("plans/net/P.json", "plan"),
+        ("history/2026/11/plans/net/P/manifest.json", "plan"),
+        ("history/2026/11/plans/net/P/plan.log", None),
+        ("plans/net/P.json", None),
         ("live/pending/net/P", None),
         ("status/net.json", None),
     ],
@@ -810,7 +813,7 @@ def test_classify_ignores_unknown_keys():
     listing = classify(
         "p",
         [
-            ("p/_tfworker/pending/net/P1", "e"),
+            ("p/_tfworker/live/pending/net/P1", "e"),
             ("p/_tfworker/previews/R/net.tfplan", "e"),
             ("p/_tfworker/history/2026/11/runs/R.json", "e"),
             ("p/_tfworker/runs/2026/11/27/R.json", "e"),
@@ -1156,7 +1159,12 @@ class TestLargeRows:
         plan = manifest("named-big", prefix)
         plan.module_sources = run.definitions[1].module_sources * 200
         plan.history = [StatusChange(status="pending", at=NOW)]
-        put(s3, "large-state", f"{prefix}/_tfworker/plans/net/P1.json", plan)
+        put(
+            s3,
+            "large-state",
+            f"{prefix}/_tfworker/history/2026/11/plans/net/P1/manifest.json",
+            plan,
+        )
         stores = [
             StoreConfig(
                 name="large",
