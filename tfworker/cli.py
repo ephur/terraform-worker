@@ -232,7 +232,9 @@ def plans_discard(deployment: str, plan_ids, reason, definition):
 @plans.command("gc")
 @_deployment
 @click.option(
-    "--dry-run", is_flag=True, help="Report what would be retired, change nothing"
+    "--dry-run",
+    is_flag=True,
+    help="Report what would be retired or deleted, change nothing",
 )
 @click.option(
     "--applying-timeout",
@@ -252,7 +254,7 @@ def plans_discard(deployment: str, plan_ids, reason, definition):
 @click.option(
     "--json-older-than",
     callback=_duration,
-    help="Also delete the plan JSON (s3 handler plan_json) of plans that can no longer be applied, once older than this (such as 30d)",
+    help="Also delete the plan JSON (s3 handler plan_json) of plans that stopped being appliable longer ago than this (such as 30d)",
 )
 @click.option("--json", "as_json", is_flag=True, help="Print the result as JSON")
 def plans_gc(

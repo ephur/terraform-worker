@@ -621,34 +621,92 @@ class TestPrunePlanJson:
         self.gc(state, dry_run=True)
         assert exists(s3, key)
         assert "would delete plan JSON of A" in capsys.readouterr().out
-        with mock.patch.object(log, "info") as info:
-            self.gc(state, as_json=True)
-        assert json.loads(capsys.readouterr().out) == []
-        assert "deleted plan JSON of A" in info.call_args[0][0]
+        self.gc(state, as_json=True)
+        out, err = capsys.readouterr()
+        assert json.loads(out) == []
+        assert "deleted plan JSON of A" in err
 
-    def test_errors_exit_non_zero(self, env):
+    def later_command(self, state, days=40):
+        cmd = command(state)
+        cmd._now = lambda: datetime.now(timezone.utc) + timedelta(days=days)
+        return cmd
+
+    def test_a_read_error_keeps_the_file_and_exits_non_zero(self, env):
+        state, s3 = env
+        key = self.put_json(s3, "B")
+        cmd = self.later_command(state)
+        with (
+            mock.patch.object(cmd.store, "read", side_effect=BackendError("boom")),
+            pytest.raises(SystemExit),
+        ):
+            cmd.gc(False, None, False, json_older_than=self.DAY)
+        assert exists(s3, key)
+
+    def test_a_delete_error_exits_non_zero(self, env):
         state, s3 = env
         save(s3, "A", status="discarded")
         self.put_json(s3, "A")
-        self.put_json(s3, "B")
-        cmd = command(state)
-        cmd._now = lambda: datetime.now(timezone.utc) + timedelta(days=40)
-        real = cmd.store.read
-
-        def read(key):
-            if key.endswith("/B.json"):
-                raise BackendError("boom")
-            return real(key)
-
+        cmd = self.later_command(state)
         error = botocore.exceptions.ClientError(
             {"Error": {"Code": "AccessDenied"}}, "DeleteObject"
         )
         with (
-            mock.patch.object(cmd.store, "read", side_effect=read),
             mock.patch.object(cmd._client, "delete_object", side_effect=error),
+            mock.patch.object(log, "error") as logged,
             pytest.raises(SystemExit),
         ):
             cmd.gc(False, None, False, json_older_than=self.DAY)
+        assert "1 saved plan(s) or plan JSON file(s)" in logged.call_args[0][0]
+
+    def test_a_plan_retired_in_this_run_keeps_its_json(self, env, capsys):
+        state, s3 = env
+        record = save(s3, "E")  # expires a day after NOW, long before "later"
+        key = self.put_json(s3, "E")
+        self.gc(state, dry_run=True)
+        assert "would delete" not in capsys.readouterr().out
+        self.gc(state)
+        assert status_of(s3, record).status == "expired"
+        assert exists(s3, key)
+        assert "deleted plan JSON" not in capsys.readouterr().out
+
+    def test_the_age_counts_from_when_the_plan_ended(self, env):
+        state, s3 = env
+        save(s3, "A", status="discarded")
+        key = self.put_json(s3, "A")
+        # the file is 40 days old but the plan was discarded 30 minutes ago
+        cmd = self.later_command(state)
+        recent = datetime.now(timezone.utc) + timedelta(days=40, minutes=-30)
+        store = S3ManifestStore(s3, BUCKET, PREFIX)
+        manifest = status_of(s3, store.record_key("def", "A"))
+        manifest.history[-1].at = recent
+        s3.put_object(
+            Bucket=BUCKET,
+            Key=store.record_key("def", "A"),
+            Body=manifest.model_dump_json(by_alias=True).encode(),
+        )
+        cmd.gc(False, None, False, json_older_than=self.DAY)
+        assert exists(s3, key)
+
+    def test_json_without_a_record_gets_an_hour(self, env):
+        state, s3 = env
+        key = self.put_json(s3, "NEW")
+        cmd = command(state)
+        cmd._now = lambda: datetime.now(timezone.utc) + timedelta(minutes=5)
+        cmd.gc(False, None, False, json_older_than=1)
+        assert exists(s3, key)
+
+    def test_odd_keys_are_left_alone(self, env):
+        state, s3 = env
+        odd = [
+            f"{PREFIX}/_tfworker/plan-json/X.json.gz",
+            f"{PREFIX}/_tfworker/plan-json/def/.json.gz",
+        ]
+        for key in odd:
+            s3.put_object(Bucket=BUCKET, Key=key, Body=b"")
+        nested = self.put_json(s3, "N", definition="team/net")
+        self.gc(state)
+        assert all(exists(s3, k) for k in odd)
+        assert not exists(s3, nested)
 
     def test_a_listing_error_exits_non_zero(self, env):
         state, _ = env

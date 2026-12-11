@@ -121,9 +121,9 @@ worker plans gc [OPTIONS] DEPLOYMENT
 | `--all-records` |  |  | Check every plan record, not only those in the pending index |
 | `--applying-timeout` |  |  | Also mark plans applying for longer than this (such as 6h) failed |
 | `--discard-unconfigured` |  |  | Discard plans for definitions missing from the configuration, even when their state exists |
-| `--dry-run` |  |  | Report what would be retired, change nothing |
+| `--dry-run` |  |  | Report what would be retired or deleted, change nothing |
 | `--json` |  |  | Print the result as JSON |
-| `--json-older-than` |  |  | Also delete the plan JSON (s3 handler plan_json) of plans that can no longer be applied, once older than this (such as 30d) |
+| `--json-older-than` |  |  | Also delete the plan JSON (s3 handler plan_json) of plans that stopped being appliable longer ago than this (such as 30d) |
 
 ### worker plans list
 

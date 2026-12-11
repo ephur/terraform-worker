@@ -24,6 +24,8 @@ from tfworker.util.provenance import current_run_id
 PLAN_STATUSES = get_args(PlanStatus)
 # a plan's JSON is kept while the plan can still be applied
 LIVE_STATUSES = ("pending", "applying")
+# seconds a plan JSON with no record is kept, whatever --json-older-than says
+ORPHAN_GRACE = 3600
 
 
 class SweptPlan(BaseModel):
@@ -209,24 +211,28 @@ class PlansCommand(BaseCommand):
         if json_older_than is not None:
             errors += self._prune_plan_json(now, json_older_than, dry_run, as_json)
         if errors:
-            log.error(f"{errors} saved plan(s) could not be checked or retired")
+            log.error(
+                f"{errors} saved plan(s) or plan JSON file(s) could not be checked, "
+                "retired or deleted"
+            )
             self.ctx.exit(1)
 
     def _prune_plan_json(
         self, now: datetime, age: float, dry_run: bool, as_json: bool
     ) -> int:
         """
-        Delete the plan JSON of plans that can no longer be applied, or have
-        no record, once it is older than `age` seconds. Returns the errors.
+        Delete the plan JSON of plans that stopped being appliable more than
+        `age` seconds ago, and of plans with no record. Returns the errors.
         """
         cutoff = now - timedelta(seconds=age)
+        # the handler uploads the JSON just before the record
+        orphan_cutoff = min(cutoff, now - timedelta(seconds=ORPHAN_GRACE))
         prefix = f"{self._prefix}/{PLAN_JSON_DIR}/"
         try:
             found = self.store.plan_jsons()
         except BackendError as e:
             log.error(str(e))
             return 1
-        say = log.info if as_json else click.echo
         verb = "would delete" if dry_run else "deleted"
         errors = 0
         for key, modified in found:
@@ -234,15 +240,28 @@ class PlansCommand(BaseCommand):
             if modified > cutoff or not name.endswith(PLAN_JSON_SUFFIX):
                 continue
             definition, _, plan_id = name[: -len(PLAN_JSON_SUFFIX)].rpartition("/")
+            if not definition or not plan_id:
+                continue
             try:
                 record = self.store.read(self.store.record_key(definition, plan_id))
             except BackendError as e:
                 log.warn(f"keeping plan JSON {key}: {e}")
                 errors += 1
                 continue
-            status = record[0].status if record and record[0] else None
-            if status in LIVE_STATUSES or (record and record[0] is None):
-                continue
+            if record is None:
+                if modified > orphan_cutoff:
+                    continue
+                status = "no record"
+            else:
+                manifest = record[0]
+                if manifest is None or manifest.status in LIVE_STATUSES:
+                    continue
+                ended = (
+                    manifest.history[-1].at if manifest.history else manifest.created_at
+                )
+                if ended > cutoff:
+                    continue
+                status = manifest.status
             if not dry_run:
                 try:
                     self._client.delete_object(Bucket=self._bucket, Key=key)
@@ -253,8 +272,8 @@ class PlansCommand(BaseCommand):
                     log.warn(f"unable to delete plan JSON {key}: {e}")
                     errors += 1
                     continue
-            say(
-                f"{verb} plan JSON of {plan_id} ({definition}, {status or 'no record'})"
+            click.echo(
+                f"{verb} plan JSON of {plan_id} ({definition}, {status})", err=as_json
             )
         return errors
 
