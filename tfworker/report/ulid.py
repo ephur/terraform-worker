@@ -41,4 +41,7 @@ def ulid_time(ulid: str) -> datetime:
         if index < 0:
             raise ValueError(f"{ulid!r} is not a ULID")
         value = value * 32 + index
-    return datetime.fromtimestamp((value >> 80) / 1000, tz=timezone.utc)
+    try:
+        return datetime.fromtimestamp((value >> 80) / 1000, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError) as e:
+        raise ValueError(f"{ulid!r} is not a ULID") from e

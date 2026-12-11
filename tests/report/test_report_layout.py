@@ -17,10 +17,18 @@ def test_ulid_time_round_trips():
 
 @pytest.mark.parametrize(
     "value",
-    ["", "plan-1", "U" * 26, "!" + ID[1:], ID[:20] + "/../x", "8" + ID[1:]],
+    [
+        "",
+        "plan-1",
+        "U" * 26,
+        "!" + ID[1:],
+        ID[:20] + "/../x",
+        "8" + ID[1:],
+        "7" + "Z" * 25,
+    ],
 )
 def test_not_a_ulid(value):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="is not a ULID"):
         ulid_time(value)
 
 
