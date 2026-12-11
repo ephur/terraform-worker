@@ -2,8 +2,8 @@
 The console's projection of what the worker writes beside each run's state.
 
 Every projected row can be rebuilt from the stores, so the projection can be
-dropped at any time. A state's identity is store + deployment + definition, where the
-deployment is the prefix segment its state lives under.
+dropped at any time. A state's identity is store + deployment + definition,
+where the deployment is the prefix segment its state lives under.
 """
 
 import logging
@@ -325,8 +325,8 @@ class AuditEntry(Base):
     detail: Mapped[Optional[str]] = mapped_column(String(2048))
 
 
-# tables a rebuild empties; users, tokens and the audit log are not part of
-# the projection
+# tables a rebuild empties; users, tokens, the audit log and kept plan JSON
+# are not part of the projection
 PROJECTION = (
     "stores",
     "deployments",

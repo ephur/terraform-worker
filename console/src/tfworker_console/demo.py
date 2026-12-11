@@ -84,7 +84,7 @@ def forget(session: Session) -> List[str]:
     """Remove a demo left in the database, returning the stores removed."""
     gone = sorted(_demo_stores(session))
     for name in gone:
-        for model in PROJECTED + (db.Deployment,):
+        for model in PROJECTED + (db.Deployment, db.PlanJson):
             session.execute(delete(model).where(model.store == name))
         session.execute(delete(db.Store).where(db.Store.name == name))
     session.commit()

@@ -126,6 +126,25 @@ class TestDemo:
         assert not any(plain.get("/api/v1/fleet").json()["counts"].values())
         assert "removed the demo data" in caplog.text
 
+    def test_forgetting_removes_its_plan_json(self, engine):  # noqa: F811
+        now = datetime.now(timezone.utc)
+        with db.session_factory(engine)() as session:
+            demo.seed(session, now)
+            store = sorted(demo._demo_stores(session))[0]
+            session.add(
+                db.PlanJson(
+                    store=store,
+                    plan_id="P1",
+                    deployment="d",
+                    definition="net",
+                    written_at=now,
+                    size=1,
+                )
+            )
+            session.commit()
+            demo.forget(session)
+            assert session.query(db.PlanJson).count() == 0
+
     def test_it_seeds_once(self, engine):  # noqa: F811
         now = datetime.now(timezone.utc)
         with db.session_factory(engine)() as session:
