@@ -757,3 +757,93 @@ class TestStages:
 
         monkeypatch.setattr(h.store, "read", fail)
         assert h._move("prefix/x", "stale") is None
+
+
+class TestPlanJson:
+    PLAN_JSON = {
+        "resource_changes": [
+            {
+                "address": "aws_db_instance.main",
+                "change": {
+                    "actions": ["update"],
+                    "before": {"password": "old"},
+                    "after": {"password": "new"},
+                    "before_sensitive": {"password": True},
+                    "after_sensitive": {"password": True},
+                },
+            }
+        ],
+        "output_changes": {},
+    }
+
+    def save(self, app_state, tmp_path, plan_json=None, enabled=True, h=None):
+        from tfworker.handlers.s3 import S3Config
+
+        d = definition(tmp_path / "planner")
+        make_plan(Path(d.plan_file))
+        if plan_json is not None:
+            Path(d.plan_file).with_suffix(".tfplan.json").write_text(plan_json)
+        if h is None:
+            h = S3Handler(S3Config(plan_json=enabled))
+            h._app_state = app_state
+        h._post_plan(definition=d, result=result())
+        return d
+
+    def test_uploads_the_redacted_json_beside_the_manifest(self, env, tmp_path):
+        from tfworker.report.plan_json import decode
+
+        app_state, s3 = env
+        self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON))
+        m = stored(s3)
+        key = f"prefix/_tfworker/plan-json/net/{m.plan_id}.json.gz"
+        body = decode(s3.get_object(Bucket=BUCKET, Key=key)["Body"].read())
+        change = body["resource_changes"][0]["change"]
+        assert change["before"] == {"password": None}
+        assert change["after"] == {"password": None}
+
+    def test_off_by_default(self, env, tmp_path):
+        app_state, s3 = env
+        self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON), enabled=False)
+        assert keys(s3, "prefix/_tfworker/plan-json/") == []
+        assert S3Handler().config.plan_json is False
+
+    def test_a_missing_json_still_saves_the_plan(self, env, tmp_path):
+        app_state, s3 = env
+        with patch("tfworker.handlers.s3.log.warn") as warn:
+            self.save(app_state, tmp_path)
+        assert stored(s3).status == "pending"
+        assert keys(s3, "prefix/_tfworker/plan-json/") == []
+        assert "unable to upload the plan JSON of net" in warn.call_args[0][0]
+
+    def test_an_upload_error_still_saves_the_plan(self, env, tmp_path):
+        from tfworker.handlers.s3 import S3Config
+
+        app_state, s3 = env
+        h = S3Handler(S3Config(plan_json=True))
+        h._app_state = app_state
+        real = h.s3_client.put_object
+
+        def put(**kwargs):
+            if "/plan-json/" in kwargs["Key"]:
+                raise botocore.exceptions.ClientError(
+                    {"Error": {"Code": "AccessDenied"}}, "PutObject"
+                )
+            return real(**kwargs)
+
+        with (
+            patch.object(h.s3_client, "put_object", side_effect=put),
+            patch("tfworker.handlers.s3.log.warn") as warn,
+        ):
+            self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON), h=h)
+        assert stored(s3).status == "pending"
+        assert "AccessDenied" in warn.call_args[0][0]
+
+    def test_the_json_outlives_the_plan(self, env, tmp_path):
+        app_state, s3 = env
+        self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON))
+        m = stored(s3)
+        h = handler(app_state)
+        h._delete_remote_plan(KEY)
+        assert keys(s3, "prefix/_tfworker/plan-json/") == [
+            f"prefix/_tfworker/plan-json/net/{m.plan_id}.json.gz"
+        ]

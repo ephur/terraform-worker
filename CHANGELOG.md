@@ -1,3 +1,8 @@
+# Unreleased
+
+## Features
+- The s3 handler's `plan_json` option uploads each saved plan's resource and output changes as JSON, at `<prefix>/_tfworker/plan-json/<definition>/<plan_id>.json.gz`, for the console's full plan view (#397). Values terraform marks sensitive are replaced with null before upload. The file outlives the plan, so an applied plan can still be read. Off by default. See "Saved plans and the apply gate" under "Run reporting".
+
 # 2.1.0 (2026-12-07)
 
 ## Features

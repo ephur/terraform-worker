@@ -231,7 +231,9 @@ Always on.
 
 Save plans in the state bucket so a later run can apply them.
 
-No options.
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `plan_json` | boolean | `false` | Also upload each saved plan's resource and output changes as JSON, with the values terraform marks sensitive removed, for the console's full plan view. |
 
 ### handlers.slack
 
