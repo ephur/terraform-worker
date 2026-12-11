@@ -237,7 +237,7 @@ class PlansCommand(BaseCommand):
         errors = 0
         for key, modified in found:
             name = key[len(prefix) :]
-            if modified > cutoff or not name.endswith(PLAN_JSON_SUFFIX):
+            if modified > cutoff:
                 continue
             definition, _, plan_id = name[: -len(PLAN_JSON_SUFFIX)].rpartition("/")
             if not definition or not plan_id:
