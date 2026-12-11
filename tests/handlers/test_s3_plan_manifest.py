@@ -15,7 +15,7 @@ from tfworker.commands.terraform import TerraformResult
 from tfworker.custom_types.terraform import TerraformAction, TerraformStage
 from tfworker.exceptions import BackendError, HandlerError, PlanRefusedError
 from tfworker.handlers.s3 import S3Handler
-from tfworker.report import BackendLocation
+from tfworker.report import BackendLocation, layout
 from tfworker.util.plan_manifest import S3ManifestStore, manifest_key, sha256_file
 
 STATE = {"lineage": "lin", "serial": 4}
@@ -125,7 +125,7 @@ class TestManifestWritten:
         app_state, s3 = env
         d = save_plan(app_state, tmp_path)
         m = stored(s3)
-        assert record(s3) == f"prefix/_tfworker/plans/net/{m.plan_id}.json"
+        assert record(s3) == f"prefix/_tfworker/{layout.plan_record('net', m.plan_id)}"
         assert m.status == "pending"
         assert m.storage == "backend"
         assert m.run_id == "run-a"
@@ -135,8 +135,8 @@ class TestManifestWritten:
         assert (m.base_lineage, m.base_serial) == ("lin", 4)
         assert m.state.state_key == "prefix/net/terraform.tfstate"
         assert m.expires_at == m.created_at + timedelta(days=7)
-        assert keys(s3, "prefix/_tfworker/pending/") == [
-            f"prefix/_tfworker/pending/net/{m.plan_id}"
+        assert keys(s3, "prefix/_tfworker/live/pending/") == [
+            f"prefix/_tfworker/live/pending/net/{m.plan_id}"
         ]
 
     def test_records_reporting_metadata(self, env, tmp_path):
@@ -714,7 +714,7 @@ class TestForcePlan:
         m = stored(s3)
         assert m.status == "superseded"
         assert "forced plan" in m.history[-1].reason
-        assert keys(s3, "prefix/_tfworker/pending/") == []
+        assert keys(s3, "prefix/_tfworker/live/pending/") == []
         assert keys(s3, "prefix/run-a/") == [manifest_key(KEY)]
 
     @pytest.mark.parametrize("run_id", ["run-z", "run-a"])

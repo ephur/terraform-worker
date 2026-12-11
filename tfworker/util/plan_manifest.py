@@ -1,9 +1,10 @@
 """
 Read, write and move plan manifests.
 
-In the backend each plan's manifest is kept at its own key,
-`<prefix>/_tfworker/plans/<definition>/<plan_id>.json`, so its history
-survives a newer plan in the same slot; the slot holds a small pointer,
+In the backend each plan's manifest is kept at its own key in the history,
+`<prefix>/_tfworker/history/YYYY/MM/plans/<definition>/<plan_id>/manifest.json`
+(see `tfworker.report.layout`), so its history survives a newer plan in the
+same slot; the slot holds a small pointer,
 `<plan key>.manifest.json`, naming the current one. On disk the manifest sits
 beside the plan file.
 """
@@ -24,14 +25,13 @@ import botocore.exceptions
 import tfworker.report.events as events
 import tfworker.util.log as log
 from tfworker.exceptions import BackendError, ReportConflictError
-from tfworker.report import ChangeSummary, new_ulid
+from tfworker.report import ChangeSummary, layout, new_ulid
 from tfworker.report.events import PLAN_EVENT
 from tfworker.report.plans import PlanManifest
+from tfworker.util.s3_tagging import put_tagged
 
 MANIFEST_SUFFIX = ".manifest.json"
 PLAN_NAME = "terraform.tfplan"
-PENDING_DIR = "_tfworker/pending"
-RECORD_DIR = "_tfworker/plans"
 CONFLICT_CODES = ("PreconditionFailed", "ConditionalRequestConflict", "412", "409")
 
 
@@ -172,7 +172,7 @@ class S3ManifestStore(ManifestStore):
     Manifests beside plans in the state bucket.
 
     A pending backend plan also gets a small index entry under
-    `<prefix>/_tfworker/pending/<definition>/`, so finding a definition's
+    `<prefix>/_tfworker/live/pending/<definition>/`, so finding a definition's
     pending plans lists a few keys rather than the whole prefix.
     """
 
@@ -182,7 +182,14 @@ class S3ManifestStore(ManifestStore):
         self._prefix = prefix
 
     def record_key(self, definition: str, plan_id: str) -> str:
-        return f"{self._prefix}/{RECORD_DIR}/{definition}/{plan_id}.json"
+        return self._key(layout.plan_record(definition, plan_id))
+
+    def _key(self, path: str) -> str:
+        return f"{self._prefix}/{layout.ROOT}/{path}"
+
+    def _put(self, key: str, **kwargs) -> None:
+        tagging = layout.tagging(key.removeprefix(self._key("")))
+        put_tagged(self._client, tagging, Bucket=self._bucket, Key=key, **kwargs)
 
     def current(self, plan_key: str) -> Optional[str]:
         """The manifest key the slot at `plan_key` points to, or None."""
@@ -234,15 +241,13 @@ class S3ManifestStore(ManifestStore):
             log.warn(f"unable to remove retired plan {manifest.plan_key}: {e}")
 
     def _index_key(self, manifest: PlanManifest) -> str:
-        return f"{self._prefix}/{PENDING_DIR}/{manifest.definition}/{manifest.plan_id}"
+        return self._key(layout.pending(manifest.definition) + manifest.plan_id)
 
     def _update_index(self, key: str, manifest: PlanManifest) -> None:
         index = self._index_key(manifest)
         try:
             if manifest.status == "pending" and manifest.storage == "backend":
-                self._client.put_object(
-                    Bucket=self._bucket, Key=index, Body=key.encode()
-                )
+                self._put(index, Body=key.encode())
             else:
                 self._client.delete_object(Bucket=self._bucket, Key=index)
         except (
@@ -271,9 +276,8 @@ class S3ManifestStore(ManifestStore):
         if create_only:
             kwargs["IfNoneMatch"] = "*"
         try:
-            self._client.put_object(
-                Bucket=self._bucket,
-                Key=key,
+            self._put(
+                key,
                 Body=manifest.model_dump_json(by_alias=True).encode(),
                 ContentType="application/json",
                 **kwargs,
@@ -294,9 +298,7 @@ class S3ManifestStore(ManifestStore):
         is skipped, so one bad entry never hides the others. With `prune` off,
         nothing is deleted.
         """
-        index = f"{self._prefix}/{PENDING_DIR}/"
-        if definition is not None:
-            index += f"{definition}/"
+        index = self._key(layout.pending(definition))
         keys = []
         entries = [key for key, _ in self._list(index, "pending plans")]
         for entry in entries:
@@ -315,14 +317,34 @@ class S3ManifestStore(ManifestStore):
 
     def records(self, definition: Optional[str] = None) -> List[Tuple[str, datetime]]:
         """The keys of every plan record, with when each was last written."""
-        prefix = f"{self._prefix}/{RECORD_DIR}/"
-        if definition is not None:
-            prefix += f"{definition}/"
+        within = "plans/" + (f"{definition}/" if definition is not None else "")
         return [
             (key, modified)
-            for key, modified in self._list(prefix, "plan records")
-            if key.endswith(".json")
+            for month in self._months()
+            for key, modified in self._list(month + within, "plan records")
+            if key.endswith("/manifest.json")
         ]
+
+    def _months(self) -> List[str]:
+        """The ``history/YYYY/MM/`` folders under the prefix, as key prefixes."""
+        years = self._folders(self._key(f"{layout.HISTORY}/"))
+        return [month for year in years for month in self._folders(year)]
+
+    def _folders(self, prefix: str) -> List[str]:
+        try:
+            paginator = self._client.get_paginator("list_objects_v2")
+            return [
+                item["Prefix"]
+                for page in paginator.paginate(
+                    Bucket=self._bucket, Prefix=prefix, Delimiter="/"
+                )
+                for item in page.get("CommonPrefixes", [])
+            ]
+        except (
+            botocore.exceptions.ClientError,
+            botocore.exceptions.BotoCoreError,
+        ) as e:
+            raise BackendError(f"unable to list plan records: {e}") from e
 
     def _list(self, prefix: str, what: str) -> List[Tuple[str, datetime]]:
         try:

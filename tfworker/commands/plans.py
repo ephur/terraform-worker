@@ -122,10 +122,7 @@ class PlansCommand(BaseCommand):
         self, plan_ids: Sequence[str], reason: str, definition: Optional[str]
     ) -> None:
         """Mark pending plans discarded and remove their plan files."""
-        keys = {
-            key.rsplit("/", 1)[-1][: -len(".json")]: key
-            for key, _ in self._records(definition)
-        }
+        keys = {key.rsplit("/", 2)[-2]: key for key, _ in self._records(definition)}
         now = self._now()
         failed = False
         for plan_id in dict.fromkeys(plan_ids):
