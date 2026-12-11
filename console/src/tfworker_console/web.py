@@ -53,6 +53,7 @@ PLANS_PAGE_SIZE = 50
 PLAN_GROUP_ROWS = 200
 NOTICE_CHARS = 1000
 SORT_SCRIPT = (resources.files("tfworker_console") / "static" / "sort.js").read_text()
+PLAN_SCRIPT = (resources.files("tfworker_console") / "static" / "plan.js").read_text()
 
 
 def _scope_pairs(scope: Scope) -> list:
@@ -476,7 +477,10 @@ def plan_page(
         store_config(request, plan_store),
         view.plan,
         all_attributes=attrs == "all",
+        render=mode != "summary",
     )
+    if full.state != "ok":
+        mode = "summary"
     return _render(
         request,
         "plan.html",
@@ -484,8 +488,9 @@ def plan_page(
         scope,
         view=view,
         full=full,
-        mode=mode or ("full" if full.plan else "summary"),
+        mode=mode or "full",
         attrs=attrs,
+        show=show,
         newer=any(s.created_at > view.plan.created_at for s in view.siblings),
         notice=request.session.pop("notice", None),
     )
@@ -647,6 +652,16 @@ def audit_page(
 ):
     return _render(
         request, "audit.html", session, scope, entries=queries.audit(session, scope)
+    )
+
+
+@router.get("/static/plan.js", include_in_schema=False)
+def plan_script():
+    """Filters a plan's changes by address, and expands or collapses them all."""
+    return Response(
+        PLAN_SCRIPT,
+        media_type="text/javascript",
+        headers={"Cache-Control": "public, max-age=3600"},
     )
 
 

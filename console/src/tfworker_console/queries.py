@@ -2011,6 +2011,12 @@ class FullPlanView:
     state: str
     written_at: Optional[datetime] = None
     plan: Optional[fullplan.FullPlan] = None
+    # resource changes past MAX_CHANGES, left out of plan
+    more: int = 0
+
+
+# resource changes a plan page shows in full; the download has the rest
+MAX_CHANGES = 200
 
 
 def full_plans_for(
@@ -2020,13 +2026,23 @@ def full_plans_for(
     if config is None:
         return False, None
     group = groups.policy(config.name, deployment)
-    if group.full_plans is not None:
-        return group.full_plans, f"group {group.name}"
-    return config.full_plans, f"store {config.name}"
+    source = f"group {group.name}" if group.full_plans is not None else None
+    return groups.full_plans(config, deployment), source or f"store {config.name}"
 
 
-def plan_json_body(session: Session, store: str, plan_id: str) -> Optional[bytes]:
-    row = session.get(db.PlanJson, (store, plan_id))
+def _plan_json_row(session: Session, plan: "PlanView") -> Optional[db.PlanJson]:
+    """The kept JSON of a plan, if it was found beside that plan's own state."""
+    row = session.get(db.PlanJson, (plan.store, plan.plan_id))
+    if row is None or (row.deployment, row.definition) != (
+        plan.deployment,
+        plan.definition,
+    ):
+        return None
+    return row
+
+
+def plan_json_body(session: Session, plan: "PlanView") -> Optional[bytes]:
+    row = _plan_json_row(session, plan)
     return row.body if row is not None else None
 
 
@@ -2036,20 +2052,34 @@ def full_plan(
     config: Optional[StoreConfig],
     plan: "PlanView",
     all_attributes: bool = False,
+    render: bool = True,
 ) -> FullPlanView:
+    """
+    The plan's full view; without render, only whether there is one, so the
+    kept body is not read.
+    """
     on, source = full_plans_for(groups, config, plan.deployment)
     if not on:
         return FullPlanView(on=False, source=source, state="off")
-    row = session.get(db.PlanJson, (plan.store, plan.plan_id))
+    row = _plan_json_row(session, plan)
     if row is None:
         return FullPlanView(on=True, source=source, state="missing")
     view = FullPlanView(on=True, source=source, state="ok", written_at=row.written_at)
-    if row.body is None:
+    empty = session.scalar(
+        select(db.PlanJson.body.is_(None)).where(
+            db.PlanJson.store == plan.store, db.PlanJson.plan_id == plan.plan_id
+        )
+    )
+    if empty:
         view.state = "too_large"
-        return view
-    try:
-        view.plan = fullplan.build(decode(row.body), all_attributes)
-    except Exception as e:  # a gzip or JSON error
-        log.warning(f"unable to read plan JSON {plan.store}/{plan.plan_id}: {e}")
-        view.state = "unreadable"
+    elif render:
+        try:
+            view.plan = fullplan.build(decode(row.body), all_attributes)
+        except Exception as e:  # a gzip or JSON error
+            log.warning(f"unable to read plan JSON {plan.store}/{plan.plan_id}: {e}")
+            view.state = "unreadable"
+            return view
+        shown = [c for _, changes in view.plan.groups() for c in changes]
+        view.more = max(0, len(shown) - MAX_CHANGES)
+        view.plan.resources = shown[:MAX_CHANGES]
     return view

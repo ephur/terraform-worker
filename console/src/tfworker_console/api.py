@@ -1,5 +1,6 @@
 """The JSON API, served under /api/v1 (see /docs for OpenAPI)."""
 
+import gzip
 import re
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -258,17 +259,22 @@ def plan_json(
     on, _ = queries.full_plans_for(
         request.app.state.groups, config, view.plan.deployment
     )
-    body = queries.plan_json_body(session, plan_store, plan_id) if on else None
+    body = queries.plan_json_body(session, view.plan) if on else None
     if body is None:
         raise HTTPException(404, f"no full plan kept for {plan_id} in {plan_store}")
-    return Response(
-        body,
-        media_type="application/json",
-        headers={
-            "Content-Encoding": "gzip",
-            "Content-Disposition": f'attachment; filename="{_file_name(plan_id)}.json"',
-        },
-    )
+    headers = {
+        "Content-Disposition": f'attachment; filename="{_file_name(plan_id)}.json"',
+        "Cache-Control": "private, no-store",
+        "Vary": "Accept-Encoding",
+    }
+    if "gzip" in request.headers.get("accept-encoding", ""):
+        headers["Content-Encoding"] = "gzip"
+    else:
+        try:
+            body = gzip.decompress(body)
+        except Exception:  # a gzip error
+            raise HTTPException(500, f"the kept JSON of {plan_id} can't be read")
+    return Response(body, media_type="application/json", headers=headers)
 
 
 @router.get("/locks", response_model=List[queries.LockView])
