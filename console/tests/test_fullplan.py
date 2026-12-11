@@ -274,6 +274,48 @@ def test_long_changes_are_cut(monkeypatch):
     assert change.cut is True
 
 
+def test_a_cut_change_names_the_containers_it_was_in(monkeypatch):
+    monkeypatch.setattr(fullplan, "MAX_LINES", 4)
+    change = one(
+        resource(["create"], after={"a": 1, "m": {"l": list(range(10))}, "z": 1})
+    )
+    assert change.cut is True
+    assert text(change) == [
+        "add a = 1",
+        "add m = {",
+        "add     l = [",
+        "add         0",
+        "add         1",
+        "add         2",
+    ]
+
+
+def test_nulls_in_lists_are_shown():
+    assert text(one(resource(["create"], after={"l": [None, 1]}))) == [
+        "add l = [",
+        "add     null",
+        "add     1",
+        "add ]",
+    ]
+    assert lines_of({"l": [1, None, 3]}, {"l": [1, 2, 3]}) == [
+        "chg l = [",
+        "chg     null → 2",
+        "ctx     # 2 unchanged elements hidden",
+        "ctx ]",
+    ]
+
+
+def test_long_values_are_clipped(monkeypatch):
+    monkeypatch.setattr(fullplan, "MAX_TEXT", 5)
+    assert text(one(resource(["create"], after={"s": "abcdefgh"}))) == [
+        'add s = "abcd… (5 more characters)'
+    ]
+    monkeypatch.setattr(fullplan, "MAX_DEPTH", 0)
+    assert text(one(resource(["create"], after={"m": {"k": "abcdef"}}))) == [
+        'add m = {"k":… (10 more characters)'
+    ]
+
+
 def test_a_mask_over_the_whole_resource():
     change = one(resource(["create"], after={"a": None}, after_sensitive=True))
     assert text(change) == ["add a = (sensitive value)"]
@@ -445,12 +487,12 @@ def test_deep_values_are_shown_on_one_line(monkeypatch):
     )
 
 
-def test_very_deep_values_render():
+def test_values_too_deep_to_compare_degrade():
     deep = after = 1
     for _ in range(2000):
         deep, after = [deep], [after]
     change = one(resource(["update"], {"v": deep}, {"v": [after, 2]}))
-    assert change.lines and change.lines[-1].segments
+    assert text(change)[-1] == "ctx # could not be shown"
 
 
 def test_a_value_that_cannot_be_rendered(monkeypatch):
@@ -520,6 +562,8 @@ def test_big_lists_and_maps_are_quick():
     one(
         resource(["update"], {"l": list(range(20000))}, {"l": list(range(20000)) + [1]})
     )
+    one(resource(["update"], {"l": ["a"] * 20000}, {"l": ["a"] * 20000 + ["b"]}))
+    one(resource(["update"], {"l": ["a", "b"] * 3000}, {"l": ["b", "a"] * 3000}))
     one(
         resource(
             ["update"],
@@ -527,7 +571,39 @@ def test_big_lists_and_maps_are_quick():
             {f"k{i}": i + 1 for i in range(20000)},
         )
     )
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize(
+    "before, after, expected",
+    [
+        (
+            list("abc"),
+            list("abXc"),
+            [("equal", 0, 2, 0, 2), ("insert", 2, 2, 2, 3), ("equal", 2, 3, 3, 4)],
+        ),
+        (list("ab"), list("ab"), [("equal", 0, 2, 0, 2)]),
+        (
+            list("xaay"),
+            list("xbby"),
+            [("equal", 0, 1, 0, 1), ("replace", 1, 3, 1, 3), ("equal", 3, 4, 3, 4)],
+        ),
+    ],
+)
+def test_opcodes(before, after, expected, monkeypatch):
+    assert fullplan._opcodes(before, after) == expected
+    monkeypatch.setattr(fullplan, "MAX_MATCH", 0)
+    assert fullplan._opcodes(list("xaby"), list("xbay")) == [
+        ("equal", 0, 1, 0, 1),
+        ("replace", 1, 3, 1, 3),
+        ("equal", 3, 4, 3, 4),
+    ]
+
+
+def test_odd_replace_paths_and_importing():
+    rc = resource(["update"], {"a": 1}, {"a": 2}, replace_paths=5, importing=True)
+    change = one(rc)
+    assert (change.action, text(change)) == ("update", ["chg a = 1 → 2"])
 
 
 def test_a_forced_container_and_a_deep_unknown(monkeypatch):

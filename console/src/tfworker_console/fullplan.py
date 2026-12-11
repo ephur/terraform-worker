@@ -20,6 +20,10 @@ from typing import Any, Dict, List, Optional, Tuple
 MAX_LINES = 400
 # nesting rendered line by line; deeper values are shown on one line
 MAX_DEPTH = 24
+# characters of one value shown
+MAX_TEXT = 2000
+# a list diff past this many element comparisons shows removed and added
+MAX_MATCH = 250_000
 # order of the action groups, as on the plan summary
 ACTIONS = ("replace", "delete", "forget", "update", "create", "import", "read")
 REASONS = {
@@ -98,7 +102,7 @@ def build(plan: Any, all_attributes: bool = False) -> FullPlan:
     for rc in _dicts(plan.get("resource_changes")):
         change = rc.get("change") if isinstance(rc.get("change"), dict) else {}
         actions = _strings(change.get("actions"))
-        action = action_of(actions, bool(change.get("importing")))
+        action = action_of(actions, isinstance(change.get("importing"), dict))
         if action is None or rc.get("mode") == "data" and action != "read":
             continue
         address = rc.get("address") if isinstance(rc.get("address"), str) else "?"
@@ -132,9 +136,10 @@ def _strings(value: Any) -> List[str]:
 
 
 def _change(address, action, actions, change, all_attributes, output) -> Change:
+    given = change.get("replace_paths")
     paths = [
         tuple(p)
-        for p in change.get("replace_paths") or []
+        for p in (given if isinstance(given, list) else [])
         if isinstance(p, list) and all(isinstance(s, (str, int)) for s in p)
     ]
     renderer = _Renderer(all_attributes, paths)
@@ -212,11 +217,21 @@ def _shape(value: Any) -> str:
 
 
 def _value(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False)
+    return _clip(json.dumps(value, ensure_ascii=False))
+
+
+def _clip(text: str) -> str:
+    if len(text) <= MAX_TEXT:
+        return text
+    return f"{text[:MAX_TEXT]}… ({len(text) - MAX_TEXT} more characters)"
 
 
 def _compact(value: Any, mask: Any = None, unknown: Any = None) -> str:
     """A value on one line, with masked parts named."""
+    return _clip(_one_line(value, mask, unknown))
+
+
+def _one_line(value: Any, mask: Any = None, unknown: Any = None) -> str:
     if mask is True:
         return SENSITIVE[1]
     if unknown is True:
@@ -225,16 +240,16 @@ def _compact(value: Any, mask: Any = None, unknown: Any = None) -> str:
         late = unknown if isinstance(unknown, dict) else {}
         value = {**value, **{k: None for k in late if k not in value and late[k]}}
         items = (
-            f"{_value(k)}: {_compact(v, _at(mask, k), _at(unknown, k))}"
+            f"{json.dumps(k)}: {_one_line(v, _at(mask, k), _at(unknown, k))}"
             for k, v in value.items()
         )
         return "{" + ", ".join(items) + "}"
     if isinstance(value, list):
         items = (
-            _compact(v, _at(mask, i), _at(unknown, i)) for i, v in enumerate(value)
+            _one_line(v, _at(mask, i), _at(unknown, i)) for i, v in enumerate(value)
         )
         return "[" + ", ".join(items) + "]"
-    return _value(value)
+    return json.dumps(value, ensure_ascii=False)
 
 
 def _kind(has) -> str:
@@ -274,8 +289,11 @@ class _Renderer:
             counts[self.node(prefix, b, a, has, sub, path + (key,), depth)] += 1
         return counts
 
-    def node(self, prefix, b, a, has, change, path, depth) -> State:
-        """Render one value, saying what was found. Unchanged values only with all."""
+    def node(self, prefix, b, a, has, change, path, depth, element=False) -> State:
+        """
+        Render one value, saying what was found. Unchanged values only with all.
+        A null attribute is left out; a null list `element` is shown.
+        """
         unknown = change.get("after_unknown")
         b_sens = change.get("before_sensitive") is True
         a_sens = change.get("after_sensitive") is True
@@ -284,10 +302,10 @@ class _Renderer:
         elif a is _ABSENT and _any(unknown):
             a = {} if isinstance(unknown, dict) else []
         has = (
-            has[0] and b is not _ABSENT and (b is not None or b_sens),
+            has[0] and b is not _ABSENT and (b is not None or b_sens or element),
             has[1]
             and a is not _ABSENT
-            and (a is not None or a_sens or unknown is True),
+            and (a is not None or a_sens or unknown is True or element),
         )
         if has == (False, False):
             return State.NOTHING
@@ -343,11 +361,16 @@ class _Renderer:
     def _container(self, indent, b, a, has, change, path, depth) -> State:
         start = len(self.lines)
         is_map = _shape(a if has[1] else b) == "map"
-        if is_map:
-            counts = self.block(b, a, has, change, path, depth + 1)
-        else:
-            counts = self._list(b, a, has, change, path, depth + 1)
         open_, close = ("{", "}") if is_map else ("[", "]")
+        try:
+            if is_map:
+                counts = self.block(b, a, has, change, path, depth + 1)
+            else:
+                counts = self._list(b, a, has, change, path, depth + 1)
+        except Exception:
+            # a cut or failed change still names the containers it was in
+            self.lines.insert(start, Line(_kind(has), [indent, ("", open_)]))
+            raise
         found = max((s for s, n in counts.items() if n), default=State.NOTHING)
         if not all(has):
             if found == State.NOTHING:
@@ -391,30 +414,57 @@ class _Renderer:
             ]
 
         counts = {state: 0 for state in State}
-        matcher = SequenceMatcher(
-            None, keys(b, "b", b_mask), keys(a, "a", *a_masks), autojunk=False
-        )
-        for op, i1, i2, j1, j2 in matcher.get_opcodes():
+        for op, i1, i2, j1, j2 in _opcodes(
+            keys(b, "b", b_mask), keys(a, "a", *a_masks)
+        ):
             if op == "equal":
                 counts[State.SAME] += i2 - i1
                 for j in range(j1, j2) if self.all else ():
                     both = (True, True)
-                    self.node("", a[j], a[j], both, {}, path + (j,), depth)
+                    self.node("", a[j], a[j], both, {}, path + (j,), depth, True)
                 continue
             if op == "replace" and i2 - i1 == j2 - j1:
                 for i, j in zip(range(i1, i2), range(j1, j2)):
                     sub = {**_sub(change, j), "before_sensitive": _at(b_mask, i)}
                     both = (True, True)
                     counts[
-                        self.node("", b[i], a[j], both, sub, path + (j,), depth)
+                        self.node("", b[i], a[j], both, sub, path + (j,), depth, True)
                     ] += 1
                 continue
             for i in range(i1, i2):
                 sub = {"before_sensitive": _at(b_mask, i)}
                 gone = (True, False)
-                counts[self.node("", b[i], _ABSENT, gone, sub, _GONE, depth)] += 1
+                counts[self.node("", b[i], _ABSENT, gone, sub, _GONE, depth, True)] += 1
             for j in range(j1, j2):
                 new = (False, True)
                 sub = _sub(change, j)
-                counts[self.node("", _ABSENT, a[j], new, sub, path + (j,), depth)] += 1
+                counts[
+                    self.node("", _ABSENT, a[j], new, sub, path + (j,), depth, True)
+                ] += 1
         return counts
+
+
+def _opcodes(b: List[str], a: List[str]) -> List[Tuple[str, int, int, int, int]]:
+    """
+    SequenceMatcher's opcodes for two lists of keys, matching the common
+    start and end first; a middle too big to match shows as replaced.
+    """
+    start = 0
+    while start < min(len(a), len(b)) and a[start] == b[start]:
+        start += 1
+    end = 0
+    while end < min(len(a), len(b)) - start and a[-1 - end] == b[-1 - end]:
+        end += 1
+    ops = [("equal", 0, start, 0, start)] if start else []
+    b_mid, a_mid = b[start : len(b) - end], a[start : len(a) - end]
+    if len(b_mid) * len(a_mid) > MAX_MATCH:
+        ops.append(("replace", start, len(b) - end, start, len(a) - end))
+    elif b_mid or a_mid:
+        matcher = SequenceMatcher(None, b_mid, a_mid, autojunk=False)
+        ops += [
+            (op, i1 + start, i2 + start, j1 + start, j2 + start)
+            for op, i1, i2, j1, j2 in matcher.get_opcodes()
+        ]
+    if end:
+        ops.append(("equal", len(b) - end, len(b), len(a) - end, len(a)))
+    return ops
