@@ -8,10 +8,11 @@ decides how long full plans can be shown. Nothing is copied into the database.
 
 import json
 import logging
+import threading
 import zlib
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import botocore.exceptions
 from tfworker.report import layout
@@ -24,6 +25,9 @@ log = logging.getLogger(__name__)
 
 # resource changes a plan page shows in full; the download has the rest
 MAX_CHANGES = 200
+# full plans read and unpacked at once, which bounds their memory
+READERS = 4
+CHUNK = 1024**2
 
 
 @dataclass
@@ -59,6 +63,7 @@ class FullPlans:
         self.stores = stores
         self.groups = groups
         self._client_for = client_for or (lambda store: store.session().client("s3"))
+        self._reading = threading.BoundedSemaphore(READERS)
 
     def setting(self, store: str, deployment: str) -> Tuple[bool, Optional[str]]:
         """Whether a deployment shows full plans, and the group or store that says so."""
@@ -125,40 +130,89 @@ class FullPlans:
         body is not read.
         """
         on, source = self.setting(plan.store, plan.deployment)
-        state, body, written = self.body(plan, read=render)
-        view = FullPlanView(on=on, source=source, state=state, written_at=written)
-        if state != "ok" or not render:
-            return view
-        try:
-            data = unpack(body, self.stores[plan.store].plan_json.max_json_size)
-        except TooLarge:
-            view.state = "too_large"
-            return view
-        except (zlib.error, ValueError) as e:
-            log.warning(f"unable to read plan JSON {plan.store}/{plan.plan_id}: {e}")
-            view.state = "unreadable"
-            return view
-        view.plan = fullplan.build(data, all_attributes)
+        if not render:
+            state, _, written = self.body(plan, read=False)
+            return FullPlanView(on=on, source=source, state=state, written_at=written)
+        with self._reading:
+            state, data, written = self.unpacked(plan)
+            view = FullPlanView(on=on, source=source, state=state, written_at=written)
+            if state != "ok":
+                return view
+            try:
+                view.plan = fullplan.build(json.loads(data), all_attributes)
+            except ValueError as e:
+                self._unreadable(plan, e)
+                view.state = "unreadable"
+                return view
         shown = [c for _, changes in view.plan.groups() for c in changes]
         view.more = max(0, len(shown) - MAX_CHANGES)
         view.plan.resources = shown[:MAX_CHANGES]
         return view
+
+    def download(self, plan: PlanAt, gzipped: bool) -> Tuple[str, Optional[bytes]]:
+        """
+        The plan's JSON to send, gzipped as kept or unpacked. Either way it is
+        unpacked first, within `max_json_size`, so only a sound body is sent.
+        """
+        with self._reading:
+            state, body, _ = self.body(plan)
+            if state != "ok":
+                return state, None
+            limit = self.stores[plan.store].plan_json.max_json_size
+            try:
+                data = inflate(body, limit, keep=not gzipped)
+            except TooLarge:
+                return "too_large", None
+            except (zlib.error, ValueError) as e:
+                self._unreadable(plan, e)
+                return "unreadable", None
+            return "ok", body if gzipped else data
+
+    def unpacked(self, plan: PlanAt) -> Tuple[str, Optional[bytes], Optional[datetime]]:
+        state, body, written = self.body(plan)
+        if state != "ok":
+            return state, None, written
+        try:
+            limit = self.stores[plan.store].plan_json.max_json_size
+            return "ok", inflate(body, limit), written
+        except TooLarge:
+            return "too_large", None, written
+        except (zlib.error, ValueError) as e:
+            self._unreadable(plan, e)
+            return "unreadable", None, written
+
+    @staticmethod
+    def _unreadable(plan: PlanAt, error: Exception) -> None:
+        log.warning(f"unable to read plan JSON {plan.store}/{plan.plan_id}: {error}")
 
 
 class TooLarge(Exception):
     pass
 
 
-def inflate(body: bytes, limit: int) -> bytes:
-    """Unpack gzip, refusing more than `limit` bytes."""
-    unpacker = zlib.decompressobj(wbits=31)
-    data = unpacker.decompress(body, limit + 1)
-    if len(data) > limit or unpacker.unconsumed_tail:
-        raise TooLarge()
-    if not unpacker.eof:
-        raise ValueError("the gzip stream is cut short")
-    return data
-
-
-def unpack(body: bytes, limit: int):
-    return json.loads(inflate(body, limit))
+def inflate(body: bytes, limit: int, keep: bool = True) -> bytes:
+    """
+    Unpack gzip, every member of it, refusing more than `limit` bytes; without
+    `keep`, only check it and return nothing.
+    """
+    out: List[bytes] = []
+    total = 0
+    data = body
+    while True:
+        unpacker = zlib.decompressobj(wbits=31)
+        pending = data
+        while not unpacker.eof:
+            chunk = unpacker.decompress(pending, CHUNK)
+            total += len(chunk)
+            if total > limit:
+                raise TooLarge()
+            if keep:
+                out.append(chunk)
+            pending = unpacker.unconsumed_tail
+            if not pending and not chunk:
+                break
+        if not unpacker.eof:
+            raise ValueError("the gzip stream is cut short")
+        data = unpacker.unused_data
+        if not data:
+            return b"".join(out)

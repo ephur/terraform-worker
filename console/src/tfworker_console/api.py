@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from . import queries, triggers
 from .actions import ActionError, Actions, BatchCheck
 from .auth import Principal
-from .fullplans import PlanAt, TooLarge, inflate
+from .fullplans import PlanAt
 from .queries import Scope
 from .security import require_admin, require_operator, require_viewer
 
@@ -229,9 +229,20 @@ def _file_name(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "_", name)
 
 
-def plan_at(view: queries.PlanDetail) -> PlanAt:
-    plan = view.plan
-    return PlanAt(plan.store, plan.deployment, plan.definition, plan.plan_id)
+def _accepts_gzip(header: str) -> bool:
+    for part in header.split(","):
+        token, _, params = part.partition(";")
+        if token.strip().lower() != "gzip":
+            continue
+        for param in params.split(";"):
+            name, _, value = param.strip().partition("=")
+            if name.strip().lower() == "q":
+                try:
+                    return float(value) > 0
+                except ValueError:
+                    return False
+        return True
+    return False
 
 
 @router.get(
@@ -244,26 +255,23 @@ def plan_json(
     request: Request,
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
-    now: datetime = Depends(get_now),
 ):
     """
     A plan's JSON as the worker keeps it in the store, with sensitive values
     removed by the worker; only where the plan's group or store shows full
     plans.
     """
-    view = queries.plan(session, scope, plan_store, plan_id, now, cap=0)
-    if view is None:
+    row = queries.plan_row(session, scope, plan_store, plan_id)
+    if row is None:
         raise HTTPException(404, f"no plan {plan_id} in {plan_store}")
     reader = request.app.state.full_plans
-    state, body, _ = reader.body(plan_at(view)) if reader else ("off", None, None)
+    gzipped = _accepts_gzip(request.headers.get("accept-encoding", ""))
+    at = PlanAt(row.store, row.deployment, row.definition, row.plan_id)
+    state, body = reader.download(at, gzipped) if reader else ("off", None)
     if state == "too_large":
-        raise HTTPException(
-            413, f"the plan JSON of {plan_id} is over full_plans.max_size"
-        )
+        raise HTTPException(413, f"the plan JSON of {plan_id} is over its size limit")
     if state == "unreadable":
-        raise HTTPException(
-            502, f"the plan JSON of {plan_id} can't be read from its store"
-        )
+        raise HTTPException(502, f"the plan JSON of {plan_id} can't be read")
     if body is None:
         raise HTTPException(404, f"no full plan for {plan_id} in {plan_store}")
     headers = {
@@ -271,18 +279,8 @@ def plan_json(
         "Cache-Control": "private, no-store",
         "Vary": "Accept-Encoding",
     }
-    if "gzip" in request.headers.get("accept-encoding", ""):
+    if gzipped:
         headers["Content-Encoding"] = "gzip"
-    else:
-        limit = reader.stores[plan_store].plan_json.max_json_size
-        try:
-            body = inflate(body, limit)
-        except TooLarge:
-            raise HTTPException(
-                413, f"the plan JSON of {plan_id} is over full_plans.max_json_size"
-            )
-        except Exception:  # a gzip error
-            raise HTTPException(502, f"the plan JSON of {plan_id} can't be read")
     return Response(body, media_type="application/json", headers=headers)
 
 

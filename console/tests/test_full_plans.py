@@ -31,6 +31,7 @@ PLAN = {
     ],
     "output_changes": {},
 }
+NOT_JSON = gzip.compress(b"not json")
 REF = PlanAt("prod", "east", "network", PLAN_1)
 
 
@@ -174,11 +175,39 @@ class TestReader:
         assert reader(**limits).view(REF).state == "too_large"
 
     @pytest.mark.parametrize(
-        "body", [b"not gzip", gzip.compress(b"not json"), encode(PLAN)[:-12]]
+        "body",
+        [
+            b"not gzip",
+            NOT_JSON,
+            encode(PLAN)[:-12],
+            encode(PLAN) + b"trailing",
+        ],
     )
     def test_unreadable_bodies(self, world, body):
         keep(world, body)
         assert reader().view(REF).state == "unreadable"
+        if body != NOT_JSON:
+            assert reader().download(REF, gzipped=True) == ("unreadable", None)
+
+    def test_every_gzip_member_counts(self, world, monkeypatch):
+        monkeypatch.setattr(fullplans, "CHUNK", 7)
+        body = gzip.compress(b"[1,") + gzip.compress(b"2]")
+        assert fullplans.inflate(body, 5) == b"[1,2]"
+        with pytest.raises(fullplans.TooLarge):
+            fullplans.inflate(body, 4)
+        assert fullplans.inflate(body, 5, keep=False) == b""
+        keep(world, gzip.compress(b"{}") + gzip.compress(b"x" * 2000))
+        assert reader(max_size=1000, max_json_size=1000).download(REF, True) == (
+            "too_large",
+            None,
+        )
+
+    def test_download(self, world):
+        keep(world)
+        assert reader().download(REF, gzipped=True) == ("ok", encode(PLAN))
+        state, body = reader().download(REF, gzipped=False)
+        assert (state, json.loads(body)) == ("ok", PLAN)
+        assert reader(False).download(REF, gzipped=True) == ("off", None)
 
     @pytest.mark.parametrize(
         "error",
@@ -247,9 +276,67 @@ class TestApi:
         world.add_plan(manifest())
         world.reconcile()
         keep(world)
-        response = client.get(self.URL, headers={"Accept-Encoding": "gzip"})
-        assert response.headers["content-encoding"] == "gzip"
-        assert json.loads(response.content) == PLAN
+        with client.stream(
+            "GET", self.URL, headers={"Accept-Encoding": "gzip, br"}
+        ) as response:
+            assert response.headers["content-encoding"] == "gzip"
+            assert b"".join(response.iter_raw()) == encode(PLAN)
+        refused = client.get(self.URL, headers={"Accept-Encoding": "gzip;q=0"})
+        assert "content-encoding" not in refused.headers
+        assert refused.json() == PLAN
+
+    @pytest.mark.parametrize(
+        "header, accepted",
+        [
+            ("gzip", True),
+            ("br, GZIP ; q=0.5", True),
+            ("gzip;q=0", False),
+            ("gzip;q=x", False),
+            ("x-gzip", False),
+            ("", False),
+        ],
+    )
+    def test_accept_encoding(self, header, accepted):
+        from tfworker_console.api import _accepts_gzip
+
+        assert _accepts_gzip(header) is accepted
+
+    @pytest.mark.parametrize("encoding", ["gzip", "identity"])
+    def test_bad_bodies_are_refused_either_way(self, world, client, encoding):
+        world.add_plan(manifest())
+        world.reconcile()
+        headers = {"Accept-Encoding": encoding}
+        keep(world, b"not gzip")
+        assert client.get(self.URL, headers=headers).status_code == 502
+        keep(world, gzip.compress(b"x" * (1024**2 + 1)))
+        assert client.get(self.URL, headers=headers).status_code == 413
+
+    def test_a_group_turning_it_off_reads_nothing(self, world, client):
+        from tfworker_console.groups import Group, Groups, GroupsFile, Rule
+
+        world.add_plan(manifest())
+        world.reconcile()
+        keep(world)
+        plans = client.app.state.full_plans
+        plans.groups = Groups(
+            GroupsFile(
+                groups=[Group(name="Production", full_plans=False)],
+                rules=[Rule(match="*", group="Production")],
+            )
+        )
+        plans._client_for = lambda s: pytest.fail("read the store")
+        assert client.get(self.URL).status_code == 404
+
+    def test_a_viewer_of_another_group_gets_nothing(self, world, client):
+        from tfworker_console.auth import Grant, Principal
+        from tfworker_console.security import require_viewer
+
+        world.add_plan(manifest())
+        world.reconcile()
+        keep(world)
+        scoped = Principal("v", "user", [Grant("viewer", frozenset({"Sandbox"}))])
+        client.app.dependency_overrides[require_viewer] = lambda: scoped
+        assert client.get(self.URL).status_code == 404
 
     def test_errors(self, world, client):
         assert client.get(self.URL).status_code == 404
@@ -258,12 +345,6 @@ class TestApi:
         assert "no full plan" in client.get(self.URL).json()["detail"]
         keep(world, b"x" * (1024**2 + 1))
         assert client.get(self.URL).status_code == 413
-        keep(world, b"not gzip")
-        response = client.get(self.URL, headers={"Accept-Encoding": "identity"})
-        assert response.status_code == 502
-        keep(world, gzip.compress(b"x" * (1024**2 + 1)))
-        response = client.get(self.URL, headers={"Accept-Encoding": "identity"})
-        assert response.status_code == 413
 
     def test_store_errors(self, world, client):
         world.add_plan(manifest())
