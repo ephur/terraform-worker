@@ -1,11 +1,12 @@
 """
 The `plans` command group: list, discard and sweep the saved plans of a
-deployment, through the manifests kept under `<prefix>/_tfworker/plans/`.
+deployment, through the manifests kept under
+`<prefix>/_tfworker/history/YYYY/MM/plans/`.
 """
 
 import json
 from datetime import datetime, timedelta, timezone
-from typing import Iterable, List, Literal, Optional, Sequence, Tuple, get_args
+from typing import Iterable, List, Literal, Optional, Sequence, Set, Tuple, get_args
 
 import botocore.exceptions
 import click
@@ -73,9 +74,11 @@ class PlansCommand(BaseCommand):
                 found.append((key, record[0]))
         return found
 
-    def _records(self, definition: Optional[str] = None) -> List[Tuple[str, datetime]]:
+    def _records(
+        self, definition: Optional[str] = None, months: Optional[Set[str]] = None
+    ) -> List[Tuple[str, datetime]]:
         try:
-            return self.store.records(definition)
+            return self.store.records(definition, months)
         except BackendError as e:
             log.error(str(e))
             self.ctx.exit(1)
@@ -122,7 +125,15 @@ class PlansCommand(BaseCommand):
         self, plan_ids: Sequence[str], reason: str, definition: Optional[str]
     ) -> None:
         """Mark pending plans discarded and remove their plan files."""
-        keys = {key.rsplit("/", 2)[-2]: key for key, _ in self._records(definition)}
+        months = set()
+        for plan_id in plan_ids:
+            try:
+                months.add(layout.month(plan_id))
+            except ValueError:
+                pass
+        keys = {
+            key.rsplit("/", 2)[-2]: key for key, _ in self._records(definition, months)
+        }
         now = self._now()
         failed = False
         for plan_id in dict.fromkeys(plan_ids):

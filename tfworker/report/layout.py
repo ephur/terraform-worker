@@ -7,10 +7,10 @@ worker adds lives under ``_tfworker/``, split by how long it lives:
 - ``live/`` holds small objects that are rewritten or removed, such as status
   snapshots and the pending plan index. It grows with the number of
   definitions and pending plans, not with the number of runs.
-- ``history/YYYY/MM/`` holds what is written once and kept, such as run
-  records and plan records, by the month its id was made. Nothing there is
-  moved, so one lifecycle rule on ``history/`` decides how long history is
-  kept.
+- ``history/YYYY/MM/`` holds what is kept, such as run records and plan
+  records, by the month its id was made. Nothing there is moved, so a
+  lifecycle rule decides how long history is kept. Plan records are rewritten
+  in place as their plan's status changes.
 
 Paths here are relative to ``_tfworker/``.
 """
@@ -30,12 +30,12 @@ RETENTION_TAG = "tfworker-retention"
 def tagging(path: str) -> str:
     """
     The S3 ``Tagging`` value for an object at `path`, or ``""`` for none:
-    ``history`` for history, ``plan`` for live plan objects the worker removes
-    once a plan is retired, and none for status snapshots.
+    ``history`` for history, ``plan`` for the live plan objects the worker
+    removes once a plan is retired, and none for anything else.
     """
     if path.startswith(f"{HISTORY}/"):
         return f"{RETENTION_TAG}=history"
-    if path.startswith(f"{LIVE}/") and not path.startswith(f"{LIVE}/status/"):
+    if path.startswith(pending()):
         return f"{RETENTION_TAG}=plan"
     return ""
 

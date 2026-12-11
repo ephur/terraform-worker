@@ -188,7 +188,8 @@ class S3ManifestStore(ManifestStore):
         return f"{self._prefix}/{layout.ROOT}/{path}"
 
     def _put(self, key: str, **kwargs) -> None:
-        tagging = layout.tagging(key.removeprefix(self._key("")))
+        root = self._key("")
+        tagging = layout.tagging(key[len(root) :]) if key.startswith(root) else ""
         put_tagged(self._client, tagging, Bucket=self._bucket, Key=key, **kwargs)
 
     def current(self, plan_key: str) -> Optional[str]:
@@ -315,13 +316,25 @@ class S3ManifestStore(ManifestStore):
                 keys.append(key)
         return keys
 
-    def records(self, definition: Optional[str] = None) -> List[Tuple[str, datetime]]:
-        """The keys of every plan record, with when each was last written."""
+    def records(
+        self,
+        definition: Optional[str] = None,
+        months: Optional[Iterable[str]] = None,
+    ) -> List[Tuple[str, datetime]]:
+        """
+        The keys of every plan record, with when each was last written; only
+        those of the ``YYYY/MM`` `months` when given.
+        """
         within = "plans/" + (f"{definition}/" if definition is not None else "")
+        folders = (
+            self._months()
+            if months is None
+            else [self._key(f"{layout.HISTORY}/{month}/") for month in months]
+        )
         return [
             (key, modified)
-            for month in self._months()
-            for key, modified in self._list(month + within, "plan records")
+            for folder in folders
+            for key, modified in self._list(folder + within, "plan records")
             if key.endswith("/manifest.json")
         ]
 

@@ -37,7 +37,7 @@ Each recorded run writes beside its own state, using its own credentials, under 
 <prefix>/_tfworker/live/pending/<definition>/<plan_id>                        # index of pending backend plans
 ```
 
-The worker splits what it keeps under `_tfworker/` by how long it lives. `live/` holds small objects that are rewritten or removed, so it grows with the number of definitions and pending plans, not runs. `history/YYYY/MM/` holds what is written once and kept, by the month its id was made (record and plan ids are ULIDs). Nothing under `history/` is moved or rewritten by later runs. See [Retention](#retention) for how long it is kept.
+The worker splits what it keeps under `_tfworker/` by how long it lives. `live/` holds small objects that are rewritten or removed, so it grows with the number of definitions and pending plans, not runs. `history/YYYY/MM/` holds what is kept, by the month its id was made (record and plan ids are ULIDs). Nothing under `history/` is moved. Run records are never rewritten; a plan record is rewritten in place each time its plan's status changes. See [Retention](#retention) for how long it is kept.
 
 Nothing assumes a single bucket. Fleets often keep state in many accounts and buckets, so every record names its full location (backend, account id, region, bucket and state key), and that location, not the definition name, identifies a state. Definition names starting with `_` are reserved, and `worker clean` keeps the `_tfworker/` history.
 
@@ -80,6 +80,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "state" {
   }
 }
 ```
+
+Lifecycle age counts from an object's last write, so a plan record is kept for the rule's days after its plan last changed. Set the `history` rule's days well past the longest `--plan-ttl` in use: a rule that expires the record of a plan still pending leaves its plan file and slot pointer behind, and the plan can no longer be applied.
 
 A `plan` rule is a safety net for objects the worker left behind, such as when a run was killed. Set its days well past the longest `--plan-ttl` in use: a pending plan whose index entry it removes is no longer found by `worker plans gc` (except with `--all-records`) or marked stale by later applies. Write it like the rule above, with `value = "plan"`.
 

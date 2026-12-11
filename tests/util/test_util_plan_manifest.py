@@ -343,18 +343,47 @@ class TestS3ManifestStore:
     def test_records_span_months_and_definitions(self, s3):
         store = S3ManifestStore(s3, BUCKET, "prefix")
         later = new_ulid(1798459200000, bytes(10))  # 2026-12-28
+        next_year = new_ulid(1800000000000, bytes(10))  # 2027-01-15
         keys = [
             store.record_key("net", P1),
             store.record_key("dns", P2),
             store.record_key("net", later),
+            store.record_key("net", next_year),
         ]
         for key in keys:
             store.write(key, manifest(status="applied"))
         for stray in ("history/2026/11/runs/R.json", "history/2026/12/plans/net/x"):
             s3.put_object(Bucket=BUCKET, Key=f"prefix/_tfworker/{stray}", Body=b"{}")
-        assert [k for k, _ in store.records("net")] == [keys[0], keys[2]]
+        assert [k for k, _ in store.records("net")] == [keys[0], keys[2], keys[3]]
         assert sorted(k for k, _ in store.records()) == sorted(keys)
-        assert "history/2026/12/" in keys[2]
+        assert [k for k, _ in store.records(months={"2026/12"})] == [keys[2]]
+        assert "history/2026/12/" in keys[2] and "history/2027/01/" in keys[3]
+
+    def test_keys_outside_the_root_are_not_tagged(self, s3):
+        store = S3ManifestStore(s3, BUCKET, "history")
+        store.write("history/net/terraform.tfplan.manifest.json", manifest())
+        tags = s3.get_object_tagging(
+            Bucket=BUCKET, Key="history/net/terraform.tfplan.manifest.json"
+        )["TagSet"]
+        assert tags == []
+
+    def test_untagged_when_tagging_is_denied(self, s3, monkeypatch):
+        store = S3ManifestStore(s3, BUCKET, "prefix")
+        real_put = s3.put_object
+
+        def put(**kwargs):
+            if "Tagging" in kwargs:
+                raise botocore.exceptions.ClientError(
+                    {"Error": {"Code": "AccessDenied"}}, "PutObject"
+                )
+            return real_put(**kwargs)
+
+        monkeypatch.setattr(s3, "put_object", put)
+        key = store.record_key("net", P1)
+        store.write(key, manifest(plan_id=P1), create_only=True)
+        with pytest.raises(ReportConflictError):
+            store.write(key, manifest(plan_id=P1), create_only=True)
+        assert store.keys_for("net") == [key]
 
     def test_writes_are_tagged(self, s3):
         store = S3ManifestStore(s3, BUCKET, "prefix")
