@@ -90,6 +90,20 @@ A `plan` rule is a safety net for objects the worker left behind, such as when a
 
 A bucket holds one lifecycle configuration, so add the rules beside any it already has. Tagging needs `s3:PutObjectTagging`. When a tagged write is refused with `AccessDenied`, the worker logs a warning and writes the object without the tag, so the run goes on but no tag-filtered rule will expire that object; add the permission and tag older objects by hand if needed.
 
+## Moving an existing bucket
+
+Workers read and write only the layout above, which replaced an older one. Objects written by older workers stay at their old keys until moved: their runs and status are not found, their pending plans are not offered, and their plan records are not listed. `migrate_bucket_layout.py`, attached to the GitHub release that changed the layout, moves them. Run it with that worker release installed, after stopping every run against the deployments:
+
+```sh
+pip install terraform-worker==<that release>
+python migrate_bucket_layout.py --bucket my-state --prefix terraform/state/east --prefix terraform/state/west --dry-run
+python migrate_bucket_layout.py --bucket my-state --prefix terraform/state/east --prefix terraform/state/west
+```
+
+Each `--prefix` is a deployment's rendered `--backend-prefix`; deployments nested below it are left alone. A prefix holding a terraform lock (`.tflock`) or a worker lease is refused, checked again before anything is deleted. Runs that lock with DynamoDB leave no such object, so stop them first. The script copies run records, status snapshots and plan records to their new keys, and moves each pending saved plan's file, slot, log and pending index entry, rewriting its record's `plan_key`. A record already copied by an earlier run decides whether its plan is still moved. Objects get the tags the worker gives them; when tagging is denied it warns and writes them untagged. Files of plans that are no longer pending are deleted. Unreadable records, slots naming no record of the prefix, and pending plans whose file is missing are listed and left in place. A `terraform.tfplan` without a slot, saved by a worker older than 2.0, is listed and kept unless `--delete-orphans` is given. The size of every object the script writes is checked before any old key is deleted; an object already at its new key is kept as it is, so the script can be run again. `--keep-old` leaves the old keys in place. The script exits 1 when a prefix is refused or an old key can't be deleted. It needs `s3:ListBucket`, `s3:GetObject`, `s3:PutObject`, `s3:PutObjectTagging` and `s3:DeleteObject` on the prefixes.
+
+Then run `tfworker-console reconcile --rebuild` for each console that reads the bucket.
+
 ## What is recorded
 
 Records hold resource addresses, output names, actions, counts and timings. They never hold attribute values or output values from plans or state, sensitive or not.
