@@ -42,8 +42,25 @@ Deployments are found by listing the path segment where `{deployment}` sits, and
 
 Each store reconciles in one transaction that holds its row locked, so the schedule, the CLI and other replicas take turns. An object or deployment that can't be read or stored is reported in the store's `last_error`, and the rest still land. `reconcile` exits 1 when any store had errors; with `--no-fail-on-store-errors` it exits 0 unless the console's own database failed.
 
-Accounts, API tokens and the audit log are the console's own, so `--rebuild` keeps them. [Deployment groups](groups.md) live in their own file and survive it too.
+Accounts, API tokens, the audit log and kept plan JSON are the console's own, so `--rebuild` keeps them. [Deployment groups](groups.md) live in their own file and survive it too.
+
+## Full plans
+
+Full plans are off by default. Turn them on for a store with `full_plans: true`, or for a [group](groups.md) with its own `full_plans`, which wins over the store's when set. For deployments that show full plans, the reconciler keeps a copy of each saved plan's JSON the first time it sees it. The worker writes that JSON with the s3 handler's `plan_json` option (see [reporting](../reporting.md)), with the values terraform marks sensitive removed. The console's copy outlives the worker's, so a plan stays readable after it is applied and after `worker plans gc --json-older-than` deletes the worker's copy.
+
+``` yaml
+full_plans:             # for every store
+  max_size: 5MiB        # larger plans show only their summary
+  keep: 400d            # from when the worker wrote it; kept for good when unset
+stores:
+  - name: prod
+    region: us-east-1
+    bucket: prod-terraform-state
+    full_plans: true
+```
+
+The console's copy is gzipped, as the worker wrote it. A plan over `max_size` is noted with its size and not kept. Set `keep` longer than the worker's `--json-older-than`: a worker copy older than `keep` is read again on every reconcile until the worker deletes it. A group or store that stops showing full plans keeps what it has until `keep` removes it.
 
 ## Permissions
 
-The reconciler never reads state files. It needs `s3:ListBucket` on the prefix, and `s3:GetObject` on `<prefix>/_tfworker/*`, `*.tflock` and `*.tfworker-lease.*`. [Plan and lock actions](actions.md#permissions) need more.
+The reconciler never reads state files. It needs `s3:ListBucket` on the prefix, and `s3:GetObject` on `<prefix>/_tfworker/*` (which covers the plan JSON under `_tfworker/plan-json/`), `*.tflock` and `*.tfworker-lease.*`. [Plan and lock actions](actions.md#permissions) need more.

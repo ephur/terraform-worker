@@ -4,6 +4,9 @@
 - SSO sign-in works with providers that enforce one client authentication method, such as Okta (#394). With a client secret, the token request sent the client id in the form body as well as in HTTP Basic auth, and Okta refused every sign-in with `invalid_request` ("Cannot supply multiple client credentials"). The client id now goes in the body only for a public client. A refused token request logs the provider's `error` and `error_description`, which the sign-in page still leaves out.
 - A definition's **Recent runs** chips show how each run went for that definition, not for the whole run (#396). A chip was red when any definition in the run failed, while the definition's own plan had succeeded. Chips now mark no changes (✓), changes (●), applied (▲), destroyed (▼), failed (✕) or skipped (–), and their tooltip and accessible name give the counts, the failure reason and the run id. A chip opens the plan that run record saved for the definition, or the run's page, instead of the run record's JSON. `GET /api/v1/definitions/{name}` adds `outcome`, `add`, `change`, `destroy`, `imports`, `outputs` (null when the record has no change summary), `reason` and `plan_id` to each recent run.
 
+## Features
+- The console keeps each saved plan's JSON for deployments that show full plans (#397). `full_plans: true` on a store, or `full_plans` on a group, which wins when set, turns it on; it is off by default. The reconciler reads the redacted JSON the worker's s3 handler writes with `plan_json` the first time it sees it, and keeps it gzipped in a new `plan_json` table that `reconcile --rebuild` keeps, so a plan stays readable after it is applied and after the worker's copy is gone. The top-level `full_plans` block sets `max_size` (5MiB by default; a larger plan is noted with its size only) and `keep` (from when the worker wrote it; kept for good when unset). Run `tfworker-console db upgrade` for the new table.
+
 # 1.1.0 (2026-12-07)
 
 ## Breaking changes

@@ -10,6 +10,7 @@ the stores file, so they survive a rebuild of the projection:
       - name: Production
         plan_ttl: 1d        # pending saved plans older than this are flagged
         force_unlock: admins
+        full_plans: false   # unset uses the store's full_plans
       - name: Sandbox
         force_unlock: operators
     rules:                  # first match wins
@@ -49,6 +50,11 @@ class Policy(BaseModel):
     )
     force_unlock: Literal["operators", "admins"] = Field(
         "admins", description="Who may force-unlock a dead state lock in the group."
+    )
+    full_plans: Optional[bool] = Field(
+        None,
+        description="Keep and show full plans, output values included, in the "
+        "group; the store's `full_plans` when unset.",
     )
 
     @field_validator("plan_ttl", mode="before")
@@ -189,6 +195,11 @@ class Groups:
 
     def policy(self, store: str, deployment: str) -> Group:
         return self.group(self.of(store, deployment))
+
+    def full_plans(self, store, deployment: str) -> bool:
+        """Whether a deployment shows full plans: its group's choice, else its store's."""
+        chosen = self.policy(store.name, deployment).full_plans
+        return store.full_plans if chosen is None else chosen
 
     def assign(self, session) -> None:
         """Store every deployment's group, so scopes can filter in SQL."""

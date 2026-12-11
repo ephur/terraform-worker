@@ -8,7 +8,7 @@ and its migration never disagree.
 
 from datetime import timezone
 
-from sqlalchemy import DateTime, String
+from sqlalchemy import DateTime, LargeBinary, String
 from sqlalchemy.dialects import mysql
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.schema import CreateTable
@@ -83,6 +83,18 @@ class KeyString(TypeDecorator):
         if isinstance(value, (bytes, bytearray)):
             return bytes(value).decode("utf-8")
         return value
+
+
+class Blob(TypeDecorator):
+    """Bytes of any size the console keeps; MySQL's BLOB holds only 64 KiB."""
+
+    impl = LargeBinary
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name in _MYSQL:
+            return dialect.type_descriptor(mysql.LONGBLOB())
+        return dialect.type_descriptor(self.impl)
 
 
 @compiles(CreateTable, *_MYSQL)

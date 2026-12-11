@@ -7,6 +7,7 @@ groups:                 # listed in fleet sort order
   - name: Production
     plan_ttl: 1d        # pending saved plans older than this are flagged
     force_unlock: admins
+    full_plans: false   # unset uses the store's full_plans
   - name: Sandbox
     force_unlock: operators
 rules:                  # first match wins
@@ -33,4 +34,5 @@ Group names are compared without regard to case. Each deployment belongs to exac
 - `GET /api/v1/groups` lists each group's policy, members and health counts.
 - A group's `plan_ttl` flags older pending saved plans as `over_ttl`, with their `ttl_expires_at`, for cleanup. The worker still applies them, so they still count as pending. A plan's own `expires_at` and `expired` come from its manifest.
 - `force_unlock` says whether operators or only admins may [force-unlock](actions.md#force-unlocking-a-lock) a dead lock in the group.
+- `full_plans` keeps each saved plan's JSON in the group's deployments for full plan views; unset, the store's `full_plans` decides. See [full plans](stores.md#full-plans).
 - [Roles](access.md) can be granted on only some groups.

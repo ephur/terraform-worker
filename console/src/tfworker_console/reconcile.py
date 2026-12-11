@@ -10,6 +10,8 @@ template, lists each deployment's prefix once, and:
 - records each definition that has a state object, without reading it
 - reads every ``.tflock`` object, and its holder's worker lease, so the
   lock table shows what is held now
+- where the deployment shows full plans, keeps each saved plan's JSON the
+  first time it is seen; a kept copy outlives the worker's and the projection
 
 State bodies are never read. A deployment is identified by its prefix
 segment, which never changes; the name its newest run record gives is kept
@@ -28,7 +30,7 @@ import time
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 from urllib.parse import quote
 
@@ -39,6 +41,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from tfworker.backends.lock import LockInfo, WorkerLease
 from tfworker.report import DefinitionStatus, PlanManifest, RunRecord
 from tfworker.report.models import LOCAL_MODULE_TAG
+from tfworker.report.plan_json import PLAN_JSON_DIR, PLAN_JSON_SUFFIX, decode
 
 from . import db, plans
 from .groups import Groups
@@ -99,6 +102,8 @@ class _Listing:
     states: Dict[str, str] = field(default_factory=dict)
     locks: Dict[str, str] = field(default_factory=dict)
     leases: Dict[str, str] = field(default_factory=dict)
+    # plan id: (definition, key)
+    plan_json: Dict[str, Tuple[str, str]] = field(default_factory=dict)
 
 
 def classify(prefix: str, keys: Iterable[Tuple[str, str]]) -> _Listing:
@@ -106,6 +111,12 @@ def classify(prefix: str, keys: Iterable[Tuple[str, str]]) -> _Listing:
     base = prefix + "/"
     for key, etag in keys:
         rest = key[len(base) :]
+        if rest.startswith(PLAN_JSON_DIR + "/") and rest.endswith(PLAN_JSON_SUFFIX):
+            definition, _, name = rest[len(PLAN_JSON_DIR) + 1 :].rpartition("/")
+            plan_id = name[: -len(PLAN_JSON_SUFFIX)]
+            if definition and "/" not in definition and plan_id:
+                listing.plan_json[plan_id] = (definition, key)
+            continue
         if rest.startswith(REPORT_DIR):
             kind = KINDS.get(rest[len(REPORT_DIR) :].split("/", 1)[0])
             if kind and key.endswith(".json"):
@@ -299,6 +310,18 @@ class Reconciler:
         ).all():
             log.info(f"deployment {name} in store {store.name} is gone")
             self._forget_deployment(session, store.name, name)
+        cutoff = self._plan_json_cutoff(store)
+        if cutoff:
+            session.execute(
+                delete(db.PlanJson).where(
+                    db.PlanJson.store == store.name, db.PlanJson.written_at < cutoff
+                )
+            )
+
+    def _plan_json_cutoff(self, store: StoreConfig) -> Optional[datetime]:
+        if not store.plan_json.keep:
+            return None
+        return self.now() - timedelta(seconds=store.plan_json.keep)
 
     @staticmethod
     def _forget_deployment(session: Session, store: str, name: str) -> None:
@@ -346,6 +369,8 @@ class Reconciler:
         self._reports(session, client, store, segment, listing, summary)
         self._states(session, store.name, segment, listing, now)
         self._locks(session, client, store, segment, listing, summary)
+        if listing.plan_json and self.groups.full_plans(store, segment):
+            self._plan_json(session, client, store, segment, listing, summary)
         row.record_name = self._record_name(session, store.name, segment)
         row.discovered_from = "record" if row.record_name else "template"
         return True
@@ -403,6 +428,51 @@ class Reconciler:
             if key not in listing.reports:
                 self._remove(session, row)
                 summary.removed += 1
+
+    def _plan_json(self, session, client, store, deployment, listing, summary):
+        kept = set(
+            session.scalars(
+                select(db.PlanJson.plan_id).where(
+                    db.PlanJson.store == store.name,
+                    db.PlanJson.plan_id.in_(list(listing.plan_json)),
+                )
+            )
+        )
+        limit = store.plan_json.max_size
+        cutoff = self._plan_json_cutoff(store)
+        for plan_id, (definition, key) in sorted(listing.plan_json.items()):
+            if plan_id in kept:
+                continue
+            try:
+                found = client.get_object(Bucket=store.bucket, Key=key)
+                size = found["ContentLength"]
+                written = found["LastModified"]
+                body = None
+                if cutoff and written < cutoff:
+                    found["Body"].close()
+                    continue
+                if size <= limit:
+                    body = found["Body"].read()
+                    decode(body)
+                found["Body"].close()
+            except Exception as e:
+                if _gone(e):
+                    continue
+                summary.errors.append(f"{key}: {e.__class__.__name__}")
+                log.warning(f"unable to keep plan JSON {key}: {describe(e)}")
+                continue
+            session.merge(
+                db.PlanJson(
+                    store=store.name,
+                    plan_id=plan_id,
+                    deployment=deployment,
+                    definition=definition,
+                    written_at=written,
+                    size=size,
+                    body=body,
+                )
+            )
+            summary.fetched += 1
 
     def _states(self, session, store, deployment, listing, now) -> None:
         for definition, key in listing.states.items():
