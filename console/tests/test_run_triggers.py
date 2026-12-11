@@ -63,7 +63,9 @@ class Run(Triggers):
 
     def run_of(self, run_id):
         with self.sessions() as session:
-            return queries.run_plans(session, Scope(resolver=_resolver()), run_id, NOW)
+            return queries.load_run_plans(
+                session, Scope(resolver=_resolver()), run_id, NOW
+            )
 
     def batch(
         self,
@@ -78,7 +80,9 @@ class Run(Triggers):
         plans = plans or [(i.plan.store, i.plan.plan_id) for i in self.run().plans]
         actions = self.actions(**kw)
         if expected is None:
-            preview = actions.batch_preview(who, plans, action, NOW, lambda s, p: None)
+            preview = actions.trigger_batch_preview(
+                who, plans, action, NOW, lambda s, p: None
+            )
             expected = len(preview.ready)
         return actions.trigger_batch(
             who,
@@ -138,7 +142,9 @@ class TestRunPlans:
     def test_unknown_and_planless_runs(self, world, client):  # noqa: F811
         with world.sessions() as session:
             assert (
-                queries.run_plans(session, Scope(resolver=_resolver()), "nope", NOW)
+                queries.load_run_plans(
+                    session, Scope(resolver=_resolver()), "nope", NOW
+                )
                 is None
             )
         put(
@@ -158,7 +164,7 @@ class TestRunPlans:
 class TestBatch:
     def test_preview_skips_what_fails_its_checks(self, world):
         plans = [(i.plan.store, i.plan.plan_id) for i in world.run().plans]
-        batch = world.actions().batch_preview(
+        batch = world.actions().trigger_batch_preview(
             OPERATOR, plans, "apply", NOW, lambda s, p: None
         )
         assert [c.target.target for c in batch.ready] == ["p-east-net", "p-west-net"]
@@ -266,14 +272,14 @@ class TestBatch:
         )
 
     def test_plans_out_of_sight_are_skipped(self, world):
-        batch = world.actions().batch_preview(
+        batch = world.actions().trigger_batch_preview(
             OPERATOR, [("prod", "nope")], "apply", NOW, lambda s, p: None
         )
         assert batch.skipped[0].refused == "no plan nope in prod"
 
     def test_unknown_action(self, world):
         with pytest.raises(ActionError):
-            world.actions().batch_preview(
+            world.actions().trigger_batch_preview(
                 OPERATOR, [], "destroy", NOW, lambda s, p: None
             )
 
@@ -386,14 +392,17 @@ class TestApi:
         )
 
 
-def test_trigger_why_for_an_unconfigured_store(world, client):  # noqa: F811
-    from tfworker_console.api import trigger_why
+def test_trigger_is_blocked_for_an_unconfigured_store(world, client):  # noqa: F811
+    from tfworker_console.api import trigger_blocked_reason
 
     actions = client.app.state.actions
     plan = type("P", (), {"store": "gone"})()
-    assert trigger_why(None, OPERATOR, plan, "apply") == "store gone is not configured"
+    assert (
+        trigger_blocked_reason(None, OPERATOR, plan, "apply")
+        == "store gone is not configured"
+    )
     plan.store = "quiet"
-    assert trigger_why(actions, OPERATOR, plan, "plan") == (
+    assert trigger_blocked_reason(actions, OPERATOR, plan, "plan") == (
         "no re-plan trigger is configured for store quiet"
     )
 
@@ -408,7 +417,7 @@ class TestExactly:
 
     def test_the_previewed_set_sends(self, world):
         plans = [(i.plan.store, i.plan.plan_id) for i in world.run().plans]
-        preview = world.actions().batch_preview(
+        preview = world.actions().trigger_batch_preview(
             OPERATOR, plans, "apply", NOW, lambda s, p: None
         )
         assert world.batch(expected=2, digest=preview.digest).outcome == "done"
@@ -426,7 +435,7 @@ class TestExactly:
             "not a run id",
         )
 
-    def test_a_replan_is_held_back(self, world):
+    def test_a_second_replan_within_15_minutes_is_refused(self, world):
         world.batch("plan")
         refused(lambda: world.batch("plan", expected=3), 409, "none of these plans")
 

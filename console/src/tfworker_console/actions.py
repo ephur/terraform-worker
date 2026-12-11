@@ -458,7 +458,7 @@ class Actions:
             principal, target, action, now, console_url, new_ulid(), project=False
         )
 
-    def batch_preview(
+    def trigger_batch_preview(
         self,
         principal: Principal,
         plans: List[Tuple[str, str]],
@@ -590,7 +590,7 @@ class Actions:
             log.warning(f"checking {action} of {target.target} failed: {e}")
             error = Failed(f"the store could not be read: {_describe(e)}")
             return TriggerCheck(action, target, refused=str(error), error=error)
-        context = trigger_context(
+        context = build_message_variables(
             action, target, manifest, principal, console_url, new_run_id, new_ulid()
         )
         try:
@@ -683,15 +683,16 @@ class Actions:
             raise Refused(f"the plan is {manifest.status}, not pending")
         if manifest.storage != "backend":
             raise Refused(f"the plan is kept {manifest.storage}, not in the backend")
-        why = self._past_ttl(target, manifest, now)
-        if why:
-            raise Refused(f"the plan is {why}")
-        newer = self._newer_pending(plans, target, manifest, now)
-        if newer:
-            raise Refused(f"superseded by the newer pending plan {newer}")
+        expired_reason = self._past_ttl(target, manifest, now)
+        if expired_reason:
+            raise Refused(f"the plan is {expired_reason}")
+        newer_plan_id = self._newer_pending(plans, target, manifest, now)
+        if newer_plan_id:
+            raise Refused(f"superseded by the newer pending plan {newer_plan_id}")
         verdict = self._verdict(client, config, target, manifest, now)
         if verdict is not None:
-            raise Refused(f"the plan is {verdict[0]}: {verdict[1]}")
+            status, reason = verdict
+            raise Refused(f"the plan is {status}: {reason}")
 
     @staticmethod
     def _newer_pending(plans, target, manifest, now) -> Optional[str]:
@@ -877,7 +878,7 @@ class BatchCheck:
         return hashlib.sha256("\n\n".join(keys).encode()).hexdigest()[:20]
 
 
-def trigger_context(
+def build_message_variables(
     action: str,
     target: _Target,
     manifest: PlanManifest,

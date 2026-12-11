@@ -279,7 +279,7 @@ def _plan_url(request: Request, store: str, plan_id: str) -> Optional[str]:
     return base and triggers.plan_url(base, store, plan_id)
 
 
-def trigger_why(
+def trigger_blocked_reason(
     actions: Optional[Actions],
     principal: Optional[Principal],
     plan: queries.PlanView,
@@ -301,11 +301,11 @@ def trigger_why(
         principal, action, plan.store, plan.deployment, plan.definition, plan.group
     )
     if why is None and action == "apply":
-        why = _apply_blocked(plan, newer)
+        why = _apply_blocked_reason(plan, newer)
     return why
 
 
-def _apply_blocked(plan: queries.PlanView, newer: bool) -> Optional[str]:
+def _apply_blocked_reason(plan: queries.PlanView, newer: bool) -> Optional[str]:
     if plan.status != "pending":
         return f"the plan is {plan.status}"
     if plan.storage != "backend":
@@ -319,7 +319,7 @@ def _apply_blocked(plan: queries.PlanView, newer: bool) -> Optional[str]:
     return None
 
 
-def whole_run(scope: Scope) -> Scope:
+def unfiltered_scope(scope: Scope) -> Scope:
     """A scope for a whole run: what the caller may see, whatever filters are set."""
     return Scope(resolver=scope.resolver, allowed=scope.allowed)
 
@@ -333,16 +333,16 @@ def run_preview(
     now: datetime,
 ) -> Tuple[queries.RunPlans, BatchCheck, List[Tuple[queries.PlanView, str]]]:
     """A run, the batch a bulk trigger would send, and every skipped plan with why."""
-    run = queries.run_plans(session, scope, run_id, now)
+    run = queries.load_run_plans(session, scope, run_id, now)
     if run is None:
         raise HTTPException(404, f"no plans for run {run_id}")
-    ready, skipped = run_candidates(
+    ready, skipped = split_run_plans(
         request.app.state.actions, request.state.principal, run, action
     )
     return (run, *_batch_preview(request, run.plans, ready, skipped, action, now))
 
 
-def run_candidates(
+def split_run_plans(
     actions: Optional[Actions],
     principal: Optional[Principal],
     run: queries.RunPlans,
@@ -372,7 +372,7 @@ def _candidates(actions, principal, items, action, once):
     ready, skipped, sent = [], [], {}
     for item in items:
         key = (item.plan.store, item.plan.deployment, item.plan.definition)
-        why = trigger_why(actions, principal, item.plan, action, item.newer)
+        why = trigger_blocked_reason(actions, principal, item.plan, action, item.newer)
         if not why and once and key in sent:
             why = f"a newer plan of it is {sent[key]} instead"
         if why:
@@ -392,7 +392,7 @@ def set_preview(request: Request, plans: queries.PlanSet, action: str, now):
 
 
 def _batch_preview(request, items, ready, skipped, action, now):
-    batch = request.app.state.actions.batch_preview(
+    batch = request.app.state.actions.trigger_batch_preview(
         request.state.principal,
         [(i.plan.store, i.plan.plan_id) for i in ready],
         action,
@@ -541,7 +541,7 @@ def run_trigger_preview(
     if trigger is None:
         raise HTTPException(404, f"no run action {action}")
     _, batch, skipped = run_preview(
-        request, session, whole_run(scope), run_id, trigger, now
+        request, session, unfiltered_scope(scope), run_id, trigger, now
     )
     return _preview_model(action, batch, skipped)
 
@@ -604,10 +604,10 @@ def run_trigger(
     trigger = triggers.BY_VERB.get(action)
     if trigger is None:
         raise HTTPException(404, f"no run action {action}")
-    run = queries.run_plans(session, whole_run(scope), run_id, now)
+    run = queries.load_run_plans(session, unfiltered_scope(scope), run_id, now)
     if run is None:
         raise HTTPException(404, f"no plans for run {run_id}")
-    ready, _ = run_candidates(actions, principal, run, trigger)
+    ready, _ = split_run_plans(actions, principal, run, trigger)
     # the sends write the audit log, which a reader left open would block
     session.close()
     return _send_batch(
