@@ -27,7 +27,7 @@ import threading
 import time
 from collections import defaultdict
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 from urllib.parse import quote
@@ -46,6 +46,9 @@ from .logs import describe, failure
 from .stores import StoreConfig, list_keys, list_segments
 
 log = logging.getLogger(__name__)
+
+# a summary's record keeps its line short enough for log collectors
+LOGGED_ERRORS = 10
 
 STATE_FILE = "terraform.tfstate"
 LOCK_SUFFIX = ".tflock"
@@ -89,6 +92,23 @@ class StoreSummary:
         self.locks += other.locks
         self.errors.extend(other.errors)
         self.database_errors += other.database_errors
+
+    def log(self, logger: logging.Logger) -> None:
+        """
+        One record, at WARN when the store had errors, with the counts and
+        the first errors as fields; each error was logged when it happened.
+        """
+        fields = asdict(self)
+        fields["errors"] = self.errors[:LOGGED_ERRORS]
+        fields["error_count"] = len(self.errors)
+        logger.log(
+            logging.WARNING if self.errors else logging.INFO,
+            f"reconciled {self.store}: {self.deployments} deployments, "
+            f"{self.fetched} fetched, {self.discarded} discarded, "
+            f"{self.skipped} skipped, {self.removed} removed, "
+            f"{self.locks} locks held, {len(self.errors)} errors",
+            extra=fields,
+        )
 
 
 @dataclass

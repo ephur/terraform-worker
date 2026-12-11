@@ -40,7 +40,7 @@ While serving, the console reconciles every `TFWORKER_CONSOLE_RECONCILE_INTERVAL
 
 Deployments are found by listing the path segment where `{deployment}` sits, and that segment is the deployment's identity; the name its newest run record gives is shown beside it. Objects whose ETag hasn't changed are skipped. A deployment whose prefix is gone or holds nothing the worker wrote, a deleted state, and a store removed from the stores file all leave the projection on the next reconcile.
 
-Each store reconciles in one transaction that holds its row locked, so the schedule, the CLI and other replicas take turns. An object or deployment that can't be read or stored is reported in the store's `last_error`, and the rest still land. `reconcile` exits 1 when any store had errors; with `--no-fail-on-store-errors` it exits 0 unless the console's own database failed.
+Each store reconciles in one transaction that holds its row locked, so the schedule, the CLI and other replicas take turns. An object or deployment that can't be read or stored is reported in the store's `last_error`, and the rest still land. Each reconcile logs one record per store with its counts (`deployments`, `fetched`, `discarded`, `skipped`, `removed`, `locks`, `database_errors`), `error_count` and the first 10 `errors`, at `WARN` when it had errors. Each error is also logged when it happens. `reconcile` exits 1 when any store had errors; with `--no-fail-on-store-errors` it exits 0 unless the console's own database failed.
 
 Accounts, API tokens and the audit log are the console's own, so `--rebuild` keeps them. [Deployment groups](groups.md) live in their own file and survive it too.
 

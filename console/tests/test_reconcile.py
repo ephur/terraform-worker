@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -24,7 +25,7 @@ from tfworker_console.aws import AwsSessions
 from tfworker_console.cli import main
 from tfworker_console.migrate import upgrade
 from tfworker_console.queries import Scope
-from tfworker_console.reconcile import Reconciler, classify
+from tfworker_console.reconcile import LOGGED_ERRORS, Reconciler, StoreSummary, classify
 from tfworker_console.scheduler import ReconcileScheduler
 from tfworker_console.stores import Credentials, StoreConfig, load_stores
 
@@ -869,6 +870,13 @@ class TestStoresConfig:
         assert session.region_name == "eu-west-1"
 
 
+def _summaries(result):
+    """The store summaries a reconcile logged; every line it wrote is a record."""
+    assert result.stdout == ""
+    records = [json.loads(line) for line in result.stderr.splitlines()]
+    return [r for r in records if r["message"].startswith("reconciled ")]
+
+
 class TestCli:
     @pytest.fixture
     def env(self, two_stores, tmp_path, monkeypatch, engine):
@@ -910,7 +918,7 @@ class TestCli:
     def test_reconcile_one_store(self, env):
         result = CliRunner().invoke(main, ["reconcile", "--store", "dev"])
         assert result.exit_code == 0, result.output
-        (summary,) = json.loads(result.stdout)
+        (summary,) = _summaries(result)
         assert (summary["store"], summary["fetched"]) == ("dev", 3)
 
     def test_reconcile_from_a_base_role(self, env, monkeypatch, mocker):
@@ -918,14 +926,14 @@ class TestCli:
         spy = mocker.spy(AwsSessions, "session")
         result = CliRunner().invoke(main, ["reconcile", "--store", "dev"])
         assert result.exit_code == 0, result.output
-        (summary,) = json.loads(result.stdout)
+        (summary,) = _summaries(result)
         assert (summary["store"], summary["fetched"]) == ("dev", 3)
         assert spy.call_args.args[0].role_arn == ROLE
 
     def test_rebuild(self, env):
         result = CliRunner().invoke(main, ["reconcile", "--rebuild"])
         assert result.exit_code == 0, result.output
-        assert [s["store"] for s in json.loads(result.stdout)] == ["prod", "dev"]
+        assert [s["store"] for s in _summaries(result)] == ["prod", "dev"]
 
     def test_reconcile_every_store_forgets_removed_ones(self, env, sessions):
         with sessions() as session:
@@ -941,7 +949,7 @@ class TestCli:
             session.commit()
         result = CliRunner().invoke(main, ["reconcile"])
         assert result.exit_code == 0, result.output
-        assert [s["store"] for s in json.loads(result.stdout)] == ["prod", "dev"]
+        assert [s["store"] for s in _summaries(result)] == ["prod", "dev"]
         with sessions() as session:
             assert session.get(db.Store, "gone") is None
 
@@ -984,9 +992,15 @@ class TestCli:
         )
         result = CliRunner().invoke(main, ["reconcile", "--no-fail-on-store-errors"])
         assert result.exit_code == 0, result.output
-        summaries = {s["store"]: s for s in json.loads(result.stdout)}
+        summaries = {s["store"]: s for s in _summaries(result)}
         assert summaries["dev"]["errors"]
+        assert summaries["dev"]["level"] == "WARN"
         assert not summaries["prod"]["errors"]
+        assert summaries["prod"]["level"] == "INFO"
+        assert summaries["prod"]["message"] == (
+            "reconciled prod: 2 deployments, 6 fetched, 0 discarded, "
+            "0 skipped, 0 removed, 0 locks held, 0 errors"
+        )
         assert "stores with errors, exiting 0: dev" in result.stderr
 
     def test_one_store_with_errors_without_failing(self, env):
@@ -1012,8 +1026,10 @@ class TestCli:
             main, ["reconcile", "--store", "dev", "--no-fail-on-store-errors"]
         )
         assert result.exit_code == 1
-        (summary,) = json.loads(result.stdout)
+        (summary,) = _summaries(result)
         assert summary["database_errors"] == 1
+        assert summary["error_count"] == 1
+        assert summary["message"].endswith(", 1 errors")
 
     def test_configuration_errors_fail_without_failing_on_store_errors(
         self, env, tmp_path, monkeypatch
@@ -1040,6 +1056,20 @@ class TestScheduler:
         assert record.levelname == "ERROR" and "down" in record.getMessage()
         # not a failure of something outside the console, so it keeps its traceback
         assert record.exc_info
+
+    def test_each_store_is_one_record(self, mocker, caplog):
+        reconciler = mocker.Mock()
+        reconciler.reconcile_all.return_value = [
+            StoreSummary("prod", deployments=2, fetched=6),
+            StoreSummary("dev", errors=[f"key{i}: ValidationError" for i in range(20)]),
+        ]
+        caplog.set_level(logging.INFO, "tfworker_console")
+        ReconcileScheduler(reconciler, 1).run_once()
+        prod, dev = caplog.records
+        assert prod.levelname == "INFO" and prod.store == "prod"
+        assert (prod.deployments, prod.fetched, prod.error_count) == (2, 6, 0)
+        assert dev.levelname == "WARNING" and dev.getMessage().endswith(", 20 errors")
+        assert dev.error_count == 20 and len(dev.errors) == LOGGED_ERRORS
 
     def test_an_unreachable_database_is_one_line(self, mocker, caplog):
         reconciler = mocker.Mock()

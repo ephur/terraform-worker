@@ -1,6 +1,10 @@
 # Unreleased
 
+## Breaking changes
+- `tfworker-console reconcile` no longer prints its store summaries to stdout as an indented JSON array (#401). Each store's summary is one log record on stderr, `reconciled <store>: ...`, with the counts, `error_count` and the first 10 `errors` as fields, at `WARN` when the store had errors; the scheduled reconcile inside `serve` logs the same record, and its message now counts errors and says "skipped" for unchanged objects. Read these records instead of stdout.
+
 ## Bug fixes
+- Every line the console writes on stderr is one JSON record with JSON logs (#401). The reconcile summary used to span a dozen lines per store, which log collectors such as Datadog split into separate unparsed entries. `db upgrade` logs its result instead of printing it, and a usage error, top-level options included, is one `ERROR` record (exit status 2) instead of click's multi-line text. Text logs keep click's, and a group run without a command still shows its help.
 - SSO sign-in works with providers that enforce one client authentication method, such as Okta (#394). With a client secret, the token request sent the client id in the form body as well as in HTTP Basic auth, and Okta refused every sign-in with `invalid_request` ("Cannot supply multiple client credentials"). The client id now goes in the body only for a public client. A refused token request logs the provider's `error` and `error_description`, which the sign-in page still leaves out.
 
 # 1.1.0 (2026-12-07)
