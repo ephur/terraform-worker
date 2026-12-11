@@ -254,7 +254,10 @@ class S3Handler(BaseHandler):
             log.warn(f"saved plan {remotefile} is not offered: {e}")
             return False
         if slot.empty:
-            log.debug(f"saved plan {remotefile} has no manifest; ignoring it")
+            log.warn(
+                f"saved plan {remotefile} has no manifest, so it was saved by a "
+                "worker older than 2.0 and is ignored; plan again to apply"
+            )
             return False
         if slot.unreadable or slot.manifest.storage == "preview":
             return False

@@ -283,7 +283,9 @@ class TestHasPlan:
     def test_plan_without_manifest_is_not_offered(self, env, tmp_path):
         app_state, s3 = env
         s3.put_object(Bucket=BUCKET, Key=KEY, Body=b"older worker")
-        assert handler(app_state).has_plan(definition(tmp_path)) is False
+        with patch("tfworker.handlers.s3.log.warn") as warn:
+            assert handler(app_state).has_plan(definition(tmp_path)) is False
+        assert "older than 2.0" in warn.call_args.args[0]
 
     def test_plan_check_error_is_logged(self, env, tmp_path):
         app_state, _ = env
@@ -428,6 +430,7 @@ class TestGate:
         )
         assert handler(app_state).get_plan(definition(tmp_path)) is False
         assert stored(s3).status == "stale"
+        assert keys(s3, "prefix/run-a/") == [f"{KEY}.manifest.json"]
 
     def test_plan_file_gone_from_the_bucket(self, env, tmp_path):
         app_state, s3 = env
