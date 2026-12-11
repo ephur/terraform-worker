@@ -37,14 +37,14 @@ FINISH_ATTEMPTS = 3
 
 
 class _Slot:
-    """What a plan slot holds: a pointer to a manifest, or nothing (an older worker's plan)."""
+    """What a plan slot holds: a pointer to a manifest, or nothing."""
 
     def __init__(self, key: Optional[str], manifest: Optional[PlanManifest]):
         self.key = key
         self.manifest = manifest
 
     @property
-    def legacy(self) -> bool:
+    def empty(self) -> bool:
         return self.key is None
 
     @property
@@ -142,11 +142,6 @@ class S3Handler(BaseHandler):
     @property
     def run_id(self) -> str:
         return current_run_id(self.app_state)[0]
-
-    def _require_manifest(self) -> bool:
-        return bool(
-            getattr(self.app_state.terraform_options, "require_plan_manifest", False)
-        )
 
     @staticmethod
     def _now() -> datetime:
@@ -258,13 +253,12 @@ class S3Handler(BaseHandler):
         except HandlerError as e:
             log.warn(f"saved plan {remotefile} is not offered: {e}")
             return False
-        if slot.legacy:
-            if self._require_manifest():
-                log.warn(
-                    f"saved plan {remotefile} has no manifest and require_plan_manifest is set; ignoring it"
-                )
-                return False
-            return True
+        if slot.empty:
+            log.warn(
+                f"saved plan {remotefile} has no manifest, so it was saved by a "
+                "worker older than 2.0 and is ignored; plan again to apply"
+            )
+            return False
         if slot.unreadable or slot.manifest.storage == "preview":
             return False
         if slot.manifest.status != "pending":
@@ -322,7 +316,7 @@ class S3Handler(BaseHandler):
             if planfile.exists():
                 planfile.unlink()
             slot = self._slot(remotefile)
-            if not slot.legacy and not slot.unreadable:
+            if not slot.empty and not slot.unreadable:
                 if self._retire(
                     slot,
                     "superseded",
@@ -359,12 +353,15 @@ class S3Handler(BaseHandler):
         planfile = Path(definition.plan_file)
 
         slot = self._slot(remotefile)
+        if slot.empty:
+            log.debug(f"no saved plan with a manifest at {remotefile}")
+            return False
         if slot.unreadable:
             log.warn(
                 f"saved plan {remotefile} has an unreadable manifest; not using it"
             )
             return False
-        if slot.manifest is not None and slot.manifest.status != "pending":
+        if slot.manifest.status != "pending":
             log.debug(f"saved plan {remotefile} is {slot.manifest.status}")
             return False
 
@@ -373,35 +370,22 @@ class S3Handler(BaseHandler):
         if not planfile.exists():
             raise HandlerError(f"planfile not found after download: {planfile}")
 
-        if slot.legacy:
-            if self._require_manifest():
-                log.warn(
-                    f"saved plan {remotefile} has no manifest and require_plan_manifest is set; not applying it"
-                )
-                planfile.unlink()
-                return False
-            log.warn(
-                f"saved plan {remotefile} has no manifest; it was saved by an older "
-                "worker and is used without the apply gate"
-            )
-        else:
-            reason = refusal(slot.manifest, planfile, self._now())
-            if reason:
-                log.warn(f"saved plan {remotefile} refused: {reason}")
-                planfile.unlink()
-                expired = slot.manifest.is_expired(self._now())
-                self._retire(slot, "expired" if expired else "discarded", reason)
-                return False
+        reason = refusal(slot.manifest, planfile, self._now())
+        if reason:
+            log.warn(f"saved plan {remotefile} refused: {reason}")
+            planfile.unlink()
+            expired = slot.manifest.is_expired(self._now())
+            self._retire(slot, "expired" if expired else "discarded", reason)
+            return False
 
         # verify the lineage and serial from the planfile matches the statefile
         if not self._verify_lineage(planfile, statefile):
             log.warn(
                 f"planfile {remotefile} lineage does not match statefile, remote plan is unsuitable and will be removed"
             )
-            if not slot.legacy:
-                self._retire(
-                    slot, "stale", reason="the state changed after the plan was made"
-                )
+            self._retire(
+                slot, "stale", reason="the state changed after the plan was made"
+            )
             self._s3_delete_plan(remotefile)
             planfile.unlink()
             return False
@@ -464,7 +448,7 @@ class S3Handler(BaseHandler):
         name = definition.name
         modules = plan_module_sources(definition, working_dir)
         slot = self._slot(remotefile)
-        if not slot.legacy and not slot.unreadable:
+        if not slot.empty and not slot.unreadable:
             self._retire(
                 slot,
                 "superseded",
@@ -537,18 +521,11 @@ class S3Handler(BaseHandler):
                 slot = self._slot(remotefile)
             except HandlerError as e:
                 raise PlanRefusedError(f"saved plan {remotefile}: {e}")
-            if slot.legacy and self._s3_exists(remotefile):
-                if self._require_manifest():
-                    raise PlanRefusedError(
-                        f"saved plan {remotefile} has no manifest and require_plan_manifest is set"
-                    )
         if slot.unreadable:
             raise PlanRefusedError(
                 f"saved plan {remotefile} has an unreadable manifest"
             )
-        if slot.legacy:
-            # an older worker's plan: remove it so no other run applies it
-            self._delete_remote_plan(remotefile)
+        if slot.empty:
             return None
 
         manifest = slot.manifest
@@ -656,20 +633,6 @@ class S3Handler(BaseHandler):
             self._finish(
                 name, "failed", reason="the run ended before the apply finished"
             )
-
-    def _delete_remote_plan(self, remotefile: str) -> None:
-        remotelog = remotefile.replace(".tfplan", ".log")
-        if self._s3_delete_plan(remotefile):
-            log.debug(f"remote planfile removed: s3://{self.bucket}/{remotefile}")
-        if self._s3_delete_plan(remotelog):
-            log.debug(f"remote logfile removed: s3://{self.bucket}/{remotelog}")
-
-    def _s3_exists(self, remotefile: str) -> bool:
-        try:
-            self.s3_client.head_object(Bucket=self.bucket, Key=remotefile)
-            return True
-        except botocore.exceptions.ClientError:
-            return False
 
     def _s3_get_plan(self, planfile: Path, remotefile: str) -> bool:
         """_get_plan downloads the file from s3"""

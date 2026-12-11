@@ -305,7 +305,7 @@ class CLIOptionsTerraform(FreezableBaseModel):
     require_plan_manifest: bool = Field(
         False,
         json_schema_extra={"env": "WORKER_REQUIRE_PLAN_MANIFEST"},
-        description="Refuse to apply a saved plan that has no manifest (plans saved by older workers)",
+        description="Refuse to apply a plan file from --plan-file-path that has no manifest (backend plans without one are always ignored)",
     )
     lock_timeout: Optional[str] = Field(
         None,
