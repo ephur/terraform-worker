@@ -27,8 +27,9 @@ and the rest still land.
 import logging
 import threading
 import time
+import zlib
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
@@ -41,7 +42,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from tfworker.backends.lock import LockInfo, WorkerLease
 from tfworker.report import DefinitionStatus, PlanManifest, RunRecord
 from tfworker.report.models import LOCAL_MODULE_TAG
-from tfworker.report.plan_json import PLAN_JSON_DIR, PLAN_JSON_SUFFIX, decode
+from tfworker.report.plan_json import PLAN_JSON_DIR, PLAN_JSON_SUFFIX
 
 from . import db, plans
 from .groups import Groups
@@ -102,20 +103,28 @@ class _Listing:
     states: Dict[str, str] = field(default_factory=dict)
     locks: Dict[str, str] = field(default_factory=dict)
     leases: Dict[str, str] = field(default_factory=dict)
-    # plan id: (definition, key)
-    plan_json: Dict[str, Tuple[str, str]] = field(default_factory=dict)
+    plan_json: Dict[str, "_PlanJsonObject"] = field(default_factory=dict)
 
 
-def classify(prefix: str, keys: Iterable[Tuple[str, str]]) -> _Listing:
+@dataclass
+class _PlanJsonObject:
+    definition: str
+    key: str
+    size: Optional[int] = None
+    written: Optional[datetime] = None
+
+
+def classify(prefix: str, keys: Iterable[tuple]) -> _Listing:
+    """Sort (key, etag) or (key, etag, size, last modified) entries of a prefix."""
     listing = _Listing()
     base = prefix + "/"
-    for key, etag in keys:
+    for key, etag, *meta in keys:
         rest = key[len(base) :]
         if rest.startswith(PLAN_JSON_DIR + "/") and rest.endswith(PLAN_JSON_SUFFIX):
             definition, _, name = rest[len(PLAN_JSON_DIR) + 1 :].rpartition("/")
             plan_id = name[: -len(PLAN_JSON_SUFFIX)]
             if definition and "/" not in definition and plan_id:
-                listing.plan_json[plan_id] = (definition, key)
+                listing.plan_json[plan_id] = _PlanJsonObject(definition, key, *meta)
             continue
         if rest.startswith(REPORT_DIR):
             kind = KINDS.get(rest[len(REPORT_DIR) :].split("/", 1)[0])
@@ -154,6 +163,8 @@ class Reconciler:
         # replicas the store's row lock does the same
         self._turns: Dict[str, threading.Lock] = defaultdict(threading.Lock)
         self._turns_lock = threading.Lock()
+        # plan JSON objects each store may still read in its current reconcile
+        self._plan_json_budget: Dict[str, int] = {}
 
     def reconcile_all(self) -> List[StoreSummary]:
         self._forget_unconfigured()
@@ -284,6 +295,7 @@ class Reconciler:
             set(list_segments(client, store.bucket, store.listing_prefix))
         )
         kept = set()
+        self._plan_json_budget[store.name] = store.plan_json.fetch_limit
         for segment in segments:
             counts = StoreSummary(store=store.name)
             try:
@@ -430,49 +442,88 @@ class Reconciler:
                 summary.removed += 1
 
     def _plan_json(self, session, client, store, deployment, listing, summary):
-        kept = set(
-            session.scalars(
-                select(db.PlanJson.plan_id).where(
-                    db.PlanJson.store == store.name,
-                    db.PlanJson.plan_id.in_(list(listing.plan_json)),
-                )
+        limits = store.plan_json
+        done, retry = set(), set()
+        for plan_id, size, unpacked, missing in session.execute(
+            select(
+                db.PlanJson.plan_id,
+                db.PlanJson.size,
+                db.PlanJson.unpacked,
+                db.PlanJson.body.is_(None),
+            ).where(
+                db.PlanJson.store == store.name, db.PlanJson.deployment == deployment
             )
-        )
-        limit = store.plan_json.max_size
+        ):
+            if (
+                missing
+                and size <= limits.max_size
+                and (unpacked or 0) <= limits.max_json_size
+            ):
+                retry.add(plan_id)
+            else:
+                done.add(plan_id)
         cutoff = self._plan_json_cutoff(store)
-        for plan_id, (definition, key) in sorted(listing.plan_json.items()):
-            if plan_id in kept:
-                continue
+        wanted = [
+            (plan_id, found)
+            for plan_id, found in listing.plan_json.items()
+            if plan_id not in done
+            and not (cutoff and found.written and found.written < cutoff)
+        ]
+        wanted.sort(key=lambda item: (item[1].written is not None, item[1].written))
+        for plan_id, found in reversed(wanted):
+            if self._plan_json_budget.get(store.name, 0) <= 0:
+                return
+            self._plan_json_budget[store.name] -= 1
             try:
-                found = client.get_object(Bucket=store.bucket, Key=key)
-                size = found["ContentLength"]
-                written = found["LastModified"]
-                body = None
-                if cutoff and written < cutoff:
-                    found["Body"].close()
-                    continue
-                if size <= limit:
-                    body = found["Body"].read()
-                    decode(body)
-                found["Body"].close()
+                size, written, unpacked, body = self._read_plan_json(
+                    client, store, found
+                )
             except Exception as e:
                 if _gone(e):
                     continue
-                summary.errors.append(f"{key}: {e.__class__.__name__}")
-                log.warning(f"unable to keep plan JSON {key}: {describe(e)}")
+                summary.errors.append(f"{found.key}: {e.__class__.__name__}")
+                log.warning(f"unable to read plan JSON {found.key}: {describe(e)}")
                 continue
-            session.merge(
-                db.PlanJson(
-                    store=store.name,
-                    plan_id=plan_id,
-                    deployment=deployment,
-                    definition=definition,
-                    written_at=written,
-                    size=size,
-                    body=body,
-                )
-            )
+            try:
+                with session.begin_nested():
+                    row = session.get(db.PlanJson, (store.name, plan_id))
+                    if row is None:
+                        row = db.PlanJson(store=store.name, plan_id=plan_id)
+                        session.add(row)
+                    row.deployment = deployment
+                    row.definition = found.definition
+                    row.written_at = written
+                    row.size = size
+                    row.unpacked = unpacked
+                    row.body = body
+                    session.flush()
+            except SQLAlchemyError as e:
+                summary.errors.append(f"{found.key}: {e.__class__.__name__}")
+                summary.database_errors += 1
+                log.warning(f"unable to keep plan JSON {found.key}: {describe(e)}")
+                continue
             summary.fetched += 1
+
+    @staticmethod
+    def _read_plan_json(client, store: StoreConfig, found: "_PlanJsonObject"):
+        """
+        Size, time written, unpacked size and body of a plan JSON object. A
+        body over a limit is left out, and its unpacked size is only known to
+        be over `max_json_size`.
+        """
+        limits = store.plan_json
+        if found.size is not None and found.size > limits.max_size:
+            return found.size, found.written, None, None
+        response = client.get_object(Bucket=store.bucket, Key=found.key)
+        with closing(response["Body"]) as stream:
+            size = response["ContentLength"]
+            if size > limits.max_size:
+                return size, response["LastModified"], None, None
+            body = stream.read()
+        unpacked = _unpacked_size(body, limits.max_json_size)
+        if unpacked > limits.max_json_size:
+            body = None
+        return size, response["LastModified"], unpacked, body
 
     def _states(self, session, store, deployment, listing, now) -> None:
         for definition, key in listing.states.items():
@@ -643,6 +694,23 @@ class Reconciler:
             log.warning(f"unable to read lease {key}: {e}")
             return None
         return lease.model_dump(mode="json")
+
+
+def _unpacked_size(body: bytes, limit: int) -> int:
+    """
+    The unpacked size of a whole gzip, without keeping it; past `limit` it
+    stops, and the size returned is only known to be over it.
+    """
+    inflater = zlib.decompressobj(wbits=31)
+    total, data = 0, body
+    while data:
+        total += len(inflater.decompress(data, 1024**2))
+        if total > limit:
+            return total
+        data = inflater.unconsumed_tail
+    if not inflater.eof:
+        raise ValueError("the gzip stream is truncated")
+    return total
 
 
 def _gone(error: Exception) -> bool:

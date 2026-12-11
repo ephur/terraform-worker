@@ -219,6 +219,9 @@ class PlanJson(Base):
     """
 
     __tablename__ = "plan_json"
+    __table_args__ = (
+        Index("ix_plan_json_lookup", "store", "deployment", "definition"),
+    )
 
     store: Mapped[str] = mapped_column(String(128), primary_key=True)
     plan_id: Mapped[str] = mapped_column(String(255), primary_key=True)
@@ -226,10 +229,11 @@ class PlanJson(Base):
     definition: Mapped[str] = mapped_column(String(255))
     # when the worker wrote its copy
     written_at: Mapped[datetime] = mapped_column(index=True)
-    # bytes of the gzipped object
+    # bytes of the gzipped object, and unpacked when read
     size: Mapped[int] = mapped_column(BigInteger)
-    # gzipped, as the worker wrote it; None when over full_plans.max_size
-    body: Mapped[Optional[bytes]] = mapped_column(Blob())
+    unpacked: Mapped[Optional[int]] = mapped_column(BigInteger)
+    # gzipped, as the worker wrote it; None when over a full_plans limit
+    body: Mapped[Optional[bytes]] = mapped_column(Blob(), deferred=True)
 
 
 class User(Base):

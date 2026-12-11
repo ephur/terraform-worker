@@ -50,8 +50,10 @@ Full plans are off by default. Turn them on for a store with `full_plans: true`,
 
 ``` yaml
 full_plans:             # for every store
-  max_size: 5MiB        # larger plans show only their summary
+  max_size: 5MiB        # gzipped, at most 64MiB; larger plans show only their summary
+  max_json_size: 100MiB # unpacked; larger plans show only their summary
   keep: 400d            # from when the worker wrote it; kept for good when unset
+  fetch_limit: 500      # plan JSON read from a store on one reconcile
 stores:
   - name: prod
     region: us-east-1
@@ -59,7 +61,11 @@ stores:
     full_plans: true
 ```
 
-The console's copy is gzipped, as the worker wrote it. A plan over `max_size` is noted with its size and not kept. Set `keep` longer than the worker's `--json-older-than`: a worker copy older than `keep` is read again on every reconcile until the worker deletes it. A group or store that stops showing full plans keeps what it has until `keep` removes it.
+The console's copy is gzipped, as the worker wrote it, in its own database. A plan over `max_size`, or over `max_json_size` once unpacked, is noted with its size and its body is left out; raise the limit and the next reconcile reads it if the worker's copy is still there. On MySQL, `max_allowed_packet` must be larger than `max_size`.
+
+Each reconcile reads at most `fetch_limit` plan JSON objects from a store, newest first in each deployment, so turning full plans on for a large fleet fills in over several reconciles. Sizes and ages come from the listing, so a worker copy older than `keep` or larger than `max_size` is never downloaded.
+
+Kept for good, the table grows by one gzipped plan for every saved plan in the deployments that show full plans; a plan JSON is often a few KiB to a few MiB gzipped. Set `keep` to bound it. A group or store that stops showing full plans keeps what it has until `keep` removes it. A store removed from the stores file keeps its plan JSON too, which shows again if the store comes back under the same name; `keep` applies only to configured stores.
 
 ## Permissions
 

@@ -272,7 +272,9 @@ How the console keeps the plan JSON of deployments that show full plans.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `max_size` | integer | `5242880` | The largest gzipped plan JSON kept; bytes or a size such as `5MiB`. A larger plan shows only its summary. |
+| `max_size` | integer | `5242880` | The largest gzipped plan JSON kept, at most 64MiB; bytes or a size such as `5MiB`. A larger plan shows only its summary. On MySQL, `max_allowed_packet` must be larger. |
+| `max_json_size` | integer | `104857600` | The largest plan JSON kept once unpacked; bytes or a size such as `100MiB`. A larger plan shows only its summary. |
+| `fetch_limit` | integer | `500` | The most plan JSON objects read from a store on one reconcile, newest first in each deployment; the rest are read on later reconciles. |
 | `keep` | number |  | How long a plan's JSON is kept, from when the worker wrote it; seconds or a duration such as `400d`. Kept for good when unset. |
 
 ## Triggers

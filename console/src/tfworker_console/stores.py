@@ -28,6 +28,7 @@ Sessions come from :mod:`.aws`, so with a base role, stores assume their
 """
 
 import re
+from datetime import datetime
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import boto3
@@ -47,6 +48,17 @@ from .settings import load_config_file
 
 PLACEHOLDER = "{deployment}"
 SIZE_UNITS = {"": 1, "B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3}
+MAX_PLAN_JSON = 64 * 1024**2
+
+
+def _size(value) -> int:
+    match = re.fullmatch(r"\s*(\d+)\s*([KMG]iB|B)?\s*", str(value))
+    if not match:
+        raise ValueError("must be bytes or a size such as 5MiB")
+    size = int(match.group(1)) * SIZE_UNITS[match.group(2) or ""]
+    if size <= 0:
+        raise ValueError("must be larger than zero")
+    return size
 
 
 class Credentials(BaseModel):
@@ -105,8 +117,22 @@ class FullPlans(BaseModel):
 
     max_size: int = Field(
         5 * 1024**2,
-        description="The largest gzipped plan JSON kept; bytes or a size such as "
-        "`5MiB`. A larger plan shows only its summary.",
+        le=MAX_PLAN_JSON,
+        description="The largest gzipped plan JSON kept, at most 64MiB; bytes or a "
+        "size such as `5MiB`. A larger plan shows only its summary. On MySQL, "
+        "`max_allowed_packet` must be larger.",
+    )
+    max_json_size: int = Field(
+        100 * 1024**2,
+        description="The largest plan JSON kept once unpacked; bytes or a size such "
+        "as `100MiB`. A larger plan shows only its summary.",
+    )
+    fetch_limit: int = Field(
+        500,
+        gt=0,
+        description="The most plan JSON objects read from a store on one "
+        "reconcile, newest first in each deployment; the rest are read on later "
+        "reconciles.",
     )
     keep: Optional[float] = Field(
         None,
@@ -114,16 +140,10 @@ class FullPlans(BaseModel):
         "it; seconds or a duration such as `400d`. Kept for good when unset.",
     )
 
-    @field_validator("max_size", mode="before")
+    @field_validator("max_size", "max_json_size", mode="before")
     @classmethod
-    def _size(cls, value):
-        match = re.fullmatch(r"\s*(\d+)\s*([KMG]iB|B)?\s*", str(value))
-        if not match:
-            raise ValueError("must be bytes or a size such as 5MiB")
-        size = int(match.group(1)) * SIZE_UNITS[match.group(2) or ""]
-        if size <= 0:
-            raise ValueError("must be larger than zero")
-        return size
+    def _sizes(cls, value):
+        return _size(value)
 
     @field_validator("keep", mode="before")
     @classmethod
@@ -262,12 +282,19 @@ def load_stores(path: Optional[str]) -> List[StoreConfig]:
     return load_config_file(path, "STORES_FILE", StoresFile).stores
 
 
-def list_keys(client, bucket: str, prefix: str) -> Iterator[Tuple[str, str]]:
-    """Yield (key, etag) for every object under a prefix."""
+def list_keys(
+    client, bucket: str, prefix: str
+) -> Iterator[Tuple[str, str, int, datetime]]:
+    """Yield (key, etag, size, last modified) for every object under a prefix."""
     paginator = client.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
         for item in page.get("Contents", []):
-            yield item["Key"], item["ETag"].strip('"')
+            yield (
+                item["Key"],
+                item["ETag"].strip('"'),
+                item["Size"],
+                item["LastModified"],
+            )
 
 
 def list_segments(client, bucket: str, prefix: str) -> Iterator[str]:

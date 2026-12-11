@@ -24,14 +24,19 @@ def upgrade() -> None:
         sa.Column("definition", sa.String(length=255), nullable=False),
         sa.Column("written_at", Timestamp(), nullable=False),
         sa.Column("size", sa.BigInteger(), nullable=False),
+        sa.Column("unpacked", sa.BigInteger(), nullable=True),
         sa.Column("body", Blob(), nullable=True),
         sa.PrimaryKeyConstraint("store", "plan_id"),
     )
     op.create_index(
         op.f("ix_plan_json_written_at"), "plan_json", ["written_at"], unique=False
     )
+    op.create_index(
+        "ix_plan_json_lookup", "plan_json", ["store", "deployment", "definition"]
+    )
 
 
 def downgrade() -> None:
+    op.drop_index("ix_plan_json_lookup", table_name="plan_json")
     op.drop_index(op.f("ix_plan_json_written_at"), table_name="plan_json")
     op.drop_table("plan_json")
