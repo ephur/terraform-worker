@@ -128,7 +128,7 @@ def test_a_mask_of_another_shape_hides_the_value():
     }
     change = redact(plan)["resource_changes"][0]["change"]
     assert change["before"] is None
-    assert change["after"] == [1, 2]
+    assert change["after"] is None
 
 
 def test_missing_sections():
@@ -180,28 +180,65 @@ def test_deep_nesting():
     }
 
 
-def test_before_and_after_use_their_own_masks():
+def test_a_mark_on_either_side_hides_both():
     change = redact(
         {
             "resource_changes": [
                 {
                     "change": {
-                        "before": {"v": "old"},
-                        "after": {"v": "new"},
+                        "before": {"v": "s3cret", "w": 1},
+                        "after": {"v": "s3cret", "w": 2},
                         "before_sensitive": {},
                         "after_sensitive": {"v": True},
                     }
                 }
             ],
             "output_changes": {
-                "o": {"before": "x", "after": "y", "before_sensitive": True}
+                "o": {
+                    "before": "x",
+                    "after": "x",
+                    "before_sensitive": True,
+                    "after_sensitive": False,
+                }
             },
         }
     )
     rc = change["resource_changes"][0]["change"]
-    assert (rc["before"], rc["after"]) == ({"v": "old"}, {"v": None})
-    assert change["output_changes"]["o"]["before"] is None
-    assert change["output_changes"]["o"]["after"] == "y"
+    assert (rc["before"], rc["after"]) == ({"v": None, "w": 1}, {"v": None, "w": 2})
+    assert rc["before_sensitive"] == rc["after_sensitive"] == {"v": True}
+    o = change["output_changes"]["o"]
+    assert (o["before"], o["after"]) == (None, None)
+    assert o["before_sensitive"] is o["after_sensitive"] is True
+
+
+@pytest.mark.parametrize(
+    "a, b, union",
+    [
+        ({"x": True}, {"y": [False, True]}, {"x": True, "y": [False, True]}),
+        ([True], [False, {"z": True}], [True, {"z": True}]),
+        ([{"z": True}, False], [False], [{"z": True}, False]),
+        ({"x": True}, [True], True),
+        (None, {"x": True}, {"x": True}),
+        ({"x": True}, False, {"x": True}),
+    ],
+)
+def test_masks_union(a, b, union):
+    from tfworker.report.plan_json import _union
+
+    assert _union(a, b) == union
+
+
+@pytest.mark.parametrize(
+    "importing, kept",
+    [
+        ({"id": "b", "identity": {"account": "123"}, "later": 1}, {"id": "b"}),
+        ({"identity": {"account": "123"}}, {}),
+        ("b", {}),
+    ],
+)
+def test_only_the_import_id_is_kept(importing, kept):
+    plan = {"resource_changes": [{"change": {"importing": importing}}]}
+    assert redact(plan)["resource_changes"][0]["change"]["importing"] == kept
 
 
 def test_unknown_keys_are_left_out():

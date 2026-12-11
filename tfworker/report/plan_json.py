@@ -2,11 +2,11 @@
 A saved plan's changes as terraform's JSON plan, with sensitive values removed.
 
 With the s3 handler's `plan_json` option, each saved plan's JSON is kept
-gzipped as `plan.json.gz` in the plan's history folder. Only
-the format and terraform versions, `resource_changes` and `output_changes`
-are kept, and of those only keys known to carry no values beyond the ones
-terraform's masks cover. Every value terraform marks in `before_sensitive` or
-`after_sensitive` is replaced with null; the masks stay, so a reader can show
+gzipped as `plan.json.gz` in the plan's history folder. Only the format and
+terraform versions, `resource_changes` and `output_changes` are kept, and of
+those only allow-listed keys; of `importing`, only the import id. A value
+terraform marks in `before_sensitive` or `after_sensitive` is replaced with
+null on both sides, and both masks become their union, so a reader can show
 those values as sensitive.
 """
 
@@ -79,16 +79,47 @@ def _change(change: Any) -> Dict[str, Any]:
     if not isinstance(change, dict):
         return {}
     change = {k: change[k] for k in _CHANGE_KEYS if k in change}
+    importing = change.get("importing")
+    if "importing" in change:
+        change["importing"] = (
+            {"id": importing["id"]}
+            if isinstance(importing, dict) and isinstance(importing.get("id"), str)
+            else {}
+        )
+    # a value marked on either side is hidden on both, as terraform's text plan does
+    mask = _union(change.get("before_sensitive"), change.get("after_sensitive"))
     for side in ("before", "after"):
-        mask = change.get(f"{side}_sensitive")
         if side in change:
             change[side] = _scrub(change[side], mask)
+        if f"{side}_sensitive" in change:
+            change[f"{side}_sensitive"] = mask
     return change
+
+
+def _union(a: Any, b: Any) -> Any:
+    """A mask marking everything either `a` or `b` marks."""
+    if _empty(a):
+        return b
+    if _empty(b):
+        return a
+    if isinstance(a, dict) and isinstance(b, dict):
+        return {k: _union(a.get(k), b.get(k)) for k in {**a, **b}}
+    if isinstance(a, list) and isinstance(b, list):
+        longer, shorter = (a, b) if len(a) >= len(b) else (b, a)
+        return [
+            _union(v, shorter[i]) if i < len(shorter) else v
+            for i, v in enumerate(longer)
+        ]
+    return True
+
+
+def _empty(mask: Any) -> bool:
+    return mask is None or mask is False or mask == {} or mask == []
 
 
 def _scrub(value: Any, mask: Any) -> Any:
     """`value` with every part that `mask` marks true replaced with null."""
-    if mask is None or mask is False or mask == {} or mask == []:
+    if _empty(mask):
         return value
     if isinstance(mask, dict) and isinstance(value, dict):
         return {k: _scrub(v, mask.get(k)) for k, v in value.items()}

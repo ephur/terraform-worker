@@ -887,6 +887,7 @@ class TestPlanJson:
         ):
             self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON), h=h)
         assert stored(s3).status == "pending"
+        assert store(s3).current(SLOT) == record(s3)
         assert "denied" in warn.call_args[0][0]
 
     def test_the_json_outlives_the_plan(self, env, tmp_path):
@@ -895,7 +896,20 @@ class TestPlanJson:
         first = record(s3)
         self.save(app_state, tmp_path / "again", json.dumps(self.PLAN_JSON))
         assert store(s3).read(first)[0].status == "superseded"
+        assert first.replace("manifest.json", "plan.json.gz") in self.json_keys(s3)
         assert len(self.json_keys(s3)) == 2
+
+    def test_no_json_for_a_plan_whose_slot_failed(self, env, tmp_path):
+        app_state, s3 = env
+        h = S3Handler(S3Config(plan_json=True))
+        h._app_state = app_state
+        with (
+            patch.object(h.store, "point", side_effect=BackendError("denied")),
+            pytest.raises(HandlerError),
+        ):
+            self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON), h=h)
+        assert stored(s3).status == "discarded"
+        assert self.json_keys(s3) == []
 
     def test_terraform_stderr_after_the_json_is_ignored(self, env, tmp_path):
         app_state, s3 = env

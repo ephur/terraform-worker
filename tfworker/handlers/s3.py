@@ -428,8 +428,6 @@ class S3Handler(BaseHandler):
                 )
                 key = self._write_manifest(manifest)
                 self._upload_log(logfile, manifest)
-                if self.config.plan_json:
-                    self._upload_plan_json(planfile, manifest)
                 pointer = self.slot_key(name)
                 try:
                     self.store.point(pointer, key)
@@ -442,6 +440,8 @@ class S3Handler(BaseHandler):
                     raise
                 with self._lock:
                     self._plans[name] = _Slot(pointer, key, manifest)
+                if self.config.plan_json:
+                    self._upload_plan_json(planfile, manifest)
             return None
         except HandlerError:
             raise
