@@ -1,6 +1,7 @@
 """scripts/migrate_bucket_layout.py against moto."""
 
 import importlib.util
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -106,18 +107,15 @@ def run(s3, prefix=P, **options):
     return lines
 
 
-def test_moves_everything(old):
-    s3 = old
-    run(s3)
+def migrated(s3):
+    """The keys the old fixture's objects move to."""
     store = S3ManifestStore(s3, BUCKET, P)
-    net = store.record_key("net", NET)
-    dns = store.record_key("dns", DNS)
-    assert keys(s3) == {
+    return {
         f"{ROOT}/history/2026/11/runs/{RUN}.json",
         f"{ROOT}/live/status/net.json",
         f"{ROOT}/live/status/dns.json",
-        net,
-        dns,
+        store.record_key("net", NET),
+        store.record_key("dns", DNS),
         store.record_key("net", OLD),
         store.record_key("net", STALE),
         store.plan_key("net", NET),
@@ -128,11 +126,25 @@ def test_moves_everything(old):
         store.slot_key("dns", "run-7"),
         f"{ROOT}/live/pending/net/{NET}",
         f"{ROOT}/live/pending/dns/{DNS}",
-        f"{P}/web/terraform.tfplan",
-        f"{P}/web/terraform.log",
-        STATE,
-        f"{ROOT}/previews/x",
     }
+
+
+KEPT = {
+    f"{P}/web/terraform.tfplan",
+    f"{P}/web/terraform.log",
+    f"{ROOT}/pending/net/gone",
+    STATE,
+    f"{ROOT}/previews/x",
+}
+
+
+def test_moves_everything(old):
+    s3 = old
+    run(s3)
+    store = S3ManifestStore(s3, BUCKET, P)
+    net = store.record_key("net", NET)
+    dns = store.record_key("dns", DNS)
+    assert keys(s3) == migrated(s3) | KEPT
     assert read(s3, f"{ROOT}/live/status/dns.json") == "new dns"
     assert store.current(store.slot_key("net")) == net
     assert store.current(store.slot_key("dns", "run-7")) == dns
@@ -159,13 +171,18 @@ def test_deletes_orphans_when_asked(old):
     assert not [key for key in keys(old) if key.startswith(f"{P}/web/")]
 
 
-def test_failed_deletes_are_listed(old, monkeypatch):
+def test_failed_deletes_fail_the_run(old, monkeypatch):
+    status = f"{ROOT}/status/net.json"
     monkeypatch.setattr(
         old,
         "delete_objects",
-        lambda **kw: {"Errors": [{"Key": STATE, "Message": "denied"}]},
+        lambda **kw: {"Errors": [{"Key": status, "Message": "denied"}]},
     )
-    assert f"error deleting {STATE}: denied" in run(old)
+    lines = []
+    m = migrate.Migration(old, BUCKET, P, out=lines.append)
+    with pytest.raises(migrate.Refused, match="1 old keys could not be deleted"):
+        m.run()
+    assert f"error deleting {status}: denied" in lines
 
 
 def test_read_errors_are_raised(old, monkeypatch):
@@ -187,20 +204,40 @@ def test_dry_run_changes_nothing(old):
 def test_keep_old(old):
     before = keys(old)
     run(old, keep_old=True)
-    assert before < keys(old)
+    assert keys(old) == before | migrated(old)
+
+
+def test_keep_old_still_deletes_orphans_when_asked(old):
+    before = keys(old)
+    run(old, keep_old=True, delete_orphans=True)
+    orphans = {f"{P}/web/terraform.tfplan", f"{P}/web/terraform.log"}
+    assert keys(old) == (before - orphans) | migrated(old)
 
 
 def test_running_again_changes_nothing(old):
     run(old, keep_old=True)
-    after = keys(old)
     lines = run(old)
     assert not [line for line in lines if line.startswith(("copy", "write"))]
-    assert after > keys(old)
-    assert run(old) == [
+    assert keys(old) == migrated(old) | KEPT
+    assert set(run(old)) == {
         f"orphan, kept {P}/web/terraform.tfplan: saved plan without a slot",
         f"orphan, kept {P}/web/terraform.log: saved plan without a slot",
         f"left {ROOT}/previews/x: not a key this script moves",
-    ]
+        f"left {ROOT}/pending/net/gone: its plan record could not be read",
+    }
+
+
+def test_running_again_after_an_apply_moves_nothing_back(old):
+    run(old, keep_old=True)
+    store = S3ManifestStore(old, BUCKET, P)
+    net = store.record_key("net", NET)
+    applied = store.read(net)[0].model_copy(update={"status": "applied"})
+    store.write(net, applied)
+    store.retire(net, applied)
+    run(old)
+    assert store.plan_key("net", NET) not in keys(old)
+    assert store.current(store.slot_key("net")) is None
+    assert not [k for k in keys(old) if k.startswith(f"{P}/net/terraform.tfplan")]
 
 
 @pytest.mark.parametrize("held", [f"{STATE}.tflock", f"{STATE}.tfworker-lease.abc"])
@@ -273,13 +310,57 @@ def test_slot_outside_its_definition_folder_is_left(s3):
     assert f"{P}/elsewhere/terraform.tfplan" in keys(s3)
 
 
-def test_slot_naming_a_missing_record_is_removed(s3):
+def test_slot_naming_a_missing_record_is_left(s3):
     put(s3, f"{P}/net/terraform.tfplan", "x")
     put(s3, f"{P}/net/terraform.tfplan.manifest.json", f"{ROOT}/plans/net/gone.json")
     put(s3, f"{P}/dns/terraform.log", "lone log")
+    before = keys(s3)
     lines = run(s3)
-    assert keys(s3) == {f"{P}/dns/terraform.log"}
+    assert keys(s3) == before
     assert f"left {P}/dns/terraform.log: not a key this script moves" in lines
+    assert (
+        f"left {P}/net/terraform.tfplan: its slot names no plan record of this prefix"
+        in lines
+    )
+
+
+def test_deployments_nested_in_the_prefix_are_untouched(old):
+    before = keys(old)
+    lines = run(old, prefix="tf")
+    assert keys(old) == before
+    assert not [line for line in lines if line.startswith(("copy", "write", "delete"))]
+
+
+def test_unreadable_records_are_left(s3):
+    old_plan(s3, NET, "net", f"{P}/net")
+    record = f"{ROOT}/plans/net/{NET}.json"
+    put(s3, record, "not json")
+    put(s3, f"{ROOT}/plans/dns/{DNS}.json", "[]")
+    before = keys(s3)
+    lines = run(s3)
+    assert keys(s3) == before
+    assert any(
+        line.startswith(f"left {record}: unreadable plan record") for line in lines
+    )
+
+
+def test_pending_plan_without_its_file(s3):
+    old_plan(s3, NET, "net", f"{P}/net")
+    s3.delete_object(Bucket=BUCKET, Key=f"{P}/net/terraform.tfplan")
+    lines = run(s3)
+    record = f"{ROOT}/plans/net/{NET}.json"
+    assert f"note {record}: pending plan with no slot to move" in lines
+    store = S3ManifestStore(s3, BUCKET, P)
+    assert store.read(store.record_key("net", NET))[0].status == "pending"
+    assert store.keys_for("net") == []
+    assert f"{P}/net/terraform.tfplan.manifest.json" in keys(s3)
+
+
+def test_record_month_without_a_ulid_or_created_time(s3):
+    put(s3, f"{ROOT}/plans/net/p2.json", json.dumps({"status": "applied"}))
+    run(s3)
+    month = datetime.now(timezone.utc).strftime("%Y/%m")
+    assert keys(s3) == {f"{ROOT}/history/{month}/plans/net/p2/manifest.json"}
 
 
 def test_main(old, capsys):
