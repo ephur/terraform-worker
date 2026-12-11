@@ -1,5 +1,15 @@
 import pytest
-from test_actions import OPERATOR, VIEWER
+from test_actions import (
+    EAST_CACHE,
+    EAST_DNS,
+    EAST_NET,
+    EAST_NET_2,
+    OPERATOR,
+    SANDBOX,
+    VIEWER,
+    WEST_NET,
+    WEST_OUT,
+)
 from test_reconcile import aws  # noqa: F401
 from test_reconcile import engine  # noqa: F401
 from test_reconcile import sessions  # noqa: F401
@@ -27,9 +37,9 @@ class Bulk(Run):
 
     def seed(self):
         for deployment, definition, plan_id in (
-            ("east", "network", "p-east-net"),
-            ("east", "dns", "p-east-dns"),
-            ("west", "network", "p-west-net"),
+            ("east", "network", EAST_NET),
+            ("east", "dns", EAST_DNS),
+            ("west", "network", WEST_NET),
         ):
             self.add_plan(planned(deployment, definition, plan_id, changes=RESOURCES))
             state(self, deployment, definition, 8 if definition == "dns" else 3)
@@ -47,13 +57,13 @@ def seed_outputs(world):  # noqa: F811
     west/network gets a newer plan that only changes outputs, and east/cache
     a plan that only changes outputs.
     """
-    world.add_plan(planned("east", "cache", "p-east-cache", changes=OUTPUTS))
+    world.add_plan(planned("east", "cache", EAST_CACHE, changes=OUTPUTS))
     state(world, "east", "cache")
     world.add_plan(
         planned(
             "west",
             "network",
-            "p-west-out",
+            WEST_OUT,
             run_id="run-2",
             created=NOW - HOUR / 2,
             changes=OUTPUTS,
@@ -78,14 +88,14 @@ class TestSets:
         assert found.total == 5 and not found.truncated
         newer = {i.plan.plan_id: i.newer for i in found.plans}
         assert newer == {
-            "p-east-cache": False,
-            "p-east-dns": False,
-            "p-east-net": False,
-            "p-west-out": False,
-            "p-west-net": True,
+            EAST_CACHE: False,
+            EAST_DNS: False,
+            EAST_NET: False,
+            WEST_OUT: False,
+            WEST_NET: True,
         }
         only = plan_set(world, outputs_only=True)
-        assert [i.plan.plan_id for i in only.plans] == ["p-east-cache", "p-west-out"]
+        assert [i.plan.plan_id for i in only.plans] == [EAST_CACHE, WEST_OUT]
 
     def test_plan_set_matching_nothing(self, world):  # noqa: F811
         found = plan_set(world, q="nothing-matches")
@@ -101,17 +111,17 @@ class TestSets:
         actions = world.actions()
         ready, skipped = api.set_candidates(actions, OPERATOR, found, "plan")
         assert sorted(i.plan.plan_id for i in ready) == [
-            "p-east-cache",
-            "p-east-dns",
-            "p-east-net",
-            "p-west-out",
+            EAST_CACHE,
+            EAST_DNS,
+            EAST_NET,
+            WEST_OUT,
         ]
         assert [(p.plan_id, why) for p, why in skipped] == [
-            ("p-west-net", "a newer plan of it is re-planned instead")
+            (WEST_NET, "a newer plan of it is re-planned instead")
         ]
         ready, skipped = api.set_candidates(actions, OPERATOR, found, "apply")
-        assert "p-west-net" not in {i.plan.plan_id for i in ready}
-        assert ("p-west-net", "superseded by a newer pending plan") in [
+        assert WEST_NET not in {i.plan.plan_id for i in ready}
+        assert (WEST_NET, "superseded by a newer pending plan") in [
             (p.plan_id, why) for p, why in skipped
         ]
 
@@ -127,12 +137,12 @@ class TestSets:
         )
 
     def test_apply_once_per_definition_on_a_tie(self, world):  # noqa: F811
-        world.add_plan(planned("east", "network", "p-east-net-2", run_id="run-2"))
+        world.add_plan(planned("east", "network", EAST_NET_2, run_id="run-2"))
         world.reconcile()
         found = plan_set(world)
         ready, skipped = api.set_candidates(world.actions(), OPERATOR, found, "apply")
         sent = [i.plan.plan_id for i in ready if i.plan.definition == "network"]
-        assert len([p for p in sent if p.startswith("p-east-net")]) == 1
+        assert len([p for p in sent if p in (EAST_NET, EAST_NET_2)]) == 1
         assert "a newer plan of it is applied instead" in [why for _, why in skipped]
 
     def test_fleet_set_takes_the_newest_plan(self, world):  # noqa: F811
@@ -151,14 +161,14 @@ class TestSets:
                 queries.fleet_matches(healths, "changes", "outputs"),
             )
         assert sorted(i.plan.plan_id for i in found.plans) == [
-            "p-east-cache",
-            "p-east-dns",
-            "p-east-net",
-            "p-west-out",
+            EAST_CACHE,
+            EAST_DNS,
+            EAST_NET,
+            WEST_OUT,
         ]
         assert [h.definition for h in found.without_plan] == ["logs"]
         # west/network also has an older plan that changes resources
-        assert [i.plan.plan_id for i in only.plans] == ["p-east-cache"]
+        assert [i.plan.plan_id for i in only.plans] == [EAST_CACHE]
         ready, skipped = api.set_candidates(world.actions(), OPERATOR, found, "plan")
         assert ("logs", "it has no pending plan") in [
             (p.definition, why) for p, why in skipped
@@ -311,15 +321,15 @@ class TestApi:
         preview = client.get("/api/v1/bulk/plans/apply/preview").json()
         assert preview["expected"] == 3 and preview["digest"]
         assert {p["plan_id"] for p in preview["skipped"]} == {
-            "p-east-dns",
-            "p-west-net",
+            EAST_DNS,
+            WEST_NET,
         }
         replan = client.get(
             "/api/v1/bulk/plans/replan/preview?outputs_only=true"
         ).json()
         assert [p["plan_id"] for p in replan["send"]] == [
-            "p-east-cache",
-            "p-west-out",
+            EAST_CACHE,
+            WEST_OUT,
         ]
         assert replan["new_run_id"]
         assert client.get("/api/v1/bulk/plans/destroy/preview").status_code == 404
@@ -352,11 +362,11 @@ class TestApi:
 
     def test_definition_narrows_the_set(self, world, client):  # noqa: F811
         preview = client.get("/api/v1/bulk/plans/replan/preview?definition=dns")
-        assert [p["plan_id"] for p in preview.json()["send"]] == ["p-east-dns"]
+        assert [p["plan_id"] for p in preview.json()["send"]] == [EAST_DNS]
 
     def test_scope_narrows_the_set(self, world, client):  # noqa: F811
         preview = client.get("/api/v1/bulk/plans/apply/preview?deployment=east")
-        assert [p["plan_id"] for p in preview.json()["send"]] == ["p-east-net"]
+        assert [p["plan_id"] for p in preview.json()["send"]] == [EAST_NET]
         done = client.post(
             "/api/v1/bulk/plans/apply?deployment=east", json={"expected": 1}
         )
@@ -365,9 +375,7 @@ class TestApi:
         assert any("deployment=east" in a["reason"] for a in audit)
 
     def test_groups_bound_the_set(self, world, client, monkeypatch):  # noqa: F811
-        world.add_plan(
-            planned("sandbox-ana", "network", "p-sandbox", changes=RESOURCES)
-        )
+        world.add_plan(planned("sandbox-ana", "network", SANDBOX, changes=RESOURCES))
         state(world, "sandbox-ana", "network")
         world.reconcile()
         mixed = Principal(
@@ -375,13 +383,13 @@ class TestApi:
         )
         monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", mixed)
         preview = client.get("/api/v1/bulk/plans/apply/preview").json()
-        assert [p["plan_id"] for p in preview["send"]] == ["p-sandbox"]
+        assert [p["plan_id"] for p in preview["send"]] == [SANDBOX]
         sandbox_only = Principal(
             "sam", "user", [Grant("operator", frozenset({"Sandbox"}))]
         )
         monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", sandbox_only)
         preview = client.get("/api/v1/bulk/plans/apply/preview").json()
-        assert [p["plan_id"] for p in preview["send"]] == ["p-sandbox"]
+        assert [p["plan_id"] for p in preview["send"]] == [SANDBOX]
         assert preview["skipped"] == []
         sent = client.post(
             "/api/v1/bulk/plans/apply",
@@ -438,7 +446,7 @@ class TestFleetApi:
         fleet = client.get(
             "/api/v1/bulk/fleet/replan/preview?health=changes&changes=outputs"
         ).json()
-        assert [p["plan_id"] for p in fleet["send"]] == ["p-east-cache"]
+        assert [p["plan_id"] for p in fleet["send"]] == [EAST_CACHE]
         assert fleet["new_run_id"]
         assert client.get("/api/v1/bulk/fleet/destroy/preview").status_code == 404
         sent = client.post(

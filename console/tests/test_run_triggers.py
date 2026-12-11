@@ -2,7 +2,20 @@ import json
 import re
 
 import pytest
-from test_actions import BUCKET, HOUR, NOW, OPERATOR, VIEWER, manifest, refused
+from test_actions import (
+    BUCKET,
+    EAST_DNS,
+    EAST_NET,
+    HOUR,
+    NOW,
+    OPERATOR,
+    VIEWER,
+    WEST_2,
+    WEST_NET,
+    manifest,
+)
+from test_actions import plan_id as ulid_at_now
+from test_actions import refused
 from test_reconcile import aws  # noqa: F401
 from test_reconcile import engine  # noqa: F401
 from test_reconcile import sessions  # noqa: F401
@@ -49,9 +62,9 @@ class Run(Triggers):
 
     def seed(self):
         for deployment, definition, plan_id in (
-            ("east", "network", "p-east-net"),
-            ("east", "dns", "p-east-dns"),
-            ("west", "network", "p-west-net"),
+            ("east", "network", EAST_NET),
+            ("east", "dns", EAST_DNS),
+            ("west", "network", WEST_NET),
         ):
             self.add_plan(planned(deployment, definition, plan_id))
             state(self, deployment, definition, 8 if definition == "dns" else 3)
@@ -131,13 +144,11 @@ class TestRunPlans:
 
     def test_a_newer_plan_marks_the_older_superseded(self, world):
         world.add_plan(
-            planned(
-                "west", "network", "p-west-2", run_id="run-2", created=NOW - HOUR / 2
-            )
+            planned("west", "network", WEST_2, run_id="run-2", created=NOW - HOUR / 2)
         )
         world.reconcile()
         newer = {i.plan.plan_id: i.newer for i in world.run().plans}
-        assert newer["p-west-net"] and not newer["p-east-net"]
+        assert newer[WEST_NET] and not newer[EAST_NET]
 
     def test_unknown_and_planless_runs(self, world, client):  # noqa: F811
         with world.sessions() as session:
@@ -167,8 +178,8 @@ class TestBatch:
         batch = world.actions().trigger_batch_preview(
             OPERATOR, plans, "apply", NOW, lambda s, p: None
         )
-        assert [c.target.target for c in batch.ready] == ["p-east-net", "p-west-net"]
-        assert [c.target.target for c in batch.skipped] == ["p-east-dns"]
+        assert [c.target.target for c in batch.ready] == [EAST_NET, WEST_NET]
+        assert [c.target.target for c in batch.skipped] == [EAST_DNS]
         assert "stale" in batch.skipped[0].refused
         assert batch.new_run_id is None
         assert received(world.sqs, world.apply_url) == []
@@ -179,18 +190,18 @@ class TestBatch:
         assert "apply requested for 2 of 2 plans; 1 skipped" == result.message
         bodies = received(world.sqs, world.apply_url)
         assert sorted(b["data"]["plan_id"] for b in bodies) == [
-            "p-east-net",
-            "p-west-net",
+            EAST_NET,
+            WEST_NET,
         ]
         assert {b["source"] for b in bodies} == {
-            "https://c/p-east-net",
-            "https://c/p-west-net",
+            f"https://c/{EAST_NET}",
+            f"https://c/{WEST_NET}",
         }
         with world.sessions() as session:
             from tfworker_console import db
 
             rows = session.query(db.AuditEntry).filter_by(action="plan.apply").all()
-        assert sorted(r.target for r in rows) == ["p-east-net", "p-west-net"]
+        assert sorted(r.target for r in rows) == [EAST_NET, WEST_NET]
         assert {r.outcome for r in rows} == {"done"} and {r.reason for r in rows} == {
             "bulk"
         }
@@ -215,7 +226,7 @@ class TestBatch:
 
     def test_nothing_to_send(self, world):
         refused(
-            lambda: world.batch(plans=[("prod", "p-east-dns")], expected=1),
+            lambda: world.batch(plans=[("prod", EAST_DNS)], expected=1),
             409,
             "none of these plans",
         )
@@ -460,7 +471,7 @@ class TestPartial:
 
     def test_failures_are_capped_and_partial(self, world):
         for n in range(5):
-            world.add_plan(planned("east", f"svc-{n}", f"p-svc-{n}"))
+            world.add_plan(planned("east", f"svc-{n}", ulid_at_now(60 + n)))
             state(world, "east", f"svc-{n}")
         world.reconcile()
         result = world.batch(queue_client_for=self.failing({1, 2, 3, 4, 5}))
@@ -519,7 +530,7 @@ class TestPartial:
 class TestWholeRun:
     def test_filters_are_ignored(self, world, client):  # noqa: F811
         page = client.get("/runs/run-1?deployment=east").text
-        assert "p-west-net" in page
+        assert WEST_NET in page
         confirm = client.get("/runs/run-1/apply?deployment=east").text
         assert "Apply 2 current plans" in confirm
         assert "<option" in confirm and "Sandbox" in confirm
@@ -556,9 +567,9 @@ class TestPreviewApi:
 
     def test_preview_lists_skipped_plans(self, world, client):  # noqa: F811
         preview = client.get("/api/v1/runs/run-1/apply/preview").json()
-        assert [p["plan_id"] for p in preview["send"]] == ["p-east-net", "p-west-net"]
+        assert [p["plan_id"] for p in preview["send"]] == [EAST_NET, WEST_NET]
         (skipped,) = preview["skipped"]
-        assert skipped["plan_id"] == "p-east-dns" and "stale" in skipped["reason"]
+        assert skipped["plan_id"] == EAST_DNS and "stale" in skipped["reason"]
         assert client.get("/api/v1/runs/run-1/destroy/preview").status_code == 404
         assert client.get("/api/v1/runs/nope/apply/preview").status_code == 404
 
