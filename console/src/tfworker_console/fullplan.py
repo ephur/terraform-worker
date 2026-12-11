@@ -78,6 +78,8 @@ class Change:
 class FullPlan:
     resources: List[Change]
     outputs: List[Change]
+    # resource changes past the build limit, left out of resources
+    more: int = 0
 
     def groups(self) -> List[Tuple[str, List[Change]]]:
         """Resource changes by action, in the summary's order."""
@@ -96,15 +98,26 @@ def action_of(actions: List[str], importing: bool = False) -> Optional[str]:
     return "import" if importing else None
 
 
-def build(plan: Any, all_attributes: bool = False) -> FullPlan:
+def build(
+    plan: Any, all_attributes: bool = False, limit: Optional[int] = None
+) -> FullPlan:
+    """
+    The plan's changes, resources in the summary's order. With `limit`, only
+    that many resource changes are rendered and the rest are counted in `more`.
+    """
     plan = plan if isinstance(plan, dict) else {}
-    resources = []
+    found = []
     for rc in _dicts(plan.get("resource_changes")):
         change = rc.get("change") if isinstance(rc.get("change"), dict) else {}
         actions = _strings(change.get("actions"))
         action = action_of(actions, isinstance(change.get("importing"), dict))
         if action is None or rc.get("mode") == "data" and action != "read":
             continue
+        found.append((action, actions, change, rc))
+    found.sort(key=lambda f: ACTIONS.index(f[0]))
+    keep = found if limit is None else found[:limit]
+    resources = []
+    for action, actions, change, rc in keep:
         address = rc.get("address") if isinstance(rc.get("address"), str) else "?"
         result = _change(address, action, actions, change, all_attributes, False)
         reason = rc.get("action_reason")
@@ -124,7 +137,7 @@ def build(plan: Any, all_attributes: bool = False) -> FullPlan:
             outputs.append(
                 _change(address, action, [action], change, all_attributes, True)
             )
-    return FullPlan(resources=resources, outputs=outputs)
+    return FullPlan(resources=resources, outputs=outputs, more=len(found) - len(keep))
 
 
 def _dicts(value: Any) -> List[Dict[str, Any]]:

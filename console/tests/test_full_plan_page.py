@@ -1,3 +1,5 @@
+import gzip
+
 import pytest
 from test_actions import PLAN_1, manifest
 from test_full_plans import client, keep, world  # noqa: F401
@@ -78,6 +80,8 @@ def test_the_full_plan(page, world):  # noqa: F811
     assert '<span class="v-unk">(known after apply)</span>' in html
     assert "1 unchanged attribute hidden" in html
     assert "Plan JSON written " in html
+    assert 'hx-history="false"' in html
+    assert page.get(PAGE).headers["cache-control"] == "private, no-store"
     assert f'href="/api/v1{PAGE}/json"' in html
     assert '<span class="muted">· store prod</span>' in html
     every = page.get(PAGE, params={"mode": "full", "attrs": "all"}).text
@@ -92,13 +96,21 @@ def test_the_full_plan(page, world):  # noqa: F811
     [
         (b"x" * (1024**2 + 1), "its JSON is over", "Full plan over the size limits"),
         (b"not gzip", "can't read its JSON from the store", "Full plan unreadable"),
+        (
+            gzip.compress(b"[" * 100000 + b"]" * 100000, mtime=0),
+            "can't read its JSON from the store",
+            "Full plan unreadable",
+        ),
     ],
 )
 def test_a_plan_that_cannot_be_shown(page, world, body, note, title):  # noqa: F811
     keep(world, body)
     html = page.get(PAGE).text
     assert note in html
-    assert f'<span class="off" aria-disabled="true" title="{title}">' in html
+    assert (
+        f'<span class="off" role="link" aria-disabled="true" title="{title}">' in html
+    )
+    assert f'<span class="sr-only"> ({title})</span>' in html
     assert f'<a href="{PAGE}?mode=summary" aria-current="true">' in html
 
 
@@ -141,3 +153,49 @@ def test_the_plan_script(page):
     assert script.headers["content-type"].startswith("text/javascript")
     assert "data-filter" in script.text
     assert page.get("/static/nope.js").status_code == 404
+
+
+def test_a_busy_console(page, world, monkeypatch):  # noqa: F811
+    keep(world, encode(PLAN))
+    monkeypatch.setattr(fullplans, "WAIT", 0)
+    reader = page.app.state.full_plans
+    for _ in range(fullplans.READERS):
+        reader._reading.acquire()
+    try:
+        response = page.get(PAGE)
+        assert "the console is reading other full plans" in response.text
+        assert "cache-control" not in response.headers
+        assert 'title="Full plan not read, the console is busy"' in response.text
+        download = page.get(f"/api/v1{PAGE}/json")
+        assert download.status_code == 503
+        assert download.headers["retry-after"] == "10"
+    finally:
+        for _ in range(fullplans.READERS):
+            reader._reading.release()
+    assert 'class="rc"' in page.get(PAGE).text
+
+
+def test_another_group_never_reads_the_store(page, world):  # noqa: F811
+    from tfworker_console.auth import Grant, Principal
+    from tfworker_console.security import require_viewer
+
+    keep(world, encode(PLAN))
+    page.app.state.full_plans._client_for = lambda s: pytest.fail("read the store")
+    scoped = Principal("v", "user", [Grant("viewer", frozenset({"Sandbox"}))])
+    page.app.dependency_overrides[require_viewer] = lambda: scoped
+    assert page.get(PAGE).status_code == 404
+
+
+def test_without_a_write_time(page, world, monkeypatch):  # noqa: F811
+    keep(world, encode(PLAN))
+    reader = page.app.state.full_plans
+    real = reader.body
+
+    def body(plan, read=True):
+        state, data, _ = real(plan, read)
+        return state, data, None
+
+    monkeypatch.setattr(reader, "body", body)
+    html = page.get(PAGE).text
+    assert 'class="rc"' in html
+    assert "Plan JSON written" not in html

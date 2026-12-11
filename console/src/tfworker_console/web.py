@@ -481,7 +481,7 @@ def plan_page(
     )
     if full.state != "ok":
         mode = "summary"
-    return _render(
+    response = _render(
         request,
         "plan.html",
         session,
@@ -494,6 +494,9 @@ def plan_page(
         newer=any(s.created_at > view.plan.created_at for s in view.siblings),
         notice=request.session.pop("notice", None),
     )
+    if full.plan is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @router.get("/plans/{plan_store}/{plan_id}/{verb}", response_class=HTMLResponse)

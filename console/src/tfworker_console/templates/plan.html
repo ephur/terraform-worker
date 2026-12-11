@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% from "_triggers.html" import trigger_buttons with context %}{% from "_event.html" import changes %}{% from "_plan.html" import resource, output, symbol, label, siblings_badge %}{% from "_fullplan.html" import full_plan, full_plan_toolbar, full_plan_missing with context %}
 {% block title %}{{ view.plan.definition }} plan {{ view.plan.plan_id }} · tfworker console{% endblock %}
-{% block content %}<script src="/static/plan.js" defer></script>{% set p = view.plan %}
+{% block content %}<script src="/static/plan.js" defer></script><div hx-history="false" hidden></div>{% set p = view.plan %}
 <div class="page-head">
   <div>
     <nav class="crumbs" aria-label="Breadcrumb"><a href="{{ link('/plans') }}">Plans</a> / {{ p.deployment }} / <a href="/definitions/{{ p.definition | urlencode }}{% if scope_query %}?{{ scope_query }}{% endif %}">{{ p.definition }}</a></nav>

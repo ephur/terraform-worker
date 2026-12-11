@@ -26,9 +26,9 @@ Where a plan's group or store has [full plans](stores.md#full-plans) on the plan
 - Lists are compared as sequences, so reordered or repeated elements show as removed and added.
 - Changed outputs show with their values.
 - Changes are collapsible, and the filter matches addresses.
-- A change over 400 lines is cut; **Download JSON** has all of it.
+- The page shows the first 200 resource changes in that order, and the filter matches only those. A change over 400 lines is cut. **Download JSON** has all of it.
 
-**Summary** shows the manifest's view as before. When the store has no JSON for the plan (it wasn't saved, or the bucket's lifecycle rule expired the plan's history), the JSON is over the `full_plans` limits, or it can't be read, the page says why and shows the summary. The Full plan fact names the group or store whose setting applies.
+**Summary** shows the manifest's view as before. When the store has no JSON for the plan (it wasn't saved, or the bucket's lifecycle rule expired the plan's history), the JSON is over the `full_plans` limits, or it can't be read, the page says why and shows the summary. The console reads at most four plans' JSON at once; a page that waits more than 10 seconds says so and shows the summary, and the download answers 503. The Full plan fact names the group or store whose setting applies.
 
 The JSON download is the redacted JSON from the store, for anyone who can see the plan. It answers 404 when full plans are off for the plan's group or store, or the store has no JSON for the plan.
 

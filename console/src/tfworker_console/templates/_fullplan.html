@@ -4,7 +4,7 @@
   <div class="seg" role="group" aria-label="Plan view">
     <a href="{{ link(request.url.path, mode='summary', show=show) }}"{% if mode != 'full' %} aria-current="true"{% endif %}>Summary</a>
     {% if full.state == 'ok' %}<a href="{{ link(request.url.path, mode='full', attrs=attrs) }}"{% if mode == 'full' %} aria-current="true"{% endif %}>Full plan</a>
-    {% else %}<span class="off" aria-disabled="true" title="{{ {'too_large': 'Full plan over the size limits', 'unreadable': 'Full plan unreadable'}.get(full.state, 'No full plan in the store') }}">Full plan</span>{% endif %}
+    {% else %}{% set off_why = {'too_large': 'Full plan over the size limits', 'unreadable': 'Full plan unreadable', 'busy': 'Full plan not read, the console is busy'}.get(full.state, 'No full plan in the store') %}<span class="off" role="link" aria-disabled="true" title="{{ off_why }}">Full plan<span class="sr-only"> ({{ off_why }})</span></span>{% endif %}
   </div>
   {% if mode == 'full' and full.plan %}
   <label class="field" style="flex: 1 1 200px"><input id="rc-filter" type="search" placeholder="Filter addresses" aria-label="Filter resource addresses" data-filter="#full-plan details.rc"></label>
@@ -16,9 +16,9 @@
 </div>
 {% endmacro %}
 {% macro full_plan_missing(full) %}
-<p class="note">{% if full.state == 'too_large' %}The full plan isn't shown: its JSON is over this console's <span class="mono">full_plans</span> size limits.{% elif full.state == 'unreadable' %}The full plan isn't shown: the console can't read its JSON from the store.{% else %}The full plan isn't available, so the summary below comes from the plan's manifest.{% endif %}
+<div class="note">{% if full.state == 'too_large' %}The full plan isn't shown: its JSON is over this console's <span class="mono">full_plans</span> size limits.{% elif full.state == 'unreadable' %}The full plan isn't shown: the console can't read its JSON from the store.{% elif full.state == 'busy' %}The full plan isn't shown: the console is reading other full plans. Reload the page to try again.{% else %}The full plan isn't available, so the summary below comes from the plan's manifest.{% endif %}
   {% if full.state == 'missing' %}<details style="margin-top: 6px"><summary style="cursor: pointer; color: var(--cyan)">Why a full plan can be missing</summary>
-  <span style="display: block; margin-top: 4px">The worker that made the plan is older, or <span class="mono">plan_json</span> is off in its s3 handler; the plan was not saved in the backend; or the bucket's lifecycle rule has expired the plan's history.</span></details>{% endif %}</p>
+  <span style="display: block; margin-top: 4px">The worker that made the plan is older, or <span class="mono">plan_json</span> is off in its s3 handler; the plan was not saved in the backend; or the bucket's lifecycle rule has expired the plan's history.</span></details>{% endif %}</div>
 {% endmacro %}
 {% macro diff(c) %}
 <div class="diff">{% for l in c.lines %}<div class="d-{{ l.kind }}"><span class="g"><span aria-hidden="true">{{ {'add': '+', 'del': '-', 'chg': '~', 'sens': '?'}.get(l.kind, '') }}</span>{% if l.kind != 'ctx' %}<span class="sr-only">{{ {'add': 'added', 'del': 'removed', 'chg': 'changed', 'sens': 'sensitive, may have changed'}[l.kind] }}: </span>{% endif %}</span><span>{% for cls, t in l.segments %}{% if cls %}<span class="{{ cls }}">{{ t }}</span>{% else %}{{ t }}{% endif %}{% endfor %}</span></div>{% endfor %}
@@ -45,6 +45,6 @@
     {% for c in fp.outputs %}{{ change(c, few) }}{% endfor %}
   </div>
   {% endif %}
-  <div class="src-line"><span>Plan JSON written {{ full.written_at.strftime('%Y-%m-%d %H:%M') }}</span><span>·</span><span>Sensitive values were removed by the worker</span><span>·</span><a href="/api/v1/plans/{{ p.store | urlencode }}/{{ p.plan_id | urlencode }}/json">Download JSON</a></div>
+  <div class="src-line">{% if full.written_at %}<span>Plan JSON written {{ full.written_at.strftime('%Y-%m-%d %H:%M') }}</span><span>·</span>{% endif %}<span>Sensitive values were removed by the worker</span><span>·</span><a href="/api/v1/plans/{{ p.store | urlencode }}/{{ p.plan_id | urlencode }}/json">Download JSON</a></div>
 </div>
 {% endmacro %}
