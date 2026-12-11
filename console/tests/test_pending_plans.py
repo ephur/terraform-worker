@@ -4,11 +4,10 @@ from test_actions import client  # noqa: F401
 from test_actions import world  # noqa: F401
 from test_actions import (
     ADMIN,
-    COUNTED,
+    COUNTED_OUTPUTS,
     GROUPS,
     HOUR,
     NOW,
-    OLD,
     PLAN_0,
     PLAN_1,
     PLAN_2,
@@ -17,6 +16,7 @@ from test_actions import (
     PLAN_9,
     PLAN_LAPSED,
     PLAN_OLD,
+    UNRECORDED_OUTPUTS,
     manifest,
 )
 from test_reconcile import aws  # noqa: F401
@@ -632,7 +632,7 @@ class TestOutputsOnly:
             fleet = queries.definition_healths(session, Scope(), NOW)
         by_name = {h.definition: h for h in fleet}
         assert by_name["cache"].outputs_only
-        # dns also has plan-3, which changes a resource
+        # dns also has PLAN_3, which changes a resource
         assert not by_name["dns"].outputs_only
         assert not by_name["network"].outputs_only
 
@@ -700,24 +700,24 @@ class TestOutputsOnlyEdges:
     def test_names_not_recorded(self, world, client):  # noqa: F811
         world.add_plan(
             manifest(
-                plan_id=OLD,
+                plan_id=UNRECORDED_OUTPUTS,
                 created=NOW - HOUR,
                 changes=ChangeSummary(),
-                plan_key=f"tf/east/network/{OLD}.tfplan",
+                plan_key=f"tf/east/network/{UNRECORDED_OUTPUTS}.tfplan",
             )
         )
         world.add_plan(
             manifest(
-                plan_id=COUNTED,
+                plan_id=COUNTED_OUTPUTS,
                 created=NOW - HOUR,
                 changes=ChangeSummary(output_changes=2),
-                plan_key=f"tf/east/network/{COUNTED}.tfplan",
+                plan_key=f"tf/east/network/{COUNTED_OUTPUTS}.tfplan",
             )
         )
         world.reconcile()
-        old = client.get(f"/plans/prod/{OLD}").text
+        old = client.get(f"/plans/prod/{UNRECORDED_OUTPUTS}").text
         assert "outputs only" in old and "did not record output changes" in old
-        counted = client.get(f"/plans/prod/{COUNTED}").text
+        counted = client.get(f"/plans/prod/{COUNTED_OUTPUTS}").text
         assert "2 changed outputs; the worker" in counted
 
     def test_values_are_never_shown(self, world, client):  # noqa: F811

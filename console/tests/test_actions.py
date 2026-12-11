@@ -29,7 +29,10 @@ HOUR = timedelta(hours=1)
 
 
 def plan_id(n: int) -> str:
-    """A plan id made at NOW; ids sort by `n`."""
+    """
+    A plan id made at NOW; ids sort by `n`. Its time is unrelated to the
+    plan's `created`, which tests set on their own.
+    """
     return new_ulid(int(NOW.timestamp() * 1000), n.to_bytes(10, "big"))
 
 
@@ -41,8 +44,8 @@ PLAN_8 = plan_id(8)
 PLAN_9 = plan_id(9)
 PLAN_LAPSED = plan_id(20)
 PLAN_OLD = plan_id(21)
-OLD = plan_id(30)
-COUNTED = plan_id(31)
+UNRECORDED_OUTPUTS = plan_id(30)
+COUNTED_OUTPUTS = plan_id(31)
 QUIET = plan_id(40)
 EAST_CACHE = plan_id(50)
 EAST_DNS = plan_id(51)
