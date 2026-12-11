@@ -225,8 +225,10 @@ class Actions:
         if moved.plan_key == self._plan_file(config, target, moved.plan_id):
             plans.retire(key, moved)
         else:
-            # a manifest names its plan file; never delete outside the deployment
-            log.warning(f"not removing {moved.plan_key}: outside {target.deployment}")
+            log.warning(
+                f"not removing {moved.plan_key}: not this plan's file in "
+                f"{target.deployment}"
+            )
             message += f"; its plan file {moved.plan_key} was left alone"
         self._project_plan(target.store, moved)
         return ActionResult(action, "done", message, status)

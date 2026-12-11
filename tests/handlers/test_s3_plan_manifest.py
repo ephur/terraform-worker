@@ -277,7 +277,7 @@ class TestManifestWritten:
         assert keys(s3, "prefix/_tfworker/") == []
 
     def test_upload_failure_is_a_handler_error(self, env, tmp_path, monkeypatch):
-        app_state, _ = env
+        app_state, s3 = env
         h = handler(app_state)
 
         def fail(*args, **kwargs):
@@ -288,6 +288,41 @@ class TestManifestWritten:
         make_plan(Path(d.plan_file))
         with pytest.raises(HandlerError, match="uploading planfile"):
             h._post_plan(definition=d, result=result())
+        assert keys(s3, "prefix/_tfworker/") == []
+
+    def test_log_upload_failure_still_saves_the_plan(self, env, tmp_path, monkeypatch):
+        app_state, s3 = env
+        h = handler(app_state)
+        upload = h.store.upload
+
+        def no_logs(path, key):
+            if key.endswith("plan.log"):
+                raise RuntimeError("denied")
+            upload(path, key)
+
+        monkeypatch.setattr(h.store, "upload", no_logs)
+        d = definition(tmp_path)
+        make_plan(Path(d.plan_file))
+        with patch("tfworker.handlers.s3.log.warn") as warn:
+            h._post_plan(definition=d, result=result())
+        assert "unable to upload plan log" in warn.call_args.args[0]
+        assert store(s3).current(SLOT) == record(s3)
+        assert handler(app_state).has_plan(d) is True
+
+    def test_slot_failure_discards_the_plan(self, env, tmp_path, monkeypatch):
+        app_state, s3 = env
+        h = handler(app_state)
+
+        def fail(*args, **kwargs):
+            raise BackendError("denied")
+
+        monkeypatch.setattr(h.store, "point", fail)
+        d = definition(tmp_path)
+        make_plan(Path(d.plan_file))
+        with pytest.raises(HandlerError, match="denied"):
+            h._post_plan(definition=d, result=result())
+        assert stored(s3).status == "discarded"
+        assert live(s3) == []
 
 
 class TestHasPlan:

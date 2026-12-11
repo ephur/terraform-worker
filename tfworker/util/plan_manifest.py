@@ -214,13 +214,16 @@ class S3ManifestStore(ManifestStore):
 
     def current(self, pointer: str) -> Optional[str]:
         """The manifest key the slot at `pointer` points to, or None."""
+        return self._pointer(pointer)[0]
+
+    def _pointer(self, pointer: str) -> Tuple[Optional[str], Optional[str]]:
         try:
             obj = self._client.get_object(Bucket=self._bucket, Key=pointer)
             with closing(obj["Body"]) as body:
-                return body.read().decode().strip()
+                return body.read().decode().strip(), obj.get("ETag")
         except botocore.exceptions.ClientError as e:
             if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
-                return None
+                return None, None
             raise BackendError(f"unable to read plan pointer {pointer}: {e}") from e
         except botocore.exceptions.BotoCoreError as e:
             raise BackendError(f"unable to read plan pointer {pointer}: {e}") from e
@@ -235,19 +238,30 @@ class S3ManifestStore(ManifestStore):
             raise BackendError(f"unable to write plan pointer {pointer}: {e}") from e
 
     def unpoint(self, pointer: str, key: str) -> None:
-        """Remove the slot pointer at `pointer` if it still names `key`."""
+        """
+        Remove the slot pointer at `pointer` if it still names `key`. The delete
+        is conditional on the pointer read, so a slot another run has just
+        pointed at its own plan is kept.
+        """
         try:
-            if self.current(pointer) == key:
-                self._client.delete_object(Bucket=self._bucket, Key=pointer)
-        except (
-            BackendError,
-            botocore.exceptions.ClientError,
-            botocore.exceptions.BotoCoreError,
-        ) as e:
+            found, etag = self._pointer(pointer)
+            if found == key:
+                self._client.delete_object(
+                    Bucket=self._bucket, Key=pointer, IfMatch=etag
+                )
+        except botocore.exceptions.ClientError as e:
+            if e.response.get("Error", {}).get("Code") == "PreconditionFailed":
+                log.debug(f"plan slot {pointer} changed; kept")
+            else:
+                log.warn(f"unable to clear plan slot {pointer}: {e}")
+        except (BackendError, botocore.exceptions.BotoCoreError) as e:
             log.warn(f"unable to clear plan slot {pointer}: {e}")
 
     def retire(self, key, manifest):
-        """Delete a retired plan's file; its record and log stay in the history."""
+        """
+        Delete a retired plan's file and any slot still pointing to it; its
+        record and log stay in the history.
+        """
         try:
             self._client.delete_object(Bucket=self._bucket, Key=manifest.plan_key)
         except (
@@ -255,6 +269,8 @@ class S3ManifestStore(ManifestStore):
             botocore.exceptions.BotoCoreError,
         ) as e:
             log.warn(f"unable to remove retired plan {manifest.plan_key}: {e}")
+        for run_id in dict.fromkeys((None, manifest.run_id)):
+            self.unpoint(self.slot_key(manifest.definition, run_id), key)
 
     def _index_key(self, manifest: PlanManifest) -> str:
         return self._key(layout.pending(manifest.definition) + manifest.plan_id)

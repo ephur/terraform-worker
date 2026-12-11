@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 from zipfile import ZipFile
 
 import boto3
@@ -7,6 +8,7 @@ import botocore.exceptions
 import pytest
 from moto import mock_aws
 
+import tfworker.util.plan_manifest as plan_manifest
 from tfworker.exceptions import BackendError, ReportConflictError
 from tfworker.report.plans import InvalidTransition, PlanManifest
 from tfworker.report.ulid import new_ulid
@@ -329,14 +331,37 @@ class TestS3ManifestStore:
         store.unpoint(slot, key)
         assert store.current(slot) is None
 
-    def test_unpoint_failure_is_logged(self, s3, monkeypatch):
+    @pytest.mark.parametrize("method", ["get_object", "delete_object"])
+    def test_unpoint_failure_is_logged(self, s3, monkeypatch, method):
         store = S3ManifestStore(s3, BUCKET, "prefix")
+        slot = store.slot_key("net")
+        store.point(slot, "k")
 
         def fail(**kwargs):
             raise botocore.exceptions.ClientError({"Error": {"Code": "500"}}, "op")
 
-        monkeypatch.setattr(s3, "get_object", fail)
-        store.unpoint("prefix/_tfworker/live/slots/net/default", "k")
+        monkeypatch.setattr(s3, method, fail)
+        with mock.patch.object(plan_manifest.log, "warn") as warn:
+            store.unpoint(slot, "k")
+        assert "unable to clear plan slot" in warn.call_args.args[0]
+
+    def test_unpoint_keeps_a_slot_repointed_after_it_was_read(self, s3, monkeypatch):
+        store = S3ManifestStore(s3, BUCKET, "prefix")
+        slot = store.slot_key("net")
+        store.point(slot, "mine")
+        real_get = s3.get_object
+
+        def get(**kwargs):
+            found = real_get(**kwargs)
+            store.point(slot, "theirs")
+            return found
+
+        monkeypatch.setattr(s3, "get_object", get)
+        with mock.patch.object(plan_manifest.log, "warn") as warn:
+            store.unpoint(slot, "mine")
+        warn.assert_not_called()
+        monkeypatch.undo()
+        assert store.current(slot) == "theirs"
 
     def test_plan_files_and_logs(self, s3, tmp_path):
         store = S3ManifestStore(s3, BUCKET, "prefix")
@@ -354,16 +379,20 @@ class TestS3ManifestStore:
 
         assert (tag(plan), tag(logged)) == ("plan", "history")
 
-    def test_retire_removes_only_the_plan_file(self, s3):
+    def test_retire_removes_the_plan_file_and_its_slots(self, s3):
         store = S3ManifestStore(s3, BUCKET, "prefix")
+        key = store.record_key("net", P1)
         plan = store.plan_key("net", P1)
         logged = store.log_key("net", P1)
         for k in (plan, logged):
             s3.put_object(Bucket=BUCKET, Key=k, Body=b"x")
-        store.retire(store.record_key("net", P1), manifest(plan_key=plan))
-        assert [o["Key"] for o in s3.list_objects_v2(Bucket=BUCKET)["Contents"]] == [
-            logged
-        ]
+        store.point(store.slot_key("net"), key)
+        store.point(store.slot_key("net", "run-1"), key)
+        store.point(store.slot_key("net", "run-2"), key)
+        store.retire(key, manifest(plan_key=plan, run_id="run-1"))
+        assert sorted(
+            o["Key"] for o in s3.list_objects_v2(Bucket=BUCKET)["Contents"]
+        ) == sorted([logged, store.slot_key("net", "run-2")])
 
     def test_records_span_months_and_definitions(self, s3):
         store = S3ManifestStore(s3, BUCKET, "prefix")

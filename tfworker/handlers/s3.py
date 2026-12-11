@@ -189,7 +189,6 @@ class S3Handler(BaseHandler):
         )
         if moved is not None:
             self.store.retire(slot.key, moved)
-            self.store.unpoint(slot.pointer, slot.key)
         return moved
 
     def is_ready(self) -> bool:
@@ -394,9 +393,10 @@ class S3Handler(BaseHandler):
         **kwargs,
     ):
         """
-        Upload the plan and its log to the backend. Its manifest is written
-        first, so a plan object is never found without one, and the slot points
-        to it last, so a slot never names a plan that is not there yet.
+        Upload the plan, then record it, then point its slot to it, so a record
+        never names a plan file that is not there and a slot never names a
+        record that is not there. A plan whose slot can't be pointed is
+        discarded, since no run could find it.
         """
         planfile = Path(definition.plan_file)
         logfile = planfile.with_suffix(".log")
@@ -409,18 +409,23 @@ class S3Handler(BaseHandler):
                 and planfile.stat().st_size > 0
                 and result.exit_code == 2
             ):
-                key, manifest = self._write_manifest(definition, planfile, working_dir)
+                manifest = self._new_manifest(definition, planfile, working_dir)
                 self.store.upload(planfile, manifest.plan_key)
                 log.info(
                     f"remote planfile uploaded: {planfile} -> s3://{self.bucket}/{manifest.plan_key}"
                 )
-                remotelog = self.store.log_key(name, manifest.plan_id)
-                self.store.upload(logfile, remotelog)
-                log.debug(
-                    f"remote logfile uploaded: {logfile} -> s3://{self.bucket}/{remotelog}"
-                )
+                key = self._write_manifest(manifest)
+                self._upload_log(logfile, manifest)
                 pointer = self.slot_key(name)
-                self.store.point(pointer, key)
+                try:
+                    self.store.point(pointer, key)
+                except BackendError:
+                    self._retire(
+                        _Slot(pointer, key, manifest),
+                        "discarded",
+                        reason="its slot could not be written",
+                    )
+                    raise
                 with self._lock:
                     self._plans[name] = _Slot(pointer, key, manifest)
             return None
@@ -431,13 +436,13 @@ class S3Handler(BaseHandler):
         finally:
             logfile.unlink()
 
-    def _write_manifest(
+    def _new_manifest(
         self,
         definition: "Definition",
         planfile: Path,
         working_dir: Optional[str] = None,
-    ) -> Tuple[str, PlanManifest]:
-        """Record the plan about to be uploaded, superseding a pending one it replaces."""
+    ) -> PlanManifest:
+        """Describe the plan about to be uploaded, superseding a pending one it replaces."""
         name = definition.name
         modules = plan_module_sources(definition, working_dir)
         slot = self._slot(self.slot_key(name))
@@ -470,13 +475,30 @@ class S3Handler(BaseHandler):
             base_state_version_id=version_id,
             module_sources=modules,
         )
-        key = self.store.record_key(name, plan_id)
+        return manifest
+
+    def _write_manifest(self, manifest: PlanManifest) -> str:
+        """Record an uploaded plan; its file is removed if it can't be recorded."""
+        key = self.store.record_key(manifest.definition, manifest.plan_id)
         try:
             self.store.write(key, manifest, create_only=True)
         except BackendError as e:
+            self.store.retire(key, manifest)
             raise HandlerError(f"Error writing plan manifest: {e}")
         log.debug(f"plan manifest written for {manifest.plan_key}: {key}")
-        return key, manifest
+        return key
+
+    def _upload_log(self, logfile: Path, manifest: PlanManifest) -> None:
+        """Keep terraform's plan output beside the plan record, if it can be."""
+        remotelog = self.store.log_key(manifest.definition, manifest.plan_id)
+        try:
+            self.store.upload(logfile, remotelog)
+        except Exception as e:
+            log.warn(f"unable to upload plan log {remotelog}: {e}")
+            return
+        log.debug(
+            f"remote logfile uploaded: {logfile} -> s3://{self.bucket}/{remotelog}"
+        )
 
     def _location(self, name: str):
         try:
@@ -592,7 +614,7 @@ class S3Handler(BaseHandler):
             taken = self._taken.pop(name, None)
         if taken is None:
             return
-        pointer, key, manifest = taken
+        _, key, manifest = taken
         for attempt in range(FINISH_ATTEMPTS):
             try:
                 moved = move(
@@ -618,7 +640,6 @@ class S3Handler(BaseHandler):
         log.debug(f"saved plan {manifest.plan_key} is now {status}")
         if retire:
             self.store.retire(key, moved)
-            self.store.unpoint(pointer, key)
 
     def teardown(self, deployment: str, working_dir: str) -> None:
         """Mark any plan this run took but never finished applying as failed."""

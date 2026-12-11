@@ -37,10 +37,18 @@ def upload_tagged(client: Any, path, bucket: str, key: str, tagging: str) -> Non
             client.upload_file(str(path), bucket, key, ExtraArgs={"Tagging": tagging})
             return
         except boto3.exceptions.S3UploadFailedError as e:
-            if "AccessDenied" not in str(e):
+            if _upload_error_code(e) != "AccessDenied":
                 raise
             _denied(bucket, key, tagging, e)
     client.upload_file(str(path), bucket, key)
+
+
+def _upload_error_code(error: Exception) -> Optional[str]:
+    """The S3 error code behind a failed upload, which boto3 keeps only as context."""
+    cause = error.__cause__ or error.__context__
+    if isinstance(cause, botocore.exceptions.ClientError):
+        return cause.response.get("Error", {}).get("Code")
+    return "AccessDenied" if "(AccessDenied)" in str(error) else None
 
 
 def _denied(bucket: str, key: Optional[str], tagging: str, error: Exception) -> None:

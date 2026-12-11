@@ -56,7 +56,7 @@ The worker never deletes history; a bucket lifecycle rule does. S3 lifecycle pre
 | Objects | Tag | What removes them |
 | --- | --- | --- |
 | Run records, plan records and plan logs, `_tfworker/history/YYYY/MM/` | `tfworker-retention=history` | A lifecycle rule on the tag |
-| Pending plan index entries, saved plan files and slot pointers, `_tfworker/live/pending/`, `plans/` and `slots/` | `tfworker-retention=plan` | The worker when a plan is applied, superseded or retired by [`worker plans gc`](running.md#worker-plans-gc); a lifecycle rule on the tag removes any left behind |
+| Pending plan index entries, saved plan files and slot pointers, `_tfworker/live/pending/`, `plans/` and `slots/` | `tfworker-retention=plan` | The worker or the console when a plan is applied, superseded, marked stale, discarded or retired by [`worker plans gc`](running.md#worker-plans-gc); a lifecycle rule on the tag removes any left behind |
 | Status snapshots, `_tfworker/live/status/` | none | Nothing; each is rewritten in place, one per definition |
 | State, `.tflock` and `.tfworker-lease.*` objects | none | Never expired; terraform and the worker manage them |
 
@@ -86,7 +86,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "state" {
 
 Lifecycle age counts from an object's last write, so a plan record is kept for the rule's days after its plan last changed. Set the `history` rule's days well past the longest `--plan-ttl` in use: a rule that expires the record of a plan still pending leaves its plan file and slot pointer behind, and the plan can no longer be applied.
 
-A `plan` rule is a safety net for objects the worker left behind, such as when a run was killed, and for slot pointers of plans retired by `worker plans gc` or another run's apply, which only the run applying from that slot removes. Set its days well past the longest `--plan-ttl` in use: it would otherwise remove a pending plan's file or slot, and a pending plan whose index entry it removes is no longer found by `worker plans gc` (except with `--all-records`) or marked stale by later applies. Write it like the rule above, with `value = "plan"`.
+A `plan` rule is a safety net for objects the worker left behind, such as when a run was killed or a delete failed. Set its days well past the longest `--plan-ttl` in use: it would otherwise remove a pending plan's file or slot, and a pending plan whose index entry it removes is no longer found by `worker plans gc` (except with `--all-records`) or marked stale by later applies. Write it like the rule above, with `value = "plan"`.
 
 A bucket holds one lifecycle configuration, so add the rules beside any it already has. Tagging needs `s3:PutObjectTagging`. When a tagged write is refused with `AccessDenied`, the worker logs a warning and writes the object without the tag, so the run goes on but no tag-filtered rule will expire that object; add the permission and tag older objects by hand if needed.
 
