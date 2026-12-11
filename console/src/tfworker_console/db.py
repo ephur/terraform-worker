@@ -1,8 +1,8 @@
 """
 The console's projection of what the worker writes beside each run's state.
 
-Every row can be rebuilt from the stores, so the projection can be dropped at
-any time. A state's identity is store + deployment + definition, where the
+Every projected row can be rebuilt from the stores, so the projection can be
+dropped at any time. A state's identity is store + deployment + definition, where the
 deployment is the prefix segment its state lives under.
 """
 
@@ -31,7 +31,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sess
 
 from . import aws
 from .settings import ConfigError, ConsoleSettings
-from .sqltypes import KeyString, Timestamp
+from .sqltypes import Blob, KeyString, Timestamp
 
 log = logging.getLogger(__name__)
 
@@ -208,6 +208,32 @@ class SeenObject(Base):
     deployment: Mapped[str] = mapped_column(String(255))
     # the projected row's id within its kind (record id, plan id or definition)
     ref: Mapped[str] = mapped_column(String(255))
+
+
+class PlanJson(Base):
+    """
+    A saved plan's redacted JSON plan, read once from the worker's copy.
+
+    Not part of the projection: a rebuild keeps it, so a plan stays readable
+    after the worker's copy is gone.
+    """
+
+    __tablename__ = "plan_json"
+    __table_args__ = (
+        Index("ix_plan_json_lookup", "store", "deployment", "definition"),
+    )
+
+    store: Mapped[str] = mapped_column(String(128), primary_key=True)
+    plan_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    deployment: Mapped[str] = mapped_column(String(255))
+    definition: Mapped[str] = mapped_column(String(255))
+    # when the worker wrote its copy
+    written_at: Mapped[datetime] = mapped_column(index=True)
+    # bytes of the gzipped object, and unpacked when read
+    size: Mapped[int] = mapped_column(BigInteger)
+    unpacked: Mapped[Optional[int]] = mapped_column(BigInteger)
+    # gzipped, as the worker wrote it; None when over a full_plans limit
+    body: Mapped[Optional[bytes]] = mapped_column(Blob(), deferred=True)
 
 
 class User(Base):

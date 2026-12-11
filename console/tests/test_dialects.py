@@ -219,3 +219,12 @@ def test_waiting_for_the_migration_lock_times_out(monkeypatch):  # pragma: no co
             holder.commit()
     waiting.dispose()
     engine.dispose()
+
+
+def test_mysql_plan_json_holds_large_plans():
+    from tfworker_console.db import PlanJson
+
+    sql = str(CreateTable(PlanJson.__table__).compile(dialect=DIALECTS["mysql"]))
+    assert "body LONGBLOB" in sql
+    assert "body LONGBLOB" in _offline_sql(URLS["mysql"])
+    assert "body BYTEA" in _offline_sql(URLS["postgresql"])

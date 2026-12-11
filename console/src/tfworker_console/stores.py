@@ -27,6 +27,7 @@ Sessions come from :mod:`.aws`, so with a base role, stores assume their
 ``role_arn`` from it, and stores without credentials use it.
 """
 
+import re
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import boto3
@@ -39,11 +40,24 @@ from pydantic import (
     model_validator,
 )
 from tfworker.constants import DEFAULT_BACKEND_PREFIX
+from tfworker.util.duration import parse_duration
 
 from .aws import sessions
 from .settings import load_config_file
 
 PLACEHOLDER = "{deployment}"
+SIZE_UNITS = {"": 1, "B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3}
+MAX_PLAN_JSON = 64 * 1024**2
+
+
+def _size(value) -> int:
+    match = re.fullmatch(r"\s*(\d+)\s*([KMG]iB|B)?\s*", str(value))
+    if not match:
+        raise ValueError("must be bytes or a size such as 5MiB")
+    size = int(match.group(1)) * SIZE_UNITS[match.group(2) or ""]
+    if size <= 0:
+        raise ValueError("must be larger than zero")
+    return size
 
 
 class Credentials(BaseModel):
@@ -95,6 +109,52 @@ class Credentials(BaseModel):
         return sessions().session(region)
 
 
+class FullPlans(BaseModel):
+    """How the console keeps the plan JSON of deployments that show full plans."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_size: int = Field(
+        5 * 1024**2,
+        le=MAX_PLAN_JSON,
+        description="The largest gzipped plan JSON kept, at most 64MiB; bytes or a "
+        "size such as `5MiB`. A larger plan shows only its summary. On MySQL, "
+        "`max_allowed_packet` must be larger.",
+    )
+    max_json_size: int = Field(
+        100 * 1024**2,
+        description="The largest plan JSON kept once unpacked; bytes or a size such "
+        "as `100MiB`. A larger plan shows only its summary.",
+    )
+    fetch_limit: int = Field(
+        500,
+        gt=0,
+        description="The most plan JSON objects read from a store on one "
+        "reconcile, newest first in each deployment; the rest are read on later "
+        "reconciles.",
+    )
+    keep: Optional[float] = Field(
+        None,
+        description="How long a plan's JSON is kept, from when the worker wrote "
+        "it; seconds or a duration such as `400d`. Kept for good when unset.",
+    )
+
+    @field_validator("max_size", "max_json_size", mode="before")
+    @classmethod
+    def _sizes(cls, value):
+        return _size(value)
+
+    @field_validator("keep", mode="before")
+    @classmethod
+    def _duration(cls, value):
+        if value is None:
+            return None
+        seconds = parse_duration(value)
+        if seconds <= 0:
+            raise ValueError("keep must be longer than zero")
+        return seconds
+
+
 class StoreConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -118,7 +178,13 @@ class StoreConfig(BaseModel):
         description="This store's apply and re-plan triggers, deep-merged over the "
         "top-level `trigger`; `~` removes an inherited key.",
     )
+    full_plans: bool = Field(
+        False,
+        description="Keep and show full plans, output values included, for this "
+        "store's deployments; a group's `full_plans` wins when set.",
+    )
     _triggers: Any = PrivateAttr(default=None)
+    _full_plans: FullPlans = PrivateAttr(default_factory=FullPlans)
 
     @field_validator("prefix")
     @classmethod
@@ -154,6 +220,11 @@ class StoreConfig(BaseModel):
         return self.credentials.session(self.region)
 
     @property
+    def plan_json(self) -> FullPlans:
+        """The top-level `full_plans` options this store was loaded with."""
+        return self._full_plans
+
+    @property
     def triggers(self):
         """The merged, validated triggers; a store loaded on its own merges with nothing."""
         if self._triggers is None:
@@ -174,6 +245,10 @@ class StoresFile(BaseModel):
         description="Apply and re-plan triggers for every store; see "
         "[Triggers](#triggers).",
     )
+    full_plans: FullPlans = Field(
+        default_factory=FullPlans,
+        description="How plan JSON is kept for deployments that show full plans.",
+    )
 
     @model_validator(mode="after")
     def _triggers(self) -> "StoresFile":
@@ -183,6 +258,7 @@ class StoresFile(BaseModel):
         from .triggers import build
 
         for store in self.stores:
+            store._full_plans = self.full_plans
             try:
                 store._triggers = build(self.trigger, store.trigger)
             except ValidationError as e:
