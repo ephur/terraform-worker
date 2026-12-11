@@ -14,8 +14,9 @@ from moto import mock_aws
 from tfworker.commands.terraform import TerraformResult
 from tfworker.custom_types.terraform import TerraformAction, TerraformStage
 from tfworker.exceptions import BackendError, HandlerError, PlanRefusedError
-from tfworker.handlers.s3 import S3Handler
+from tfworker.handlers.s3 import S3Config, S3Handler
 from tfworker.report import BackendLocation, layout
+from tfworker.report.plan_json import decode
 from tfworker.util.plan_manifest import S3ManifestStore, sha256_file
 
 STATE = {"lineage": "lin", "serial": 4}
@@ -810,3 +811,124 @@ class TestStages:
 
         monkeypatch.setattr(h.store, "read", fail)
         assert h._move("prefix/x", "stale") is None
+
+
+class TestPlanJson:
+    PLAN_JSON = {
+        "resource_changes": [
+            {
+                "address": "aws_db_instance.main",
+                "change": {
+                    "actions": ["update"],
+                    "before": {"password": "old"},
+                    "after": {"password": "new"},
+                    "before_sensitive": {"password": True},
+                    "after_sensitive": {"password": True},
+                },
+            }
+        ],
+        "output_changes": {},
+    }
+
+    def save(self, app_state, tmp_path, plan_json=None, enabled=True, h=None):
+        d = definition(tmp_path / "planner")
+        make_plan(Path(d.plan_file))
+        if plan_json is not None:
+            Path(d.plan_file).with_suffix(".tfplan.json").write_text(plan_json)
+        if h is None:
+            h = S3Handler(S3Config(plan_json=enabled))
+            h._app_state = app_state
+        h._post_plan(definition=d, result=result())
+        return d
+
+    def json_keys(self, s3):
+        return [k for k in keys(s3, "prefix/_tfworker/") if k.endswith("plan.json.gz")]
+
+    def test_uploads_the_redacted_json_beside_the_record(self, env, tmp_path):
+        app_state, s3 = env
+        self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON))
+        key = record(s3).replace("manifest.json", "plan.json.gz")
+        body = decode(s3.get_object(Bucket=BUCKET, Key=key)["Body"].read())
+        change = body["resource_changes"][0]["change"]
+        assert change["before"] == {"password": None}
+        assert change["after"] == {"password": None}
+        tags = s3.get_object_tagging(Bucket=BUCKET, Key=key)["TagSet"]
+        assert tags == [{"Key": "tfworker-retention", "Value": "history"}]
+
+    def test_off_by_default(self, env, tmp_path):
+        app_state, s3 = env
+        self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON), enabled=False)
+        assert self.json_keys(s3) == []
+        assert S3Handler().config.plan_json is False
+
+    def test_a_missing_json_still_saves_the_plan(self, env, tmp_path):
+        app_state, s3 = env
+        with patch("tfworker.handlers.s3.log.warn") as warn:
+            self.save(app_state, tmp_path)
+        assert stored(s3).status == "pending"
+        assert store(s3).current(SLOT) == record(s3)
+        assert self.json_keys(s3) == []
+        assert "unable to upload the plan JSON of net" in warn.call_args[0][0]
+
+    def test_an_upload_error_still_saves_the_plan(self, env, tmp_path):
+        app_state, s3 = env
+        h = S3Handler(S3Config(plan_json=True))
+        h._app_state = app_state
+        real = h.store.put
+
+        def put(key, body, content_type):
+            if key.endswith("plan.json.gz"):
+                raise BackendError("denied")
+            return real(key, body, content_type)
+
+        with (
+            patch.object(h.store, "put", side_effect=put),
+            patch("tfworker.handlers.s3.log.warn") as warn,
+        ):
+            self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON), h=h)
+        assert stored(s3).status == "pending"
+        assert store(s3).current(SLOT) == record(s3)
+        assert "denied" in warn.call_args[0][0]
+
+    def test_the_json_outlives_the_plan(self, env, tmp_path):
+        app_state, s3 = env
+        self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON))
+        first = record(s3)
+        self.save(app_state, tmp_path / "again", json.dumps(self.PLAN_JSON))
+        assert store(s3).read(first)[0].status == "superseded"
+        assert first.replace("manifest.json", "plan.json.gz") in self.json_keys(s3)
+        assert len(self.json_keys(s3)) == 2
+
+    def test_no_json_for_a_plan_whose_slot_failed(self, env, tmp_path):
+        app_state, s3 = env
+        h = S3Handler(S3Config(plan_json=True))
+        h._app_state = app_state
+        with (
+            patch.object(h.store, "point", side_effect=BackendError("denied")),
+            pytest.raises(HandlerError),
+        ):
+            self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON), h=h)
+        assert stored(s3).status == "discarded"
+        assert self.json_keys(s3) == []
+
+    def test_terraform_stderr_after_the_json_is_ignored(self, env, tmp_path):
+        app_state, s3 = env
+        self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON) + "\nWarning: x\n")
+        assert len(self.json_keys(s3)) == 1
+
+    def test_an_unexpected_shape_still_saves_the_plan(self, env, tmp_path):
+        app_state, s3 = env
+        with (
+            patch("tfworker.handlers.s3.redact", side_effect=RecursionError("deep")),
+            patch("tfworker.handlers.s3.log.warn") as warn,
+        ):
+            self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON))
+        assert stored(s3).status == "pending"
+        assert "deep" in warn.call_args[0][0]
+
+    def test_configured_through_the_handlers_block(self):
+        from tfworker.commands.base import _validate_handler_config
+
+        config = _validate_handler_config("s3", {"plan_json": True})
+        assert isinstance(config, S3Config) and config.plan_json
+        assert S3Handler(config).config.plan_json

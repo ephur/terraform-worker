@@ -34,6 +34,7 @@ Each recorded run writes beside its own state, using its own credentials, under 
 <prefix>/_tfworker/history/YYYY/MM/runs/<record_id>.json                      # one immutable record per invocation
 <prefix>/_tfworker/history/YYYY/MM/plans/<definition>/<plan_id>/manifest.json  # each saved plan's record
 <prefix>/_tfworker/history/YYYY/MM/plans/<definition>/<plan_id>/plan.log       # terraform's plan output
+<prefix>/_tfworker/history/YYYY/MM/plans/<definition>/<plan_id>/plan.json.gz   # its changes as JSON, with plan_json
 <prefix>/_tfworker/live/status/<definition>.json                              # latest snapshot per definition
 <prefix>/_tfworker/live/pending/<definition>/<plan_id>                        # index of pending backend plans
 <prefix>/_tfworker/live/plans/<definition>/<plan_id>.tfplan                   # saved plan files
@@ -55,7 +56,7 @@ The worker never deletes history; a bucket lifecycle rule does. S3 lifecycle pre
 
 | Objects | Tag | What removes them |
 | --- | --- | --- |
-| Run records, plan records and plan logs, `_tfworker/history/YYYY/MM/` | `tfworker-retention=history` | A lifecycle rule on the tag |
+| Run records, plan records, plan logs and plan JSON, `_tfworker/history/YYYY/MM/` | `tfworker-retention=history` | A lifecycle rule on the tag |
 | Pending plan index entries, saved plan files and slot pointers, `_tfworker/live/pending/`, `plans/` and `slots/` | `tfworker-retention=plan` | The worker or the console when a plan is applied, superseded, marked stale, discarded or retired by [`worker plans gc`](running.md#worker-plans-gc); a lifecycle rule on the tag removes any left behind |
 | Status snapshots, `_tfworker/live/status/` | none | Nothing; each is rewritten in place, one per definition |
 | State, `.tflock` and `.tfworker-lease.*` objects | none | Never expired; terraform and the worker manage them |
@@ -177,6 +178,8 @@ Regenerate them with `python -m tfworker.report.schema docs/schemas`; a test fai
 Every plan the worker saves, in the backend with `--backend-plans` or on disk with `--plan-file-path`, gets a `tfworker.plan/v1` manifest. The manifest records the run that made the plan and its provenance, the definition, whether it is a destroy plan, the lineage, serial and S3 version id of the state it was made against, the plan's sha256 and size, its change counts, changed resource addresses and changed output names (never values), the modules it was made with (`module_sources`, shaped like the run record's; `null` when they could not be read, as in manifests from older workers), when it was made and when it expires (`--plan-ttl`, default `7d`; `0` means it never expires), and its status with a history of every change.
 
 In the backend each manifest is a record of its own at `<prefix>/_tfworker/history/YYYY/MM/plans/<definition>/<plan_id>/manifest.json`, so a plan's history survives a newer plan made for the same definition, and terraform's plan output is kept beside it as `plan.log`. The plan file itself is at `<prefix>/_tfworker/live/plans/<definition>/<plan_id>.tfplan`, and the slot of the run that made it, `live/slots/<definition>/run/<run_id>` (or `default` without `--run-id`), holds a small pointer naming its record; an apply with the same `--run-id` finds the plan there. The plan file is uploaded before its record is written and the slot points to the record last, so a record never names a missing file and a slot never names a missing record. Retiring a plan removes its file and any slot pointer that still names it. On disk the manifest sits beside the plan as `<definition>.tfplan.manifest.json`.
+
+With the s3 handler's `plan_json` option (`handlers: {s3: {plan_json: true}}`), once a plan saved in the backend is in its slot, the worker also keeps its changes as `plan.json.gz` beside its record, for the console's full plan view. It is terraform's JSON plan reduced to `format_version`, `terraform_version`, `resource_changes` and `output_changes`, and within those to an allow-list of keys, gzipped. A value terraform marks in `before_sensitive` or `after_sensitive` is replaced with null on both sides of the change, as terraform's text plan hides it on both; of an import, only its id is kept, and `generated_config`, the HCL terraform writes for an import, is left out. That hides what terraform knows is sensitive (provider schemas, `sensitive` variables and outputs); anything else, such as a secret in an attribute that isn't marked sensitive, is uploaded as it is. It is history, kept after the plan is applied or retired until the `history` lifecycle rule expires it. If it can't be read or uploaded, the worker logs a warning and saves the plan without it.
 
 A plan starts out `pending`. From there it becomes `applying` and then `applied` or `failed`, or it is retired as `stale` (the state changed), `superseded` (a newer plan replaced it), `expired` or `discarded` (its file no longer matches the manifest). When terraform never started, for example because a PRE hook failed, the plan is released from `applying` back to `pending` so a later run can still apply it. A plan is only applied when:
 
