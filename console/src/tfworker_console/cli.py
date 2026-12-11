@@ -1,8 +1,6 @@
-import json
 import logging
 import os
 import sys
-from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -41,18 +39,24 @@ class ConsoleGroup(click.Group):
     """
     Sets up logging for every command, and logs a configuration or database
     error, or any other a command raised, as one record before exiting 1.
-    Usage errors stay click's own.
+    With JSON logs a usage error is a record too; text logs keep click's.
     """
 
     def invoke(self, ctx):
         try:
-            ctx.obj = logs.configure(logs.load_log_settings())
+            settings = logs.load_log_settings()
         except ConfigError as e:
             logs.configure()
             log.error(f"configuration: {e}")
             ctx.exit(1)
+        ctx.obj = logs.configure(settings)
         try:
             return super().invoke(ctx)
+        except click.UsageError as e:
+            if settings.log_format != "json":
+                raise
+            log.error(f"usage: {e.format_message()}")
+            ctx.exit(e.exit_code)
         except (click.ClickException, click.exceptions.Exit, click.Abort):
             raise
         except ConfigError as e:
@@ -156,7 +160,7 @@ def database() -> None:
 def db_upgrade() -> None:
     """Create or migrate the database schema."""
     upgrade(_engine(_settings()))
-    click.echo("database is up to date")
+    log.info("the database is up to date")
 
 
 @main.command()
@@ -178,7 +182,6 @@ def reconcile(stores, rebuild, fail_on_store_errors) -> None:
         # would drop every store's projection. Exit 0, so a scheduled
         # reconcile on a console still being set up doesn't fail every run.
         log.warning("TFWORKER_CONSOLE_STORES_FILE is not set; nothing to reconcile")
-        click.echo("[]")
         return
     configured = load_stores(settings.stores_file)
     unknown = sorted(set(stores) - {store.name for store in configured})
@@ -201,7 +204,8 @@ def reconcile(stores, rebuild, fail_on_store_errors) -> None:
     else:
         # every store, and a store no longer configured is forgotten
         summaries = reconciler.reconcile_all()
-    click.echo(json.dumps([asdict(summary) for summary in summaries], indent=2))
+    for summary in summaries:
+        summary.log(log)
     failed = [summary.store for summary in summaries if summary.errors]
     if any(summary.database_errors for summary in summaries):
         raise SystemExit(1)

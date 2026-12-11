@@ -27,7 +27,7 @@ import threading
 import time
 from collections import defaultdict
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 from urllib.parse import quote
@@ -89,6 +89,18 @@ class StoreSummary:
         self.locks += other.locks
         self.errors.extend(other.errors)
         self.database_errors += other.database_errors
+
+    def log(self, logger: logging.Logger) -> None:
+        """One record, at WARN when the store had errors, with the counts as fields."""
+        logger.log(
+            logging.WARNING if self.errors or self.database_errors else logging.INFO,
+            f"reconciled {self.store}: {self.deployments} deployments, "
+            f"{self.fetched} fetched, {self.discarded} discarded, "
+            f"{self.skipped} unchanged, {self.removed} removed, "
+            f"{self.locks} locks held, "
+            f"{len(self.errors) + self.database_errors} errors",
+            extra=asdict(self),
+        )
 
 
 @dataclass

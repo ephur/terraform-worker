@@ -869,6 +869,13 @@ class TestStoresConfig:
         assert session.region_name == "eu-west-1"
 
 
+def _summaries(result):
+    """The store summaries a reconcile logged; every line it wrote is a record."""
+    assert result.stdout == ""
+    records = [json.loads(line) for line in result.stderr.splitlines()]
+    return [r for r in records if r["message"].startswith("reconciled ")]
+
+
 class TestCli:
     @pytest.fixture
     def env(self, two_stores, tmp_path, monkeypatch, engine):
@@ -910,7 +917,7 @@ class TestCli:
     def test_reconcile_one_store(self, env):
         result = CliRunner().invoke(main, ["reconcile", "--store", "dev"])
         assert result.exit_code == 0, result.output
-        (summary,) = json.loads(result.stdout)
+        (summary,) = _summaries(result)
         assert (summary["store"], summary["fetched"]) == ("dev", 3)
 
     def test_reconcile_from_a_base_role(self, env, monkeypatch, mocker):
@@ -918,14 +925,14 @@ class TestCli:
         spy = mocker.spy(AwsSessions, "session")
         result = CliRunner().invoke(main, ["reconcile", "--store", "dev"])
         assert result.exit_code == 0, result.output
-        (summary,) = json.loads(result.stdout)
+        (summary,) = _summaries(result)
         assert (summary["store"], summary["fetched"]) == ("dev", 3)
         assert spy.call_args.args[0].role_arn == ROLE
 
     def test_rebuild(self, env):
         result = CliRunner().invoke(main, ["reconcile", "--rebuild"])
         assert result.exit_code == 0, result.output
-        assert [s["store"] for s in json.loads(result.stdout)] == ["prod", "dev"]
+        assert [s["store"] for s in _summaries(result)] == ["prod", "dev"]
 
     def test_reconcile_every_store_forgets_removed_ones(self, env, sessions):
         with sessions() as session:
@@ -941,7 +948,7 @@ class TestCli:
             session.commit()
         result = CliRunner().invoke(main, ["reconcile"])
         assert result.exit_code == 0, result.output
-        assert [s["store"] for s in json.loads(result.stdout)] == ["prod", "dev"]
+        assert [s["store"] for s in _summaries(result)] == ["prod", "dev"]
         with sessions() as session:
             assert session.get(db.Store, "gone") is None
 
@@ -984,9 +991,15 @@ class TestCli:
         )
         result = CliRunner().invoke(main, ["reconcile", "--no-fail-on-store-errors"])
         assert result.exit_code == 0, result.output
-        summaries = {s["store"]: s for s in json.loads(result.stdout)}
+        summaries = {s["store"]: s for s in _summaries(result)}
         assert summaries["dev"]["errors"]
+        assert summaries["dev"]["level"] == "WARN"
         assert not summaries["prod"]["errors"]
+        assert summaries["prod"]["level"] == "INFO"
+        assert summaries["prod"]["message"] == (
+            "reconciled prod: 2 deployments, 6 fetched, 0 discarded, "
+            "0 unchanged, 0 removed, 0 locks held, 0 errors"
+        )
         assert "stores with errors, exiting 0: dev" in result.stderr
 
     def test_one_store_with_errors_without_failing(self, env):
@@ -1012,7 +1025,7 @@ class TestCli:
             main, ["reconcile", "--store", "dev", "--no-fail-on-store-errors"]
         )
         assert result.exit_code == 1
-        (summary,) = json.loads(result.stdout)
+        (summary,) = _summaries(result)
         assert summary["database_errors"] == 1
 
     def test_configuration_errors_fail_without_failing_on_store_errors(
