@@ -22,7 +22,7 @@
       <div><dt>Last apply</dt><dd>{{ event(d.health.last_apply) }}</dd></div>
       <div><dt>Lock</dt><dd>{% if d.lock %}<span class="hc h-{{ d.lock.state }}">{{ d.lock.state }}</span> {{ d.lock.who }}{% else %}<span class="muted">none</span>{% endif %}</dd></div>
       <div><dt>Recent runs</dt><dd class="runs-strip">{% for r in d.recent_runs %}{{ run_chip(r) }}{% else %}<span class="muted">none</span>{% endfor %}</dd>
-        {% if d.recent_runs %}<dd class="runs-legend" aria-hidden="true"><span>✓ no changes</span><span>● changes</span><span>▲ applied</span><span>✕ failed</span></dd>{% endif %}</div>
+        {% if d.recent_runs %}<dd class="runs-legend" aria-hidden="true"><span>✓ no changes</span><span>● changes</span><span>▲ applied</span><span>▼ destroyed</span><span>✕ failed</span><span>– skipped</span></dd>{% endif %}</div>
     </dl>
     {% if d.pending_plans %}
     <div class="plan-box">

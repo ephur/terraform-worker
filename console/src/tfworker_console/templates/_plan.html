@@ -5,12 +5,13 @@
 {% macro output(o) %}{% set a = 'delete' if 'delete' in o.actions else ('update' if 'update' in o.actions else ('create' if 'create' in o.actions else (o.actions | first or 'no-op'))) %}<li><span class="sym a-{{ a }}" aria-hidden="true">{{ symbol(a) }}</span><span class="addr">output.{{ o.name }}</span><span class="act">{{ o.actions | join(', ') }}</span></li>{% endmacro %}
 {% macro siblings_badge(p) %}{% if p.siblings %}<span class="pill h-warn" title="Other plans are pending for this definition; applying one makes the rest stale">+{{ p.siblings }} sibling{{ '' if p.siblings == 1 else 's' }}</span>{% endif %}{% endmacro %}
 {% macro run_chip(r) %}
-{%- set what = {'failed': 'failed', 'applied': 'applied', 'changes': 'plan with changes', 'no_changes': 'plan, no changes', 'skipped': 'skipped'}.get(r.outcome, r.status) -%}
+{%- set what = {'failed': 'failed', 'applied': 'applied', 'destroyed': 'destroyed', 'changes': 'plan with changes', 'no_changes': 'plan, no changes', 'skipped': 'skipped', 'succeeded': 'succeeded', 'unknown': 'not recorded'}[r.outcome] -%}
 {%- set href = link('/plans/' ~ (r.store | urlencode) ~ '/' ~ (r.plan_id | urlencode)) if r.plan_id else link('/runs/' ~ (r.run_id | urlencode)) -%}
 {%- set detail = [r.started_at.strftime('%Y-%m-%d %H:%M'), what] -%}
-{%- if r.outcome in ('changes', 'applied') %}{% set _ = detail.append('+%d ~%d -%d' % (r.add, r.change, r.destroy)) %}{% endif -%}
+{%- if r.add is not none and r.outcome in ('changes', 'applied', 'destroyed') %}{% set _ = detail.append('+%d ~%d -%d' % (r.add, r.change, r.destroy) ~ (' · %d to import' % r.imports if r.imports else '')) %}{% endif -%}
 {%- if r.outputs %}{% set _ = detail.append('%d output%s' % (r.outputs, '' if r.outputs == 1 else 's')) %}{% endif -%}
 {%- if r.reason %}{% set _ = detail.append(r.reason) %}{% endif -%}
 {%- set _ = detail.append('run ' ~ r.run_id) -%}
-<a class="o-{{ r.outcome }}" href="{{ href }}" title="{{ detail | join(' · ') }}" aria-label="Run {{ r.started_at.strftime('%m-%d %H:%M') }}, {{ what }}">{{ {'failed': '✕', 'applied': '▲', 'changes': '●', 'no_changes': '✓', 'succeeded': '✓', 'skipped': '–'}.get(r.outcome, '•') }}</a>
+{%- set _ = detail.append('opens its plan' if r.plan_id else 'opens the run') -%}
+<a class="o-{{ r.outcome }}" href="{{ href }}" title="{{ detail | join(' · ') }}" aria-label="Run {{ detail | join(', ') }}">{{ {'failed': '✕', 'applied': '▲', 'destroyed': '▼', 'changes': '●', 'no_changes': '✓', 'succeeded': '✓', 'skipped': '–'}.get(r.outcome, '•') }}</a>
 {%- endmacro %}
