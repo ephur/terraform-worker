@@ -1171,6 +1171,17 @@ def plan_preview(
     )
 
 
+def plan_row(
+    session: Session, scope: Scope, store: str, plan_id: str
+) -> Optional[db.Plan]:
+    """A plan's row, if it is in the scope."""
+    return session.scalars(
+        select(db.Plan).where(
+            db.Plan.store == store, db.Plan.plan_id == plan_id, *scope.where(db.Plan)
+        )
+    ).first()
+
+
 def plan(
     session: Session,
     scope: Scope,
@@ -1180,11 +1191,7 @@ def plan(
     cap: Optional[int] = 200,
 ) -> Optional[PlanDetail]:
     """One plan: what it changes, whether it can still apply, and its siblings."""
-    row = session.scalars(
-        select(db.Plan).where(
-            db.Plan.store == store, db.Plan.plan_id == plan_id, *scope.where(db.Plan)
-        )
-    ).first()
+    row = plan_row(session, scope, store, plan_id)
     if row is None:
         return None
     body = row.body
