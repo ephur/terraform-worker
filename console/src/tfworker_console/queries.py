@@ -2076,7 +2076,10 @@ def full_plan(
         try:
             view.plan = fullplan.build(decode(row.body), all_attributes)
         except Exception as e:  # a gzip or JSON error
-            log.warning(f"unable to read plan JSON {plan.store}/{plan.plan_id}: {e}")
+            log.warning(
+                f"unable to read plan JSON {plan.store}/{plan.plan_id}: {e}",
+                exc_info=True,
+            )
             view.state = "unreadable"
             return view
         shown = [c for _, changes in view.plan.groups() for c in changes]
