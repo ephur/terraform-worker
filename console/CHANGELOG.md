@@ -9,6 +9,7 @@
 
 ## Features and changes
 - Full plans, opt-in per store or group (#397): `full_plans: true` on a store (a group's `full_plans` wins when set) lets `GET /api/v1/plans/{store}/{plan_id}/json` return a saved plan's JSON, read from the store on request from the `plan.json.gz` the worker keeps with the s3 handler's `plan_json`. Nothing is copied into the database; the bucket's lifecycle rule sets how long it can be read. The top-level `full_plans` block caps the gzipped (`max_size`, 5MiB) and unpacked (`max_json_size`, 100MiB) size read; a larger plan is refused with 413. See "Full plans" in docs/console/stores.md.
+- The plan page shows a full plan where full plans are on (#397): each resource and output change as an attribute diff with old → new values, `(known after apply)`, `(sensitive value)`, forced replacements, and unchanged attributes counted or shown with **All attributes**. **Summary** keeps the manifest's view, and a plan whose JSON can't be shown says why. The page links the JSON download, and its facts show whether full plans are on and which group or store decides.
 - An unquoted date or timestamp in a trigger message template (YAML reads `2026-12-05` as a date) is sent as its ISO 8601 string, such as `"2026-12-05"` or `"2026-12-05T10:30:00+00:00"`, instead of being refused with "quote dates and times" (#386). A timestamp without a zone is sent without an offset.
 
 # 1.1.0 (2026-12-07)

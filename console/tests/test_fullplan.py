@@ -618,3 +618,20 @@ def test_a_forced_container_and_a_deep_unknown(monkeypatch):
         'chg     a = {"x": 1} → {"x": 2, "y": (known after apply)}',
         "ctx }",
     ]
+
+
+def test_build_stops_at_a_limit():
+    def rc(address, actions):
+        return {"address": address, "change": {"actions": actions}}
+
+    plan = {
+        "resource_changes": [
+            rc("a.create", ["create"]),
+            rc("b.delete", ["delete"]),
+            rc("c.update", ["update"]),
+        ]
+    }
+    built = fullplan.build(plan, limit=2)
+    assert [c.address for c in built.resources] == ["b.delete", "c.update"]
+    assert built.more == 1
+    assert fullplan.build(plan).more == 0

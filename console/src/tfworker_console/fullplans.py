@@ -27,6 +27,8 @@ log = logging.getLogger(__name__)
 MAX_CHANGES = 200
 # full plans read and unpacked at once, which bounds their memory
 READERS = 4
+# seconds a page or download waits for a reader before giving up
+WAIT = 10
 CHUNK = 1024**2
 
 
@@ -45,7 +47,7 @@ class FullPlanView:
     on: bool
     # the group or store whose full_plans setting decides, such as "group Prod"
     source: Optional[str]
-    # off, missing, too_large, unreadable or ok
+    # off, missing, too_large, unreadable, busy or ok
     state: str
     written_at: Optional[datetime] = None
     plan: Optional[fullplan.FullPlan] = None
@@ -133,20 +135,24 @@ class FullPlans:
         if not render:
             state, _, written = self.body(plan, read=False)
             return FullPlanView(on=on, source=source, state=state, written_at=written)
-        with self._reading:
+        if not self._reading.acquire(timeout=WAIT):
+            return FullPlanView(on=on, source=source, state="busy")
+        try:
             state, data, written = self.unpacked(plan)
             view = FullPlanView(on=on, source=source, state=state, written_at=written)
             if state != "ok":
                 return view
             try:
-                view.plan = fullplan.build(json.loads(data), all_attributes)
-            except ValueError as e:
+                view.plan = fullplan.build(
+                    json.loads(data), all_attributes, MAX_CHANGES
+                )
+            except (ValueError, RecursionError) as e:
                 self._unreadable(plan, e)
                 view.state = "unreadable"
                 return view
-        shown = [c for _, changes in view.plan.groups() for c in changes]
-        view.more = max(0, len(shown) - MAX_CHANGES)
-        view.plan.resources = shown[:MAX_CHANGES]
+        finally:
+            self._reading.release()
+        view.more = view.plan.more
         return view
 
     def download(self, plan: PlanAt, gzipped: bool) -> Tuple[str, Optional[bytes]]:
@@ -154,7 +160,9 @@ class FullPlans:
         The plan's JSON to send, gzipped as kept or unpacked. Either way it is
         unpacked first, within `max_json_size`, so only a sound body is sent.
         """
-        with self._reading:
+        if not self._reading.acquire(timeout=WAIT):
+            return "busy", None
+        try:
             state, body, _ = self.body(plan)
             if state != "ok":
                 return state, None
@@ -167,6 +175,8 @@ class FullPlans:
                 self._unreadable(plan, e)
                 return "unreadable", None
             return "ok", body if gzipped else data
+        finally:
+            self._reading.release()
 
     def unpacked(self, plan: PlanAt) -> Tuple[str, Optional[bytes], Optional[datetime]]:
         state, body, written = self.body(plan)

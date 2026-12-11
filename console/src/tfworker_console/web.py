@@ -34,6 +34,7 @@ from .api import (
     trigger_blocked_reason,
     unfiltered_scope,
 )
+from .fullplans import FullPlanView, PlanAt
 from .queries import Scope
 
 templates = Jinja2Templates(
@@ -53,7 +54,7 @@ PLAN_GROUP_ROWS = 200
 NOTICE_CHARS = 1000
 SCRIPTS = {
     name: (resources.files("tfworker_console") / "static" / name).read_text()
-    for name in ("sort.js", "columns.js")
+    for name in ("sort.js", "columns.js", "plan.js")
 }
 
 
@@ -456,6 +457,8 @@ def plan_page(
     plan_id: str,
     request: Request,
     show: str = Query("", pattern="^(all)?$"),
+    mode: str = Query("", pattern="^(summary|full)?$"),
+    attrs: str = Query("", pattern="^(all)?$"),
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
@@ -470,15 +473,30 @@ def plan_page(
     )
     if view is None:
         raise HTTPException(404, f"no plan {plan_id} in {plan_store}")
-    return _render(
+    full = full_plan_view(
+        request.app.state.full_plans,
+        view.plan,
+        all_attributes=attrs == "all",
+        render=mode != "summary",
+    )
+    if full.state != "ok":
+        mode = "summary"
+    response = _render(
         request,
         "plan.html",
         session,
         scope,
         view=view,
+        full=full,
+        mode=mode or "full",
+        attrs=attrs,
+        show=show,
         newer=any(s.created_at > view.plan.created_at for s in view.siblings),
         notice=request.session.pop("notice", None),
     )
+    if full.plan is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @router.get("/plans/{plan_store}/{plan_id}/{verb}", response_class=HTMLResponse)
@@ -640,11 +658,19 @@ def audit_page(
     )
 
 
+def full_plan_view(reader, plan, all_attributes: bool, render: bool) -> FullPlanView:
+    if reader is None:
+        return FullPlanView(on=False, source=None, state="off")
+    at = PlanAt(plan.store, plan.deployment, plan.definition, plan.plan_id)
+    return reader.view(at, all_attributes=all_attributes, render=render)
+
+
 @router.get("/static/{name}", include_in_schema=False)
 def static_script(name: str):
     """
-    Table sorting (sort.js) and a bulk preview's column picker (columns.js),
-    kept in the browser; no data leaves the page.
+    Table sorting (sort.js), a bulk preview's column picker (columns.js) and a
+    full plan's filter and expand controls (plan.js), kept in the browser; no
+    data leaves the page.
     """
     if name not in SCRIPTS:
         raise HTTPException(404, f"no static file {name}")
