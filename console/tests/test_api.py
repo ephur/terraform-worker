@@ -535,6 +535,56 @@ class TestDefinition:
         assert by[("dev", "sandbox")].recent_runs
         assert {d.health.store for d in prod.deployments} == {"prod"}
 
+    def test_recent_runs_show_the_definitions_own_outcome(self, client, sessions):
+        at = NOW - 10 * MINUTE
+        mixed = record(
+            "beta-us",
+            "R7",
+            at,
+            [
+                result("net", [phase("plan", "succeeded", at)], ref=None),
+                result("dns", [phase("plan", "failed", at, "Error: boom")], ref=None),
+            ],
+        )
+        mixed.definitions[0].changes = ChangeSummary()
+        assert mixed.status == "failed"
+        with sessions() as session:
+            Reconciler([], None, now=lambda: NOW)._project(
+                session, "prod", "beta-us", "run", mixed.model_dump_json(by_alias=True)
+            )
+            session.commit()
+        body = client.get("/api/v1/definitions/net").json()
+        by = {
+            (d["health"]["store"], d["health"]["deployment"]): d["recent_runs"]
+            for d in body["deployments"]
+        }
+        outcomes = {
+            key: [(r["record_id"], r["outcome"], r["plan_id"]) for r in runs]
+            for key, runs in by.items()
+        }
+        assert outcomes[("prod", "beta-us")] == [
+            ("R7", "no_changes", None),
+            ("R2", "changes", "P1"),
+        ]
+        assert outcomes[("prod", "alpha")] == [
+            ("R1", "failed", None),
+            ("R0", "applied", None),
+        ]
+        assert outcomes[("dev", "sandbox")] == [("R3", "no_changes", None)]
+        (failed,) = [r for r in by[("prod", "alpha")] if r["record_id"] == "R1"]
+        assert failed["reason"] == "exit 1"
+        (changed,) = [r for r in by[("prod", "beta-us")] if r["record_id"] == "R2"]
+        assert (changed["add"], changed["change"], changed["destroy"]) == (2, 0, 1)
+
+    def test_recent_run_chips_link_to_the_plan_or_the_run(self, client):
+        page = client.get("/definitions/net").text
+        assert "/api/v1/runs/" not in page
+        assert 'class="o-changes" href="/plans/prod/P1"' in page
+        assert 'class="o-failed" href="/runs/run-R1"' in page
+        assert "exit 1 · run run-R1" in page
+        assert 'class="o-applied" href="/runs/run-R0"' in page
+        assert "+2 ~0 -1" in page
+
     def test_unknown_is_404(self, client):
         assert client.get("/api/v1/definitions/nope").status_code == 404
         assert client.get("/definitions/nope").status_code == 404

@@ -341,6 +341,25 @@ class RunView(BaseModel):
     definitions: List[str]
 
 
+RunOutcome = Literal[
+    "failed", "applied", "changes", "no_changes", "skipped", "succeeded"
+]
+
+
+class DefinitionRunView(RunView):
+    """A run as one definition saw it."""
+
+    outcome: RunOutcome
+    add: int = 0
+    change: int = 0
+    destroy: int = 0
+    outputs: int = 0
+    # the first failed phase's reason
+    reason: Optional[str] = None
+    # the plan this run saved for the definition
+    plan_id: Optional[str] = None
+
+
 PlanDetail.model_rebuild()
 
 
@@ -354,7 +373,7 @@ class DefinitionDeployment(BaseModel):
     # the riskiest changes of the newest pending plan
     preview: List[ResourceChangeView] = []
     lock: Optional[LockView] = None
-    recent_runs: List[RunView]
+    recent_runs: List[DefinitionRunView]
 
 
 class DefinitionView(BaseModel):
@@ -1357,6 +1376,57 @@ def _run_view(row: db.Run, scope: Scope) -> RunView:
     )
 
 
+def _outcome(item: Optional[dict], run_status: str) -> RunOutcome:
+    """How a run went for one definition, from its part of the run record."""
+    if item is None:
+        return "failed" if run_status == "failed" else "succeeded"
+    statuses = {
+        action: phase.get("status")
+        for action, phase in (item.get("phases") or {}).items()
+        if isinstance(phase, dict)
+    }
+    if "failed" in statuses.values():
+        return "failed"
+    if "succeeded" in (statuses.get("apply"), statuses.get("destroy")):
+        return "applied"
+    changes = item.get("changes")
+    if statuses.get("plan") == "succeeded" and isinstance(changes, dict):
+        counted = ("add", "change", "destroy", "import", "output_changes")
+        return "changes" if any(changes.get(k) for k in counted) else "no_changes"
+    if statuses and set(statuses.values()) == {"skipped"}:
+        return "skipped"
+    return "succeeded"
+
+
+def _definition_run(
+    row: db.Run, name: str, scope: Scope, plan_id: Optional[str]
+) -> DefinitionRunView:
+    item = next(
+        (
+            d
+            for d in row.body.get("definitions", [])
+            if isinstance(d, dict) and d.get("definition") == name
+        ),
+        None,
+    )
+    changes = (item or {}).get("changes") or {}
+    failed = [
+        phase
+        for phase in ((item or {}).get("phases") or {}).values()
+        if isinstance(phase, dict) and phase.get("status") == "failed"
+    ]
+    return DefinitionRunView(
+        **_run_view(row, scope).model_dump(),
+        outcome=_outcome(item, row.status),
+        add=changes.get("add") or 0,
+        change=changes.get("change") or 0,
+        destroy=changes.get("destroy") or 0,
+        outputs=changes.get("output_changes") or 0,
+        reason=failed[0].get("reason") if failed else None,
+        plan_id=plan_id,
+    )
+
+
 def runs(
     session: Session,
     scope: Scope,
@@ -1536,8 +1606,10 @@ def definition(
             )
             .limit(recent)
         )
+        rows = db.by_key(session, db.Run, recent_keys)
+        saved = _saved_plans(session, health, name, {row.run_id for row in rows})
         runs = [
-            _run_view(row, scope) for row in db.by_key(session, db.Run, recent_keys)
+            _definition_run(row, name, scope, saved.get(row.run_id)) for row in rows
         ]
         deployments_.append(
             DefinitionDeployment(
@@ -1551,6 +1623,25 @@ def definition(
             )
         )
     return DefinitionView(definition=name, deployments=deployments_)
+
+
+def _saved_plans(
+    session: Session, health: "DefinitionHealth", name: str, run_ids: Set[str]
+) -> Dict[str, str]:
+    """The newest plan each of these runs saved for the definition, by run id."""
+    if not run_ids:
+        return {}
+    rows = session.execute(
+        select(db.Plan.run_id, db.Plan.plan_id)
+        .where(
+            db.Plan.store == health.store,
+            db.Plan.deployment == health.deployment,
+            db.Plan.definition == name,
+            db.Plan.run_id.in_(run_ids),
+        )
+        .order_by(db.Plan.created_at, db.Plan.plan_id)
+    )
+    return {run_id: plan_id for run_id, plan_id in rows}
 
 
 def timeline(

@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_triggers.html" import trigger_buttons with context %}{% from "_event.html" import event, changes %}{% from "_plan.html" import resource %}
+{% extends "base.html" %}{% from "_triggers.html" import trigger_buttons with context %}{% from "_event.html" import event, changes %}{% from "_plan.html" import resource, run_chip with context %}
 {% block title %}{{ view.definition }} · tfworker console{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -21,7 +21,8 @@
       <div><dt>Last plan</dt><dd>{{ event(d.health.last_plan) }}</dd></div>
       <div><dt>Last apply</dt><dd>{{ event(d.health.last_apply) }}</dd></div>
       <div><dt>Lock</dt><dd>{% if d.lock %}<span class="hc h-{{ d.lock.state }}">{{ d.lock.state }}</span> {{ d.lock.who }}{% else %}<span class="muted">none</span>{% endif %}</dd></div>
-      <div><dt>Recent runs</dt><dd class="runs-strip">{% for r in d.recent_runs %}<a class="s-{{ r.status }}" href="/api/v1/runs/{{ r.store | urlencode }}/{{ r.record_id | urlencode }}" title="{{ r.started_at.strftime('%Y-%m-%d %H:%M') }} {{ r.status }}" aria-label="Run {{ r.started_at.strftime('%m-%d %H:%M') }}, {{ r.status }}">{{ {'succeeded': '✓', 'failed': '✕', 'running': '…'}.get(r.status, '•') }}</a>{% else %}<span class="muted">none</span>{% endfor %}</dd></div>
+      <div><dt>Recent runs</dt><dd class="runs-strip">{% for r in d.recent_runs %}{{ run_chip(r) }}{% else %}<span class="muted">none</span>{% endfor %}</dd>
+        {% if d.recent_runs %}<dd class="runs-legend" aria-hidden="true"><span>✓ no changes</span><span>● changes</span><span>▲ applied</span><span>✕ failed</span></dd>{% endif %}</div>
     </dl>
     {% if d.pending_plans %}
     <div class="plan-box">
