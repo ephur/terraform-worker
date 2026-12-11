@@ -2,7 +2,23 @@ import pytest
 from sqlalchemy import func, select, text
 from test_actions import client  # noqa: F401
 from test_actions import world  # noqa: F401
-from test_actions import ADMIN, GROUPS, HOUR, NOW, manifest
+from test_actions import (
+    ADMIN,
+    COUNTED,
+    GROUPS,
+    HOUR,
+    NOW,
+    OLD,
+    PLAN_0,
+    PLAN_1,
+    PLAN_2,
+    PLAN_3,
+    PLAN_8,
+    PLAN_9,
+    PLAN_LAPSED,
+    PLAN_OLD,
+    manifest,
+)
 from test_reconcile import aws  # noqa: F401
 from test_reconcile import engine  # noqa: F401
 from test_reconcile import sessions  # noqa: F401
@@ -50,7 +66,7 @@ def changes(resources=RESOURCES) -> ChangeSummary:
     return summary
 
 
-def planned(plan_id="plan-1", created=NOW - HOUR, resources=RESOURCES, **fields):
+def planned(plan_id=PLAN_1, created=NOW - HOUR, resources=RESOURCES, **fields):
     return manifest(
         plan_id=plan_id,
         run_id=f"run-{plan_id}",
@@ -135,7 +151,7 @@ class TestProjection:
         world.reconcile()
         row = world.row()
         assert (row.run_id, row.storage, row.destroy, row.base_serial) == (
-            "run-plan-1",
+            f"run-{PLAN_1}",
             "backend",
             True,
             3,
@@ -146,10 +162,10 @@ class TestProjection:
 
     def test_only_pending_plans_keep_resource_rows(self, world, sessions):  # noqa: F811
         world.add_plan(planned())
-        world.add_plan(planned("plan-2", plan_key="tf/east/network/b.tfplan"))
+        world.add_plan(planned(PLAN_2, plan_key="tf/east/network/b.tfplan"))
         world.reconcile()
-        rows = resource_rows(sessions, "plan-1")
-        assert rows[0] == ("plan-1", "aws_nat_gateway.b", "replace")
+        rows = resource_rows(sessions, PLAN_1)
+        assert rows[0] == (PLAN_1, "aws_nat_gateway.b", "replace")
         assert [action for _, _, action in rows] == [
             "replace",
             "delete",
@@ -158,9 +174,9 @@ class TestProjection:
             "import",
             "update",
         ]
-        world.actions().plan(ADMIN, "prod", "plan-1", "discard", NOW, "no")
-        assert resource_rows(sessions, "plan-1") == []
-        assert len(resource_rows(sessions, "plan-2")) == 6
+        world.actions().plan(ADMIN, "prod", PLAN_1, "discard", NOW, "no")
+        assert resource_rows(sessions, PLAN_1) == []
+        assert len(resource_rows(sessions, PLAN_2)) == 6
 
     def test_previews_keep_no_resource_rows(self, world, sessions):  # noqa: F811
         world.add_plan(planned(storage="preview"))
@@ -193,7 +209,7 @@ def test_the_migration_fills_existing_plans(tmp_path):
     engine = db.engine_for(f"sqlite:///{tmp_path}/old.db")  # noqa: F811
     upgrade(engine, "0006")
     pending = planned()
-    applied = planned("plan-2").moved("applying").moved("applied")
+    applied = planned(PLAN_2).moved("applying").moved("applied")
     with engine.begin() as connection:
         for m in (pending, applied):
             connection.execute(
@@ -213,10 +229,14 @@ def test_the_migration_fills_existing_plans(tmp_path):
     upgrade(engine)
     sessions = db.session_factory(engine)  # noqa: F811
     with sessions() as session:
-        row = session.get(db.Plan, ("prod", "plan-1"))
-        assert (row.run_id, row.add_count, row.resource_count) == ("run-plan-1", 2, 6)
+        row = session.get(db.Plan, ("prod", PLAN_1))
+        assert (row.run_id, row.add_count, row.resource_count) == (
+            f"run-{PLAN_1}",
+            2,
+            6,
+        )
         assert row.expires_at == NOW + 7 * 24 * HOUR
-        assert session.get(db.Plan, ("prod", "plan-2")).destroy_count == 2
+        assert session.get(db.Plan, ("prod", PLAN_2)).destroy_count == 2
         counts = dict(
             session.execute(
                 select(db.PlanResource.plan_id, func.count()).group_by(
@@ -224,16 +244,16 @@ def test_the_migration_fills_existing_plans(tmp_path):
                 )
             ).all()
         )
-    assert counts == {"plan-1": 6}
+    assert counts == {PLAN_1: 6}
 
 
 @pytest.fixture
 def three(world):  # noqa: F811
     """Two sibling plans for network in east, one for dns, and an applied one."""
-    world.add_plan(planned("plan-1", created=NOW - 2 * HOUR))
+    world.add_plan(planned(PLAN_1, created=NOW - 2 * HOUR))
     world.add_plan(
         planned(
-            "plan-2",
+            PLAN_2,
             created=NOW - HOUR,
             plan_key="tf/east/network/b.tfplan",
             resources=RESOURCES[2:4],
@@ -242,18 +262,18 @@ def three(world):  # noqa: F811
     )
     world.add_plan(
         planned(
-            "plan-3",
+            PLAN_3,
             definition="dns",
             plan_key="tf/east/dns/terraform.tfplan",
             resources=[("aws_route53_record.www", ["update"], False)],
         )
     )
     world.add_plan(
-        planned("plan-0", created=NOW - 9 * HOUR, plan_key="tf/east/network/c.tfplan")
+        planned(PLAN_0, created=NOW - 9 * HOUR, plan_key="tf/east/network/c.tfplan")
         .moved("applying", run_id="run-apply")
         .moved("failed", run_id="run-apply", reason="terraform failed")
     )
-    put_record(world, record("run-plan-2", local=True))
+    put_record(world, record(f"run-{PLAN_2}", local=True))
     put_record(world, record("run-apply", apply=("failed", "Error: limit exceeded")))
     world.reconcile()
     return world
@@ -268,40 +288,40 @@ class TestQueries:
     def test_siblings_are_counted(self, three, sessions):  # noqa: F811
         shown = page(sessions)
         by_id = {p.plan_id: p for p in shown.plans}
-        assert set(by_id) == {"plan-1", "plan-2", "plan-3"}
-        assert (by_id["plan-1"].siblings, by_id["plan-2"].siblings) == (1, 1)
-        assert by_id["plan-3"].siblings == 0
+        assert set(by_id) == {PLAN_1, PLAN_2, PLAN_3}
+        assert (by_id[PLAN_1].siblings, by_id[PLAN_2].siblings) == (1, 1)
+        assert by_id[PLAN_3].siblings == 0
         assert (shown.pending, shown.with_siblings, shown.with_deletes) == (3, 2, 1)
         assert shown.by_deployment == {"prod/east": 3}
         # grouped by definition, newest first within one
-        assert [p.plan_id for p in shown.plans] == ["plan-3", "plan-2", "plan-1"]
+        assert [p.plan_id for p in shown.plans] == [PLAN_3, PLAN_2, PLAN_1]
 
     def test_filters(self, three, sessions):  # noqa: F811
         def ids(**kwargs):
             return sorted(p.plan_id for p in page(sessions, **kwargs).plans)
 
-        assert ids(siblings=True) == ["plan-1", "plan-2"]
-        assert ids(deletes=True) == ["plan-1"]
-        assert ids(local_modules=True) == ["plan-2"]
+        assert ids(siblings=True) == [PLAN_1, PLAN_2]
+        assert ids(deletes=True) == [PLAN_1]
+        assert ids(local_modules=True) == [PLAN_2]
         assert ids(over_ttl=True) == []
-        assert ids(status=None) == ["plan-0", "plan-1", "plan-2", "plan-3"]
-        assert ids(status="failed") == ["plan-0"]
+        assert ids(status=None) == [PLAN_0, PLAN_1, PLAN_2, PLAN_3]
+        assert ids(status="failed") == [PLAN_0]
 
     def test_search_by_address_or_definition(self, three, sessions):  # noqa: F811
         shown = page(sessions, q="ROUTE_TABLE")
-        assert sorted(p.plan_id for p in shown.plans) == ["plan-1", "plan-2"]
+        assert sorted(p.plan_id for p in shown.plans) == [PLAN_1, PLAN_2]
         assert shown.plans[0].matched == ["aws_route_table.private"]
-        assert [p.plan_id for p in page(sessions, q="dns").plans] == ["plan-3"]
+        assert [p.plan_id for p in page(sessions, q="dns").plans] == [PLAN_3]
         # a like wildcard is a literal
         assert page(sessions, q="%").plans == []
 
     def test_paging(self, three, sessions):  # noqa: F811
         shown = page(sessions, offset=1, limit=1)
-        assert shown.total == 3 and [p.plan_id for p in shown.plans] == ["plan-2"]
+        assert shown.total == 3 and [p.plan_id for p in shown.plans] == [PLAN_2]
 
     def test_plan_detail(self, three, sessions):  # noqa: F811
         with sessions() as session:
-            view = queries.plan(session, Scope(), "prod", "plan-1", NOW, cap=1)
+            view = queries.plan(session, Scope(), "prod", PLAN_1, NOW, cap=1)
         assert [(g.action, g.total, len(g.resources)) for g in view.changes] == [
             ("replace", 1, 1),
             ("delete", 1, 1),
@@ -310,13 +330,13 @@ class TestQueries:
             ("import", 1, 1),
         ]
         assert view.truncated
-        assert [s.plan_id for s in view.siblings] == ["plan-2"]
+        assert [s.plan_id for s in view.siblings] == [PLAN_2]
         assert view.plan.siblings == 1 and view.apply is None
         assert view.base_lineage == "lineage-1"
 
     def test_a_failed_apply_shows_the_runs_error(self, three, sessions):  # noqa: F811
         with sessions() as session:
-            view = queries.plan(session, Scope(), "prod", "plan-0", NOW)
+            view = queries.plan(session, Scope(), "prod", PLAN_0, NOW)
         assert view.apply.status == "failed"
         assert view.apply.run_id == "run-apply"
         assert view.apply.error == "Error: limit exceeded"
@@ -325,13 +345,13 @@ class TestQueries:
 
     def test_local_modules_and_run(self, three, sessions):  # noqa: F811
         with sessions() as session:
-            view = queries.plan(session, Scope(), "prod", "plan-2", NOW)
+            view = queries.plan(session, Scope(), "prod", PLAN_2, NOW)
             assert queries.plan(session, Scope(), "prod", "nope", NOW) is None
             assert queries.plan_changes(session, Scope(), "prod", "nope") is None
-            row = session.get(db.Plan, ("prod", "plan-2"))
+            row = session.get(db.Plan, ("prod", PLAN_2))
             assert queries._plan_run(session, Scope(), row, None) == (None, None)
-            riskiest = queries.plan_changes(session, Scope(), "prod", "plan-1", 2)
-        assert view.local_modules and view.run.run_id == "run-plan-2"
+            riskiest = queries.plan_changes(session, Scope(), "prod", PLAN_1, 2)
+        assert view.local_modules and view.run.run_id == f"run-{PLAN_2}"
         assert [c.address for c in riskiest] == [
             "aws_nat_gateway.b",
             "aws_route.legacy",
@@ -341,11 +361,11 @@ class TestQueries:
         sandbox = Scope(resolver=GROUPS, allowed={"Sandbox"})
         with sessions() as session:
             assert (
-                queries.plan(session, Scope(stores=["dev"]), "prod", "plan-1", NOW)
+                queries.plan(session, Scope(stores=["dev"]), "prod", PLAN_1, NOW)
                 is None
             )
-            assert queries.plan(session, sandbox, "prod", "plan-1", NOW) is None
-            assert queries.plan_changes(session, sandbox, "prod", "plan-1") is None
+            assert queries.plan(session, sandbox, "prod", PLAN_1, NOW) is None
+            assert queries.plan_changes(session, sandbox, "prod", PLAN_1) is None
             assert queries.plans(session, sandbox, NOW, q="aws") == []
             shown = queries.plan_page(session, sandbox, NOW)
         assert (shown.total, shown.pending, shown.with_siblings) == (0, 0, 0)
@@ -353,24 +373,24 @@ class TestQueries:
     def test_run_ids_reused_in_other_deployments(self, three, sessions):  # noqa: F811
         world = three  # noqa: F811
         # the same run id in another deployment, newer and with local modules
-        other = record("run-plan-1", local=True, deployment="west")
+        other = record(f"run-{PLAN_1}", local=True, deployment="west")
         other.started_at = NOW - HOUR / 2
         put_record(world, other)
-        put_record(world, record("run-plan-1", definition="dns"))
+        put_record(world, record(f"run-{PLAN_1}", definition="dns"))
         world.reconcile()
         with sessions() as session:
-            view = queries.plan(session, Scope(), "prod", "plan-1", NOW)
+            view = queries.plan(session, Scope(), "prod", PLAN_1, NOW)
             rows = queries.plans(session, Scope(), NOW, local_modules=True)
         # the record with a part for this definition, in this deployment
         assert view.run.deployment == "east"
         assert not view.local_modules
-        assert [p.plan_id for p in rows] == ["plan-2"]
+        assert [p.plan_id for p in rows] == [PLAN_2]
 
     def test_over_ttl_and_expired(self, three, sessions):  # noqa: F811
         world = three  # noqa: F811
         world.add_plan(
             planned(
-                "plan-old",
+                PLAN_OLD,
                 definition="cdn",
                 created=NOW - 30 * HOUR,
                 plan_key="tf/east/cdn/terraform.tfplan",
@@ -378,7 +398,7 @@ class TestQueries:
         )
         world.add_plan(
             planned(
-                "plan-lapsed",
+                PLAN_LAPSED,
                 definition="edge",
                 expires_at=NOW - HOUR,
                 plan_key="tf/east/edge/terraform.tfplan",
@@ -390,13 +410,13 @@ class TestQueries:
             shown = queries.plan_page(
                 session, Scope(resolver=GROUPS), NOW, status="applied"
             )
-        assert sorted(p.plan_id for p in found) == ["plan-lapsed", "plan-old"]
+        assert sorted(p.plan_id for p in found) == [PLAN_LAPSED, PLAN_OLD]
         # the counts are over pending plans whatever the status filter
         assert (shown.total, shown.pending, shown.over_ttl) == (0, 5, 2)
 
     def test_siblings_of_a_plan_not_pending(self, three, sessions):  # noqa: F811
         with sessions() as session:
-            view = queries.plan(session, Scope(), "prod", "plan-0", NOW)
+            view = queries.plan(session, Scope(), "prod", PLAN_0, NOW)
         assert [s.siblings for s in view.siblings] == [1, 1]
 
     def test_definition_lists_every_pending_plan(self, three, sessions):  # noqa: F811
@@ -407,8 +427,8 @@ class TestQueries:
             view = queries.definition(session, Scope(), "network", NOW, 3600.0)
             fleet = queries.definition_healths(session, Scope(), NOW)
         (here,) = view.deployments
-        assert [p.plan_id for p in here.pending_plans] == ["plan-2", "plan-1"]
-        assert here.pending_plan.plan_id == "plan-2"
+        assert [p.plan_id for p in here.pending_plans] == [PLAN_2, PLAN_1]
+        assert here.pending_plan.plan_id == PLAN_2
         assert [c.address for c in here.preview] == [
             "aws_route_table.private",
             "aws_flow_log.vpc",
@@ -422,14 +442,14 @@ class TestScreens:
         page = client.get("/plans").text
         assert "+1 sibling" in page
         assert "with siblings" in page
-        assert 'href="/plans/prod/plan-1"' in page
-        assert 'hx-get="/plans/prod/plan-1/changes"' in page
-        assert "plan-0" not in page
-        assert "plan-0" in client.get("/plans?status=all").text
+        assert f'href="/plans/prod/{PLAN_1}"' in page
+        assert f'hx-get="/plans/prod/{PLAN_1}/changes"' in page
+        assert PLAN_0 not in page
+        assert PLAN_0 in client.get("/plans?status=all").text
         searched = client.get("/plans?q=route_table").text
-        assert "aws_route_table.private" in searched and "plan-3" not in searched
+        assert "aws_route_table.private" in searched and PLAN_3 not in searched
         assert 'href="/plans?siblings=true"' in page
-        assert "plan-3" not in client.get("/plans?siblings=true").text
+        assert PLAN_3 not in client.get("/plans?siblings=true").text
 
     def test_paging(self, three, client, monkeypatch):  # noqa: F811
         monkeypatch.setattr("tfworker_console.web.PLANS_PAGE_SIZE", 2)
@@ -439,18 +459,18 @@ class TestScreens:
         assert "Showing 3–3 of 3" in last
 
     def test_changes_fragment(self, three, client):  # noqa: F811
-        fragment = client.get("/plans/prod/plan-1/changes").text
+        fragment = client.get(f"/plans/prod/{PLAN_1}/changes").text
         assert "aws_nat_gateway.b" in fragment and "<html" not in fragment
         assert client.get("/plans/prod/nope/changes").status_code == 404
 
     def test_plan_page(self, three, client, monkeypatch):  # noqa: F811
         monkeypatch.setattr("tfworker_console.web.PLAN_GROUP_ROWS", 1)
-        page = client.get("/plans/prod/plan-1").text
+        page = client.get(f"/plans/prod/{PLAN_1}").text
         assert "What it changes" in page
         assert "aws_nat_gateway.b" in page
         assert "1 more not shown" in page
         assert "aws_s3_bucket.logs" not in page
-        assert "aws_s3_bucket.logs" in client.get("/plans/prod/plan-1?show=all").text
+        assert "aws_s3_bucket.logs" in client.get(f"/plans/prod/{PLAN_1}?show=all").text
         assert "Applying any one of them makes the others stale" in page
         assert 'name="back" value="plan"' in page
         assert client.get("/plans/prod/nope").status_code == 404
@@ -471,46 +491,46 @@ class TestScreens:
             )
         )
         world.reconcile()
-        page = client.get("/plans/prod/plan-1").text
+        page = client.get(f"/plans/prod/{PLAN_1}").text
         modules = page[page.index('id="modules-title"') : page.index("siblings-title")]
         assert "<code>git::https://example.com/vpc.git?ref=main</code>" in modules
         assert "abcdef0123" in modules and "local paths" in modules
         assert "aws_nat_gateway.b" not in modules
         assert "From the run" not in modules
-        body = client.get("/api/v1/plans/prod/plan-1").json()
+        body = client.get(f"/api/v1/plans/prod/{PLAN_1}").json()
         assert body["modules_from"] == "manifest" and body["local_modules"] is True
         assert [m["key"] for m in body["module_sources"]] == ["vpc", "dev"]
 
     def test_a_manifest_with_no_modules(self, world, client):  # noqa: F811
         world.add_plan(planned(module_sources=[]))
         world.reconcile()
-        page = client.get("/plans/prod/plan-1").text
+        page = client.get(f"/plans/prod/{PLAN_1}").text
         assert "The plan uses no modules." in page
 
     def test_older_manifests_take_modules_from_the_run(
         self, three, client  # noqa: F811
     ):
-        page = client.get("/plans/prod/plan-2").text
+        page = client.get(f"/plans/prod/{PLAN_2}").text
         modules = page[page.index('id="modules-title"') : page.index("siblings-title")]
         assert "From the run that made the plan" in modules
         assert "local paths" in modules
-        page = client.get("/plans/prod/plan-3").text
+        page = client.get(f"/plans/prod/{PLAN_3}").text
         modules = page[page.index('id="modules-title"') : page.index("siblings-title")]
         assert "Not recorded." in modules
 
     def test_failed_apply_on_the_plan_page(self, three, client):  # noqa: F811
-        page = client.get("/plans/prod/plan-0").text
+        page = client.get(f"/plans/prod/{PLAN_0}").text
         assert "apply failed" in page and "Error: limit exceeded" in page
         assert "Only a pending plan can be applied" in page
 
     def test_an_action_returns_to_the_plan(self, three, client):  # noqa: F811
         three.state()
-        done = client.post("/plans/prod/plan-1/recheck", data={"back": "plan"})
-        assert done.url.path == "/plans/prod/plan-1"
+        done = client.post(f"/plans/prod/{PLAN_1}/recheck", data={"back": "plan"})
+        assert done.url.path == f"/plans/prod/{PLAN_1}"
         page = done.text
         assert "still matches its state" in page
         assert "found the state unchanged" in page
-        back = client.post("/plans/prod/plan-1/recheck")
+        back = client.post(f"/plans/prod/{PLAN_1}/recheck")
         assert back.url.path == "/plans"
 
     def test_definition_and_fleet(self, three, client):  # noqa: F811
@@ -525,7 +545,7 @@ class TestScreens:
 
 class TestApi:
     def test_plan(self, three, client):  # noqa: F811
-        body = client.get("/api/v1/plans/prod/plan-1").json()
+        body = client.get(f"/api/v1/plans/prod/{PLAN_1}").json()
         assert body["plan"]["siblings"] == 1
         assert [g["action"] for g in body["changes"]] == [
             "replace",
@@ -539,15 +559,15 @@ class TestApi:
 
     def test_list_filters(self, three, client):  # noqa: F811
         rows = client.get("/api/v1/plans?q=nat_gateway&status=pending").json()
-        assert [r["plan_id"] for r in rows] == ["plan-1"]
+        assert [r["plan_id"] for r in rows] == [PLAN_1]
         assert rows[0]["matched"] == ["aws_nat_gateway.b"]
         rows = client.get("/api/v1/plans?siblings=true&deletes=true").json()
-        assert [r["plan_id"] for r in rows] == ["plan-1"]
+        assert [r["plan_id"] for r in rows] == [PLAN_1]
         rows = client.get("/api/v1/plans?local_modules=true&over_ttl=true").json()
         assert rows == []
 
 
-def output_only(plan_id="plan-9", definition="dns", **fields):
+def output_only(plan_id=PLAN_9, definition="dns", **fields):
     summary = ChangeSummary(
         outputs=[
             OutputChange(name="zone_id", actions=["update"]),
@@ -573,7 +593,7 @@ def outputs(three):  # noqa: F811
     from test_reconcile import put
 
     three.add_plan(output_only())
-    three.add_plan(output_only("plan-8", definition="cache"))
+    three.add_plan(output_only(PLAN_8, definition="cache"))
     for definition in ("cache", "dns"):
         put(three.s3, BUCKET, f"tf/east/{definition}/terraform.tfstate", "{}")
     three.reconcile()
@@ -583,17 +603,17 @@ def outputs(three):  # noqa: F811
 class TestOutputsOnly:
     def test_filter_and_count(self, outputs, sessions):  # noqa: F811
         shown = page(sessions, outputs_only=True)
-        assert sorted(p.plan_id for p in shown.plans) == ["plan-8", "plan-9"]
+        assert sorted(p.plan_id for p in shown.plans) == [PLAN_8, PLAN_9]
         assert all(p.outputs_only for p in shown.plans)
         assert shown.outputs_only == 2
         assert not any(p.outputs_only for p in page(sessions, deletes=True).plans)
 
     def test_plan_detail_lists_outputs(self, outputs, sessions):  # noqa: F811
         with sessions() as session:
-            view = queries.plan(session, Scope(), "prod", "plan-9", NOW)
-            preview = queries.plan_preview(session, Scope(), "prod", "plan-9")
+            view = queries.plan(session, Scope(), "prod", PLAN_9, NOW)
+            preview = queries.plan_preview(session, Scope(), "prod", PLAN_9)
             assert queries.plan_preview(session, Scope(), "prod", "nope") is None
-            mixed = queries.plan(session, Scope(), "prod", "plan-1", NOW)
+            mixed = queries.plan(session, Scope(), "prod", PLAN_1, NOW)
         assert view.plan.outputs_only and view.changes == []
         assert [(o.name, o.actions) for o in view.outputs] == [
             ("zone_id", ["update"]),
@@ -618,16 +638,16 @@ class TestOutputsOnly:
 
     def test_screens(self, outputs, client):  # noqa: F811
         listed = client.get("/plans?outputs_only=true").text
-        assert "plan-9" in listed and "plan-1" not in listed
+        assert PLAN_9 in listed and PLAN_1 not in listed
         assert "outputs only" in listed
         assert 'href="/plans?outputs_only=true"' in client.get("/plans").text
-        plan = client.get("/plans/prod/plan-9").text
+        plan = client.get(f"/plans/prod/{PLAN_9}").text
         assert "Outputs · 2" in plan and "output.zone_id" in plan
         assert "2 outputs" in plan
-        assert "output.old_name" in client.get("/plans/prod/plan-9/changes").text
+        assert "output.old_name" in client.get(f"/plans/prod/{PLAN_9}/changes").text
         rows = client.get("/api/v1/plans?outputs_only=true").json()
-        assert sorted(r["plan_id"] for r in rows) == ["plan-8", "plan-9"]
-        detail = client.get("/api/v1/plans/prod/plan-9").json()
+        assert sorted(r["plan_id"] for r in rows) == [PLAN_8, PLAN_9]
+        detail = client.get(f"/api/v1/plans/prod/{PLAN_9}").json()
         assert [o["name"] for o in detail["outputs"]] == ["zone_id", "old_name"]
 
     def test_fleet_split(self, outputs, client):  # noqa: F811
@@ -655,7 +675,7 @@ class TestOutputsOnlyEdges:
     def test_scope_hides_them(self, outputs, sessions):  # noqa: F811
         sandbox = Scope(resolver=GROUPS, allowed={"Sandbox"})
         with sessions() as session:
-            assert queries.plan_preview(session, sandbox, "prod", "plan-9") is None
+            assert queries.plan_preview(session, sandbox, "prod", PLAN_9) is None
             shown = queries.plan_page(session, sandbox, NOW, outputs_only=True)
             healths = queries.definition_healths(session, sandbox, NOW)
         assert (shown.total, shown.outputs_only) == (0, 0)
@@ -680,24 +700,24 @@ class TestOutputsOnlyEdges:
     def test_names_not_recorded(self, world, client):  # noqa: F811
         world.add_plan(
             manifest(
-                plan_id="old",
+                plan_id=OLD,
                 created=NOW - HOUR,
                 changes=ChangeSummary(),
-                plan_key="tf/east/network/old.tfplan",
+                plan_key=f"tf/east/network/{OLD}.tfplan",
             )
         )
         world.add_plan(
             manifest(
-                plan_id="counted",
+                plan_id=COUNTED,
                 created=NOW - HOUR,
                 changes=ChangeSummary(output_changes=2),
-                plan_key="tf/east/network/counted.tfplan",
+                plan_key=f"tf/east/network/{COUNTED}.tfplan",
             )
         )
         world.reconcile()
-        old = client.get("/plans/prod/old").text
+        old = client.get(f"/plans/prod/{OLD}").text
         assert "outputs only" in old and "did not record output changes" in old
-        counted = client.get("/plans/prod/counted").text
+        counted = client.get(f"/plans/prod/{COUNTED}").text
         assert "2 changed outputs; the worker" in counted
 
     def test_values_are_never_shown(self, world, client):  # noqa: F811
@@ -706,9 +726,9 @@ class TestOutputsOnlyEdges:
         body["changes"]["outputs"][0]["after"] = "s3cr3t-value"
         world.add_plan(PlanManifest.model_validate(body))
         world.reconcile()
-        page_text = client.get("/plans/prod/plan-9").text
+        page_text = client.get(f"/plans/prod/{PLAN_9}").text
         assert "output.zone_id" in page_text and "s3cr3t-value" not in page_text
-        assert "s3cr3t-value" not in client.get("/plans/prod/plan-9/changes").text
+        assert "s3cr3t-value" not in client.get(f"/plans/prod/{PLAN_9}/changes").text
 
     def test_fleet_paging_keeps_the_split(
         self, outputs, client, monkeypatch  # noqa: F811

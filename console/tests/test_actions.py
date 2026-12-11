@@ -12,6 +12,7 @@ from test_reconcile import sessions  # noqa: F401
 from test_reconcile import bucket, put
 from tfworker.backends.lock import WorkerLease
 from tfworker.report import BackendLocation, PlanManifest
+from tfworker.report.ulid import new_ulid
 from tfworker.util.plan_manifest import S3ManifestStore
 
 from tfworker_console import db
@@ -25,6 +26,32 @@ from tfworker_console.stores import StoreConfig
 
 NOW = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
 HOUR = timedelta(hours=1)
+
+
+def plan_id(n: int) -> str:
+    """A plan id made at NOW; ids sort by `n`."""
+    return new_ulid(int(NOW.timestamp() * 1000), n.to_bytes(10, "big"))
+
+
+PLAN_0 = plan_id(0)
+PLAN_1 = plan_id(1)
+PLAN_2 = plan_id(2)
+PLAN_3 = plan_id(3)
+PLAN_8 = plan_id(8)
+PLAN_9 = plan_id(9)
+PLAN_LAPSED = plan_id(20)
+PLAN_OLD = plan_id(21)
+OLD = plan_id(30)
+COUNTED = plan_id(31)
+QUIET = plan_id(40)
+EAST_CACHE = plan_id(50)
+EAST_DNS = plan_id(51)
+EAST_NET = plan_id(52)
+EAST_NET_2 = plan_id(53)
+SANDBOX = plan_id(54)
+WEST_2 = plan_id(55)
+WEST_NET = plan_id(56)
+WEST_OUT = plan_id(57)
 BUCKET = "state"
 STALE_AFTER = 2 * 3600.0
 
@@ -54,7 +81,7 @@ def state_key(deployment, definition="network"):
     return f"tf/{deployment}/{definition}/terraform.tfstate"
 
 
-def manifest(deployment="east", plan_id="plan-1", created=NOW - HOUR, **fields):
+def manifest(deployment="east", plan_id=PLAN_1, created=NOW - HOUR, **fields):
     values = dict(
         plan_id=plan_id,
         run_id="run-1",
@@ -137,7 +164,7 @@ class World:
     def read(self, key) -> PlanManifest:
         return self.plans().read(key)[0]
 
-    def row(self, plan_id="plan-1") -> db.Plan:
+    def row(self, plan_id=PLAN_1) -> db.Plan:
         with self.sessions() as session:
             return session.get(db.Plan, ("prod", plan_id))
 
@@ -168,7 +195,7 @@ class TestPlans:
         world.state()
         world.reconcile()
         result = world.actions().plan(
-            OPERATOR, "prod", "plan-1", "discard", NOW, "  superseded   by hand "
+            OPERATOR, "prod", PLAN_1, "discard", NOW, "  superseded   by hand "
         )
         assert (result.outcome, result.status) == ("done", "discarded")
         stored = world.read(key)
@@ -187,7 +214,7 @@ class TestPlans:
         )
         assert (entry.group_name, entry.target, entry.reason) == (
             "Production",
-            "plan-1",
+            PLAN_1,
             "superseded by hand",
         )
 
@@ -195,7 +222,7 @@ class TestPlans:
         world.add_plan(manifest())
         world.reconcile()
         refused(
-            lambda: world.actions().plan(OPERATOR, "prod", "plan-1", "discard", NOW),
+            lambda: world.actions().plan(OPERATOR, "prod", PLAN_1, "discard", NOW),
             400,
             "give a reason",
         )
@@ -206,7 +233,7 @@ class TestPlans:
         world.add_plan(manifest())
         world.state()
         world.reconcile()
-        result = world.actions().plan(OPERATOR, "prod", "plan-1", "recheck", NOW)
+        result = world.actions().plan(OPERATOR, "prod", PLAN_1, "recheck", NOW)
         assert (result.outcome, result.status) == ("unchanged", "pending")
         assert world.audit()[0].outcome == "unchanged"
 
@@ -221,7 +248,7 @@ class TestPlans:
         key = world.add_plan(manifest())
         world.state(lineage=lineage, serial=serial)
         world.reconcile()
-        result = world.actions().plan(OPERATOR, "prod", "plan-1", "recheck", NOW)
+        result = world.actions().plan(OPERATOR, "prod", PLAN_1, "recheck", NOW)
         assert (result.outcome, result.status) == ("done", "stale")
         assert why in world.read(key).history[-1].reason
         assert world.row().status == "stale"
@@ -242,19 +269,19 @@ class TestPlans:
                 return {**real.head_object(**kwargs), "VersionId": version}
 
         mocked._client_for = lambda store: Versioned()
-        result = mocked.plan(OPERATOR, "prod", "plan-1", "recheck", NOW)
+        result = mocked.plan(OPERATOR, "prod", PLAN_1, "recheck", NOW)
         assert result.outcome == "unchanged"
 
     def test_recheck_without_a_state(self, world):
         world.add_plan(manifest())
-        world.add_plan(manifest(plan_id="plan-2", base_lineage=None, base_serial=None))
+        world.add_plan(manifest(plan_id=PLAN_2, base_lineage=None, base_serial=None))
         world.reconcile()
         actions = world.actions()
-        gone = actions.plan(OPERATOR, "prod", "plan-1", "recheck", NOW)
+        gone = actions.plan(OPERATOR, "prod", PLAN_1, "recheck", NOW)
         assert (gone.status, gone.outcome) == ("stale", "done")
         assert "no longer exists" in gone.message
         # a plan made before there was any state still applies to an empty one
-        fresh = actions.plan(OPERATOR, "prod", "plan-2", "recheck", NOW)
+        fresh = actions.plan(OPERATOR, "prod", PLAN_2, "recheck", NOW)
         assert fresh.outcome == "unchanged"
 
     def test_recheck_reads_only_the_definitions_own_state(self, world):
@@ -264,19 +291,19 @@ class TestPlans:
         other = "tf/prod/network/terraform.tfstate"
         world.add_plan(
             manifest(
-                plan_id="plan-2",
+                plan_id=PLAN_2,
                 state=BackendLocation(backend="s3", state_key=other),
             )
         )
         elsewhere = BackendLocation(
             backend="s3", bucket="other", state_key=state_key("east")
         )
-        world.add_plan(manifest(plan_id="plan-3", state=elsewhere))
+        world.add_plan(manifest(plan_id=PLAN_3, state=elsewhere))
         world.reconcile()
         actions = world.actions()
-        result = actions.plan(OPERATOR, "prod", "plan-1", "recheck", NOW)
+        result = actions.plan(OPERATOR, "prod", PLAN_1, "recheck", NOW)
         assert result.outcome == "unchanged"
-        for plan_id in ("plan-2", "plan-3"):
+        for plan_id in (PLAN_2, PLAN_3):
             refused(
                 lambda: actions.plan(OPERATOR, "prod", plan_id, "recheck", NOW),
                 409,
@@ -295,7 +322,7 @@ class TestPlans:
     def test_a_forged_plan_key_is_never_deleted(self, world, plan_key):
         world.add_plan(manifest(plan_key=plan_key))
         world.reconcile()
-        result = world.actions().plan(OPERATOR, "prod", "plan-1", "discard", NOW, "x")
+        result = world.actions().plan(OPERATOR, "prod", PLAN_1, "discard", NOW, "x")
         assert result.status == "discarded"
         assert "was left alone" in result.message
         assert world.exists(plan_key)
@@ -303,7 +330,7 @@ class TestPlans:
     def test_recheck_of_an_expired_plan_expires_it(self, world):
         world.add_plan(manifest(expires_at=NOW - HOUR))
         world.reconcile()
-        result = world.actions().plan(OPERATOR, "prod", "plan-1", "recheck", NOW)
+        result = world.actions().plan(OPERATOR, "prod", PLAN_1, "recheck", NOW)
         assert result.status == "expired"
 
     @pytest.mark.parametrize("body", ["not json", "[1]"])
@@ -312,7 +339,7 @@ class TestPlans:
         put(world.s3, BUCKET, state_key("east"), body)
         world.reconcile()
         refused(
-            lambda: world.actions().plan(OPERATOR, "prod", "plan-1", "recheck", NOW),
+            lambda: world.actions().plan(OPERATOR, "prod", PLAN_1, "recheck", NOW),
             502,
             "could not be changed",
         )
@@ -321,29 +348,29 @@ class TestPlans:
     def test_expire_past_the_group_ttl(self, world):
         world.add_plan(manifest(created=NOW - 25 * HOUR))
         world.reconcile()
-        result = world.actions().plan(OPERATOR, "prod", "plan-1", "expire", NOW)
+        result = world.actions().plan(OPERATOR, "prod", PLAN_1, "expire", NOW)
         assert result.status == "expired"
         assert "older than the Production plan TTL" in result.message
 
     def test_expire_past_its_own_expiry_with_a_reason(self, world):
         key = world.add_plan(manifest(expires_at=NOW - HOUR))
         world.reconcile()
-        world.actions().plan(OPERATOR, "prod", "plan-1", "expire", NOW, "cleanup")
+        world.actions().plan(OPERATOR, "prod", PLAN_1, "expire", NOW, "cleanup")
         assert world.read(key).history[-1].reason == "console: expired by olga: cleanup"
 
     def test_expire_refuses_a_plan_within_its_ttl(self, world):
         world.add_plan(manifest(deployment="sandbox-ana", created=NOW - 25 * HOUR))
-        world.add_plan(manifest(plan_id="plan-2"))
+        world.add_plan(manifest(plan_id=PLAN_2))
         world.reconcile()
         actions = world.actions()
         # Sandbox has no plan TTL
         refused(
-            lambda: actions.plan(OPERATOR, "prod", "plan-1", "expire", NOW),
+            lambda: actions.plan(OPERATOR, "prod", PLAN_1, "expire", NOW),
             409,
             "discard it instead",
         )
         refused(
-            lambda: actions.plan(OPERATOR, "prod", "plan-2", "expire", NOW),
+            lambda: actions.plan(OPERATOR, "prod", PLAN_2, "expire", NOW),
             409,
             "discard it instead",
         )
@@ -355,9 +382,7 @@ class TestPlans:
         plans = world.plans()
         plans.write(key, world.read(key).moved("applying", at=NOW))
         refused(
-            lambda: world.actions().plan(
-                OPERATOR, "prod", "plan-1", "discard", NOW, "x"
-            ),
+            lambda: world.actions().plan(OPERATOR, "prod", PLAN_1, "discard", NOW, "x"),
             409,
             "the plan is applying, not pending",
         )
@@ -369,9 +394,7 @@ class TestPlans:
         world.reconcile()
         mocker.patch("tfworker_console.actions.move", return_value=None)
         refused(
-            lambda: world.actions().plan(
-                OPERATOR, "prod", "plan-1", "discard", NOW, "x"
-            ),
+            lambda: world.actions().plan(OPERATOR, "prod", PLAN_1, "discard", NOW, "x"),
             409,
             "changed while acting",
         )
@@ -381,30 +404,30 @@ class TestPlans:
         world.reconcile()
         world.s3.delete_object(Bucket=BUCKET, Key=key)
         refused(
-            lambda: world.actions().plan(OPERATOR, "prod", "plan-1", "recheck", NOW),
+            lambda: world.actions().plan(OPERATOR, "prod", PLAN_1, "recheck", NOW),
             409,
             "gone or unreadable",
         )
 
     def test_roles(self, world):
         world.add_plan(manifest())
-        world.add_plan(manifest(deployment="sandbox-ana", plan_id="plan-2"))
+        world.add_plan(manifest(deployment="sandbox-ana", plan_id=PLAN_2))
         world.reconcile()
         actions = world.actions()
         denied = refused(
-            lambda: actions.plan(VIEWER, "prod", "plan-1", "recheck", NOW),
+            lambda: actions.plan(VIEWER, "prod", PLAN_1, "recheck", NOW),
             403,
             "operator role on Production",
         )
         assert denied.outcome == "forbidden"
         # a plan in a group the caller can't see is not found, and not audited
         refused(
-            lambda: actions.plan(SANDBOX_OPERATOR, "prod", "plan-1", "recheck", NOW),
+            lambda: actions.plan(SANDBOX_OPERATOR, "prod", PLAN_1, "recheck", NOW),
             404,
-            "no plan plan-1",
+            f"no plan {PLAN_1}",
         )
         assert [e.outcome for e in world.audit()] == ["forbidden"]
-        result = actions.plan(SANDBOX_OPERATOR, "prod", "plan-2", "recheck", NOW)
+        result = actions.plan(SANDBOX_OPERATOR, "prod", PLAN_2, "recheck", NOW)
         assert result.status == "stale"
 
     def test_unknown_plans_and_actions(self, world):
@@ -417,7 +440,7 @@ class TestPlans:
         world.reconcile()
         actions = Actions({}, world.sessions, GROUPS, STALE_AFTER)
         refused(
-            lambda: actions.plan(ADMIN, "prod", "plan-1", "recheck", NOW),
+            lambda: actions.plan(ADMIN, "prod", PLAN_1, "recheck", NOW),
             409,
             "not configured",
         )
@@ -604,11 +627,11 @@ class TestApi:
         world.add_plan(manifest())
         world.state(serial=4)
         world.reconcile()
-        response = client.post("/api/v1/plans/prod/plan-1/recheck")
+        response = client.post(f"/api/v1/plans/prod/{PLAN_1}/recheck")
         assert response.status_code == 200
         assert response.json()["status"] == "stale"
         again = client.post(
-            "/api/v1/plans/prod/plan-1/discard", json={"reason": "again"}
+            f"/api/v1/plans/prod/{PLAN_1}/discard", json={"reason": "again"}
         )
         assert again.status_code == 409
         assert "not pending" in again.json()["detail"]
@@ -651,9 +674,9 @@ class TestScreens:
         world.reconcile()
         page = client.get("/plans").text
         for action in ("recheck", "expire", "discard"):
-            assert f'action="/plans/prod/plan-1/{action}"' in page
+            assert f'action="/plans/prod/{PLAN_1}/{action}"' in page
         done = client.post(
-            "/plans/prod/plan-1/expire?group=Production", follow_redirects=False
+            f"/plans/prod/{PLAN_1}/expire?group=Production", follow_redirects=False
         )
         # back to the screen, keeping the scope, so a reload doesn't repeat it
         assert done.status_code == 303
@@ -662,7 +685,7 @@ class TestScreens:
         assert 'class="notice ok"' in page and "now expired" in page
         # the notice shows once
         assert "notice" not in client.get("/plans").text.split("<main>")[1]
-        refused = client.post("/plans/prod/plan-1/discard", data={"reason": "x"})
+        refused = client.post(f"/plans/prod/{PLAN_1}/discard", data={"reason": "x"})
         assert refused.url.path == "/plans"
         assert 'class="notice bad"' in refused.text
         audit = client.get("/audit").text
@@ -745,7 +768,7 @@ def test_access_denied_fails_and_is_audited(world, method, match):
 
     def call():
         if match == "recheck":
-            return actions.plan(OPERATOR, "prod", "plan-1", "recheck", NOW)
+            return actions.plan(OPERATOR, "prod", PLAN_1, "recheck", NOW)
         return actions.force_unlock(
             ADMIN, "prod", "east", "network", "lock-1", "network", NOW
         )
@@ -757,7 +780,7 @@ def test_access_denied_fails_and_is_audited(world, method, match):
 def test_audit_scope(world, client):
     world.add_plan(manifest())
     world.reconcile()
-    client.post("/api/v1/plans/prod/plan-1/recheck")
+    client.post(f"/api/v1/plans/prod/{PLAN_1}/recheck")
     assert len(client.get("/api/v1/audit?store=prod&deployment=east").json()) == 1
     assert client.get("/api/v1/audit?deployment=west").json() == []
     assert client.get("/api/v1/audit?store=dev").json() == []
@@ -829,9 +852,7 @@ class TestRobustness:
             "tfworker_console.actions.move", side_effect=RuntimeError("surprise")
         )
         refused(
-            lambda: world.actions().plan(
-                OPERATOR, "prod", "plan-1", "discard", NOW, "x"
-            ),
+            lambda: world.actions().plan(OPERATOR, "prod", PLAN_1, "discard", NOW, "x"),
             502,
             "RuntimeError",
         )
@@ -849,7 +870,7 @@ class TestRobustness:
             return real(*args)
 
         mocker.patch.object(actions, "_plan", side_effect=spy)
-        actions.plan(OPERATOR, "prod", "plan-1", "discard", NOW, "x")
+        actions.plan(OPERATOR, "prod", PLAN_1, "discard", NOW, "x")
         assert seen == [["started"]]
         assert [entry.outcome for entry in world.audit()] == ["done"]
 
@@ -871,7 +892,7 @@ class TestRobustness:
             return real()
 
         actions.sessions = flaky
-        result = actions.plan(OPERATOR, "prod", "plan-1", "discard", NOW, "x")
+        result = actions.plan(OPERATOR, "prod", PLAN_1, "discard", NOW, "x")
         assert result.outcome == "done"
         calls["n"] = 0
         result = actions.force_unlock(
