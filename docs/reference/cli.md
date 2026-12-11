@@ -123,6 +123,7 @@ worker plans gc [OPTIONS] DEPLOYMENT
 | `--discard-unconfigured` |  |  | Discard plans for definitions missing from the configuration, even when their state exists |
 | `--dry-run` |  |  | Report what would be retired, change nothing |
 | `--json` |  |  | Print the result as JSON |
+| `--json-older-than` |  |  | Also delete the plan JSON (s3 handler plan_json) of plans that can no longer be applied, once older than this (such as 30d) |
 
 ### worker plans list
 

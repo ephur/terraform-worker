@@ -2,6 +2,7 @@
 
 ## Features
 - The s3 handler's `plan_json` option uploads the resource and output changes of each plan saved in the backend as JSON, at `<prefix>/_tfworker/plan-json/<definition>/<plan_id>.json.gz`, for the console's full plan view (#397). Values terraform marks sensitive are replaced with null before upload. The file outlives the plan, so an applied plan can still be read. Off by default. See "Saved plans and the apply gate" under "Run reporting".
+- `worker plans gc --json-older-than <age>` deletes that plan JSON once it is older than `<age>`, for plans that can no longer be applied and for JSON with no plan record (#397). The JSON of pending and applying plans is kept.
 
 # 2.1.0 (2026-12-07)
 

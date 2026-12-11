@@ -26,6 +26,7 @@ import tfworker.util.log as log
 from tfworker.exceptions import BackendError, ReportConflictError
 from tfworker.report import ChangeSummary, new_ulid
 from tfworker.report.events import PLAN_EVENT
+from tfworker.report.plan_json import PLAN_JSON_DIR
 from tfworker.report.plans import PlanManifest
 
 MANIFEST_SUFFIX = ".manifest.json"
@@ -323,6 +324,10 @@ class S3ManifestStore(ManifestStore):
             for key, modified in self._list(prefix, "plan records")
             if key.endswith(".json")
         ]
+
+    def plan_jsons(self) -> List[Tuple[str, datetime]]:
+        """The keys of every uploaded plan JSON, with when each was written."""
+        return self._list(f"{self._prefix}/{PLAN_JSON_DIR}/", "plan JSON")
 
     def _list(self, prefix: str, what: str) -> List[Tuple[str, datetime]]:
         try:

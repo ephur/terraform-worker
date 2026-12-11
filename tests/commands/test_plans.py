@@ -564,6 +564,102 @@ class TestStuckApplying:
         assert status_of(s3, key).status == "applying"
 
 
+class TestPrunePlanJson:
+    DAY = 86400.0
+
+    def put_json(self, s3, plan_id, definition="def"):
+        key = f"{PREFIX}/_tfworker/plan-json/{definition}/{plan_id}.json.gz"
+        s3.put_object(Bucket=BUCKET, Key=key, Body=b"{}")
+        return key
+
+    def gc(self, state, age=30 * DAY, later=40, dry_run=False, as_json=False):
+        cmd = command(state)
+        cmd._now = lambda: datetime.now(timezone.utc) + timedelta(days=later)
+        cmd.gc(dry_run, None, as_json, json_older_than=age)
+        return cmd
+
+    def test_deletes_old_json_of_finished_plans(self, env, capsys):
+        state, s3 = env
+        save(s3, "A", status="discarded")
+        save(s3, "B", status="stale", definition="other")
+        applied, stale = self.put_json(s3, "A"), self.put_json(s3, "B", "other")
+        self.gc(state)
+        assert not exists(s3, applied) and not exists(s3, stale)
+        out = capsys.readouterr().out
+        assert "deleted plan JSON of A (def, discarded)" in out
+
+    def test_keeps_live_plans_young_files_and_unreadable_records(self, env):
+        state, s3 = env
+        far = NOW + timedelta(days=400)
+        save(s3, "P", expires_at=far)
+        save(s3, "Q", status="applying", expires_at=far)
+        live = [self.put_json(s3, "P"), self.put_json(s3, "Q")]
+        s3.put_object(
+            Bucket=BUCKET, Key=f"{PREFIX}/_tfworker/plans/def/U.json", Body=b"nope"
+        )
+        unreadable = self.put_json(s3, "U")
+        s3.put_object(
+            Bucket=BUCKET, Key=f"{PREFIX}/_tfworker/plan-json/def/notes.txt", Body=b""
+        )
+        self.gc(state)
+        assert all(exists(s3, k) for k in live + [unreadable])
+        save(s3, "Y", status="discarded")
+        young = self.put_json(s3, "Y")
+        self.gc(state, later=0)
+        assert exists(s3, young)
+
+    def test_json_without_a_record_is_deleted(self, env):
+        state, s3 = env
+        key = self.put_json(s3, "GONE")
+        self.gc(state)
+        assert not exists(s3, key)
+
+    def test_dry_run_and_json_output(self, env, capsys):
+        state, s3 = env
+        save(s3, "A", status="discarded")
+        key = self.put_json(s3, "A")
+        self.gc(state, dry_run=True)
+        assert exists(s3, key)
+        assert "would delete plan JSON of A" in capsys.readouterr().out
+        with mock.patch.object(log, "info") as info:
+            self.gc(state, as_json=True)
+        assert json.loads(capsys.readouterr().out) == []
+        assert "deleted plan JSON of A" in info.call_args[0][0]
+
+    def test_errors_exit_non_zero(self, env):
+        state, s3 = env
+        save(s3, "A", status="discarded")
+        self.put_json(s3, "A")
+        self.put_json(s3, "B")
+        cmd = command(state)
+        cmd._now = lambda: datetime.now(timezone.utc) + timedelta(days=40)
+        real = cmd.store.read
+
+        def read(key):
+            if key.endswith("/B.json"):
+                raise BackendError("boom")
+            return real(key)
+
+        error = botocore.exceptions.ClientError(
+            {"Error": {"Code": "AccessDenied"}}, "DeleteObject"
+        )
+        with (
+            mock.patch.object(cmd.store, "read", side_effect=read),
+            mock.patch.object(cmd._client, "delete_object", side_effect=error),
+            pytest.raises(SystemExit),
+        ):
+            cmd.gc(False, None, False, json_older_than=self.DAY)
+
+    def test_a_listing_error_exits_non_zero(self, env):
+        state, _ = env
+        cmd = command(state)
+        with (
+            mock.patch.object(cmd.store, "plan_jsons", side_effect=BackendError("x")),
+            pytest.raises(SystemExit),
+        ):
+            cmd.gc(False, None, False, json_older_than=self.DAY)
+
+
 class TestCli:
     @pytest.fixture
     def run(self, tmp_path):
@@ -599,12 +695,23 @@ class TestCli:
     def test_gc(self, run):
         result, cmd = run("gc", "dep", "--dry-run", "--applying-timeout", "6h")
         assert result.exit_code == 0, result.output
-        cmd.return_value.gc.assert_called_once_with(True, 21600.0, False, False, False)
+        cmd.return_value.gc.assert_called_once_with(
+            True, 21600.0, False, False, False, None
+        )
 
     def test_gc_flags(self, run):
         result, cmd = run("gc", "dep", "--all-records", "--discard-unconfigured")
         assert result.exit_code == 0, result.output
-        cmd.return_value.gc.assert_called_once_with(False, None, False, True, True)
+        cmd.return_value.gc.assert_called_once_with(
+            False, None, False, True, True, None
+        )
+
+    def test_gc_json_older_than(self, run):
+        result, cmd = run("gc", "dep", "--json-older-than", "30d")
+        assert result.exit_code == 0, result.output
+        cmd.return_value.gc.assert_called_once_with(
+            False, None, False, False, False, 30 * 86400.0
+        )
 
     def test_gc_rejects_a_zero_timeout(self, run):
         result, _ = run("gc", "dep", "--applying-timeout", "0")

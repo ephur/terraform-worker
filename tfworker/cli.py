@@ -249,6 +249,11 @@ def plans_discard(deployment: str, plan_ids, reason, definition):
     is_flag=True,
     help="Discard plans for definitions missing from the configuration, even when their state exists",
 )
+@click.option(
+    "--json-older-than",
+    callback=_duration,
+    help="Also delete the plan JSON (s3 handler plan_json) of plans that can no longer be applied, once older than this (such as 30d)",
+)
 @click.option("--json", "as_json", is_flag=True, help="Print the result as JSON")
 def plans_gc(
     deployment: str,
@@ -256,12 +261,18 @@ def plans_gc(
     applying_timeout,
     all_records,
     discard_unconfigured,
+    json_older_than,
     as_json,
 ):
     """Retire saved plans that are stale, expired or orphaned"""
     RootCommand(deployment=deployment)
     PlansCommand(deployment=deployment).gc(
-        dry_run, applying_timeout, as_json, all_records, discard_unconfigured
+        dry_run,
+        applying_timeout,
+        as_json,
+        all_records,
+        discard_unconfigured,
+        json_older_than,
     )
 
 

@@ -16,11 +16,14 @@ from tfworker.backends import Backends
 from tfworker.commands.base import BaseCommand
 from tfworker.exceptions import BackendError
 from tfworker.report import DefinitionStatus
+from tfworker.report.plan_json import PLAN_JSON_DIR, PLAN_JSON_SUFFIX
 from tfworker.report.plans import PlanManifest, PlanStatus
 from tfworker.util.plan_manifest import S3ManifestStore, move
 from tfworker.util.provenance import current_run_id
 
 PLAN_STATUSES = get_args(PlanStatus)
+# a plan's JSON is kept while the plan can still be applied
+LIVE_STATUSES = ("pending", "applying")
 
 
 class SweptPlan(BaseModel):
@@ -172,6 +175,7 @@ class PlansCommand(BaseCommand):
         as_json: bool,
         all_records: bool = False,
         discard_unconfigured: bool = False,
+        json_older_than: Optional[float] = None,
     ) -> None:
         """Retire pending plans that can no longer be applied."""
         now = self._now()
@@ -202,9 +206,57 @@ class PlansCommand(BaseCommand):
             click.echo(json.dumps([p.model_dump(mode="json") for p in swept], indent=2))
         else:
             self._report(swept, dry_run)
+        if json_older_than is not None:
+            errors += self._prune_plan_json(now, json_older_than, dry_run, as_json)
         if errors:
             log.error(f"{errors} saved plan(s) could not be checked or retired")
             self.ctx.exit(1)
+
+    def _prune_plan_json(
+        self, now: datetime, age: float, dry_run: bool, as_json: bool
+    ) -> int:
+        """
+        Delete the plan JSON of plans that can no longer be applied, or have
+        no record, once it is older than `age` seconds. Returns the errors.
+        """
+        cutoff = now - timedelta(seconds=age)
+        prefix = f"{self._prefix}/{PLAN_JSON_DIR}/"
+        try:
+            found = self.store.plan_jsons()
+        except BackendError as e:
+            log.error(str(e))
+            return 1
+        say = log.info if as_json else click.echo
+        verb = "would delete" if dry_run else "deleted"
+        errors = 0
+        for key, modified in found:
+            name = key[len(prefix) :]
+            if modified > cutoff or not name.endswith(PLAN_JSON_SUFFIX):
+                continue
+            definition, _, plan_id = name[: -len(PLAN_JSON_SUFFIX)].rpartition("/")
+            try:
+                record = self.store.read(self.store.record_key(definition, plan_id))
+            except BackendError as e:
+                log.warn(f"keeping plan JSON {key}: {e}")
+                errors += 1
+                continue
+            status = record[0].status if record and record[0] else None
+            if status in LIVE_STATUSES or (record and record[0] is None):
+                continue
+            if not dry_run:
+                try:
+                    self._client.delete_object(Bucket=self._bucket, Key=key)
+                except (
+                    botocore.exceptions.ClientError,
+                    botocore.exceptions.BotoCoreError,
+                ) as e:
+                    log.warn(f"unable to delete plan JSON {key}: {e}")
+                    errors += 1
+                    continue
+            say(
+                f"{verb} plan JSON of {plan_id} ({definition}, {status or 'no record'})"
+            )
+        return errors
 
     @staticmethod
     def _report(swept: List[SweptPlan], dry_run: bool) -> None:
