@@ -25,10 +25,12 @@ from tfworker_console.auth import (
     OIDCClient,
     Principal,
     RolesFile,
+    _provider_error,
     check_password,
     hash_password,
     load_roles,
     new_token,
+    pkce_pair,
     token_hash,
 )
 from tfworker_console.cli import main
@@ -514,6 +516,26 @@ class StubProvider:
         self.token_status = 200
         self.claims = {}
         self.jwks_fetches = 0
+        self.secret = "s3cret"
+
+    def client_auth_error(self, headers, form):
+        """Like Okta: one authentication method, with the right credentials."""
+        header = headers.get("authorization")
+        if header and "client_id" in form:
+            return {
+                "error": "invalid_request",
+                "error_description": "Cannot supply multiple client credentials.",
+            }
+        if header:
+            scheme, _, value = header.partition(" ")
+            try:
+                basic = base64.b64decode(value, validate=True).decode()
+            except ValueError:
+                basic = None
+            ok = scheme == "Basic" and basic == f"{CLIENT_ID}:{self.secret}"
+        else:
+            ok = self.secret is None and form.get("client_id") == CLIENT_ID
+        return None if ok else {"error": "invalid_client"}
 
     def jwks(self):
         jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(self.key.public_key()))
@@ -561,6 +583,9 @@ class StubProvider:
             return httpx.Response(200, json=self.jwks())
         if path == "/token":
             form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+            refused = self.client_auth_error(request.headers, form)
+            if refused:
+                return httpx.Response(401, json=refused)
             params = self.codes.pop(form["code"], None)
             if params is None or self.token_status != 200:
                 return httpx.Response(self.token_status if params else 400)
@@ -842,6 +867,74 @@ class TestSSO:
         )
         with pytest.raises(AuthError, match="no ID token"):
             client.exchange("c", "v", "r", "n")
+
+    def test_a_public_client_sends_its_id_in_the_body(self, provider):
+        provider.secret = None
+        client = OIDCClient(
+            ISSUER,
+            CLIENT_ID,
+            None,
+            "openid",
+            http=lambda: httpx.Client(transport=httpx.MockTransport(provider.handler)),
+            clock=NOW.timestamp,
+        )
+        verifier, challenge = pkce_pair()
+        provider.codes["c"] = {
+            "nonce": "n",
+            "redirect_uri": "r",
+            "code_challenge": challenge,
+        }
+        assert client.exchange("c", verifier, "r", "n")["sub"]
+
+    def test_a_refused_token_request_logs_the_provider_error(
+        self, sso, provider, caplog
+    ):
+        provider.secret = "rotated"
+        start = sso.get("/login/sso", follow_redirects=False)
+        code, state = provider.authorize(start.headers["location"])
+        refused = sso.get(f"/auth/callback?code={code}&state={state}")
+        assert refused.status_code == 401 and "refused the sign-in" in refused.text
+        assert "HTTP 401 invalid_client" in caplog.text
+        basic = base64.b64encode(f"{CLIENT_ID}:s3cret".encode()).decode()
+        for leaked in ("s3cret", basic, code):
+            assert leaked not in caplog.text
+
+    def test_a_non_basic_authorization_header_is_an_invalid_client(self, provider):
+        for header in ("Bearer abc", "Basic not-base64!", "Basic"):
+            assert provider.client_auth_error({"authorization": header}, {}) == {
+                "error": "invalid_client"
+            }
+
+    @pytest.mark.parametrize(
+        "response, logged",
+        [
+            (
+                httpx.Response(
+                    400, json={"error": "invalid_grant", "error_description": "used"}
+                ),
+                "invalid_grant: used",
+            ),
+            (httpx.Response(400, json={"error": "invalid_client"}), "invalid_client"),
+            (
+                httpx.Response(400, json={"error_description": "no code"}),
+                "(no error): no code",
+            ),
+            (httpx.Response(400, text="<html>"), "(no JSON error)"),
+            (httpx.Response(400, json=["invalid_grant"]), "(no JSON error)"),
+            (
+                httpx.Response(400, json={"error": "x\r\nforged\x1b[0m"}),
+                "xforged[0m",
+            ),
+            (
+                httpx.Response(
+                    400, json={"error": "e" * 200, "error_description": "d" * 900}
+                ),
+                "e" * 100 + ": " + "d" * 500,
+            ),
+        ],
+    )
+    def test_provider_error(self, response, logged):
+        assert _provider_error(response) == logged
 
     def test_break_glass_only_while_sso_is_enforced(
         self, engine, sessions, files  # noqa: F811
