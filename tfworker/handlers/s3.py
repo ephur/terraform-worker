@@ -9,12 +9,14 @@ from zipfile import ZipFile
 import boto3
 import botocore
 import click
+from pydantic import Field
 
 import tfworker.util.log as log
 from tfworker.backends import Backends
 from tfworker.custom_types.terraform import TerraformAction, TerraformStage
 from tfworker.exceptions import BackendError, HandlerError, PlanRefusedError
 from tfworker.report import BackendLocation, new_ulid
+from tfworker.report.plan_json import encode, redact
 from tfworker.report.plans import PlanManifest
 from tfworker.util.duration import parse_duration
 from tfworker.util.plan_manifest import (
@@ -55,6 +57,15 @@ class _Slot:
         return self.key is not None and self.manifest is None
 
 
+class S3Config(BaseConfig):
+    plan_json: bool = Field(
+        False,
+        description="Also upload the resource and output changes of each plan saved "
+        "in the backend as JSON, with the values terraform marks sensitive removed, "
+        "for the console's full plan view.",
+    )
+
+
 @HandlerRegistry.register("s3", always=True)
 class S3Handler(BaseHandler):
     """
@@ -68,7 +79,7 @@ class S3Handler(BaseHandler):
     """
 
     actions = [TerraformAction.PLAN, TerraformAction.APPLY, TerraformAction.DESTROY]
-    config_model = BaseConfig
+    config_model = S3Config
     _ready = False
     default_priority = {
         TerraformAction.PLAN: 10,
@@ -76,7 +87,8 @@ class S3Handler(BaseHandler):
         TerraformAction.DESTROY: 10,
     }
 
-    def __init__(self, _: BaseConfig = None):
+    def __init__(self, config: Optional[S3Config] = None):
+        self.config = config if isinstance(config, S3Config) else S3Config()
         # defer properties until they are loaded
 
         self._bucket = None
@@ -416,6 +428,8 @@ class S3Handler(BaseHandler):
                 )
                 key = self._write_manifest(manifest)
                 self._upload_log(logfile, manifest)
+                if self.config.plan_json:
+                    self._upload_plan_json(planfile, manifest)
                 pointer = self.slot_key(name)
                 try:
                     self.store.point(pointer, key)
@@ -487,6 +501,19 @@ class S3Handler(BaseHandler):
             raise HandlerError(f"Error writing plan manifest: {e}")
         log.debug(f"plan manifest written for {manifest.plan_key}: {key}")
         return key
+
+    def _upload_plan_json(self, planfile: Path, manifest: PlanManifest) -> None:
+        """Keep the plan's redacted JSON beside its record, if it can be."""
+        key = self.store.json_key(manifest.definition, manifest.plan_id)
+        try:
+            # the file holds terraform's stderr after the JSON, when it wrote any
+            text = planfile.with_suffix(".tfplan.json").read_text().lstrip()
+            plan, _ = json.JSONDecoder().raw_decode(text)
+            self.store.put(key, encode(redact(plan)), "application/gzip")
+        except Exception as e:
+            log.warn(f"unable to upload the plan JSON of {manifest.definition}: {e}")
+            return
+        log.debug(f"plan JSON uploaded: s3://{self.bucket}/{key}")
 
     def _upload_log(self, logfile: Path, manifest: PlanManifest) -> None:
         """Keep terraform's plan output beside the plan record, if it can be."""
