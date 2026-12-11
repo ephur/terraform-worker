@@ -57,7 +57,7 @@ def test_replace_with_forced_unknown_and_sensitive():
         )
     )
     assert change.action == "replace"
-    assert change.why == "delete, create · 4 attributes · because `ami` forces it"
+    assert change.why == "delete, create · 3 attributes · because `ami` forces it"
     assert text(change) == [
         'chg ami  = "a1" → "a2"[forces replacement]',
         'chg id   = "i-1" → (known after apply)',
@@ -156,8 +156,22 @@ def test_lists_that_change_length_show_removed_and_added_elements():
 
 
 def test_a_value_that_changes_type():
-    change = one(resource(["update"], before={"v": {"a": 1}}, after={"v": "s"}))
-    assert text(change) == ['chg v = {"a": 1} → "s"']
+    change = one(
+        resource(
+            ["update"],
+            before={"v": {"a": 1, "pw": None}},
+            after={"v": "s"},
+            before_sensitive={"v": {"pw": True}},
+            replace_paths=[["v"]],
+        )
+    )
+    assert text(change) == [
+        "del v = {",
+        "del     a  = 1",
+        "del     pw = (sensitive value)",
+        "del }",
+        'add v = "s"[forces replacement]',
+    ]
 
 
 def test_unchanged_sensitive_list_elements():
@@ -171,11 +185,12 @@ def test_unchanged_sensitive_list_elements():
         )
     )
     assert text(change) == [
-        "chg l = [",
+        "sens l = [",
         "sens     (sensitive value)",
         "ctx     # 1 unchanged element hidden",
         "ctx ]",
     ]
+    assert change.why == "update · 0 attributes"
 
 
 def test_outputs():
@@ -248,7 +263,7 @@ def test_groups_reasons_and_skipped_changes():
     whys = {c.address: c.why for c in plan.resources}
     assert whys["r"] == "read · a dependency has changes"
     assert whys["x"] == "delete · something_new"
-    assert whys["i"] == "import"
+    assert whys["i"] == "import i"
     assert build({}).resources == [] and build({}).outputs == []
 
 
@@ -256,9 +271,274 @@ def test_long_changes_are_cut(monkeypatch):
     monkeypatch.setattr(fullplan, "MAX_LINES", 3)
     change = one(resource(["create"], after={f"k{i}": i for i in range(5)}))
     assert len(change.lines) == 3
-    assert change.cut == 2
+    assert change.cut is True
 
 
 def test_a_mask_over_the_whole_resource():
     change = one(resource(["create"], after={"a": None}, after_sensitive=True))
     assert text(change) == ["add a = (sensitive value)"]
+
+
+def lines_of(before, after, all_attributes=False, **masks):
+    return text(one(resource(["update"], before, after, **masks), all_attributes))
+
+
+@pytest.mark.parametrize(
+    "before, after, expected",
+    [
+        (["a"], ["a", "a"], ['add     "a"', "ctx     # 1 unchanged element hidden"]),
+        (
+            ["a", "b"],
+            ["b", "a", "a"],
+            [
+                'add     "b"',
+                'chg     "b" → "a"',
+                "ctx     # 1 unchanged element hidden",
+            ],
+        ),
+        (
+            ["a", "c", "e"],
+            ["c", "e", "f"],
+            ['del     "a"', 'add     "f"', "ctx     # 2 unchanged elements hidden"],
+        ),
+        ([1], [True], ["chg     1 → true"]),
+    ],
+)
+def test_lists_diff_as_sequences(before, after, expected):
+    assert lines_of({"l": before}, {"l": after})[1:-1] == expected
+
+
+def test_numbers_and_booleans_differ():
+    assert lines_of({"v": 1, "w": 0}, {"v": True, "w": False}) == [
+        "chg v = 1 → true",
+        "chg w = 0 → false",
+    ]
+
+
+def test_nested_false_masks_match():
+    assert lines_of(
+        {"l": [["a"], ["b"]]},
+        {"l": [["a"], ["b"], ["c"]]},
+        after_unknown={"l": [[False], [False], [False]]},
+    ) == [
+        "chg l = [",
+        "add     [",
+        'add         "c"',
+        "add     ]",
+        "ctx     # 2 unchanged elements hidden",
+        "ctx ]",
+    ]
+
+
+def test_masked_elements_never_match():
+    assert lines_of(
+        {"l": [{"n": "x", "pw": None}]},
+        {"l": [{"n": "x", "pw": None}, {"n": "y", "pw": None}]},
+        before_sensitive={"l": [{"pw": True}]},
+        after_sensitive={"l": [{"pw": True}, {"pw": True}]},
+    ) == [
+        "chg l = [",
+        "del     {",
+        'del         n  = "x"',
+        "del         pw = (sensitive value)",
+        "del     }",
+        "add     {",
+        'add         n  = "x"',
+        "add         pw = (sensitive value)",
+        "add     }",
+        "add     {",
+        'add         n  = "y"',
+        "add         pw = (sensitive value)",
+        "add     }",
+        "ctx ]",
+    ]
+
+
+def test_null_to_a_container_keeps_its_masks():
+    assert lines_of(
+        {"m": None},
+        {"m": {"a": 1, "pw": None}},
+        after_unknown={"m": {"id": True}},
+        after_sensitive={"m": {"pw": True}},
+        replace_paths=[["m", "a"]],
+    ) == [
+        "add m = {",
+        "add     a  = 1[forces replacement]",
+        "add     id = (known after apply)",
+        "add     pw = (sensitive value)",
+        "add }",
+    ]
+
+
+def test_an_unknown_container_masks_its_old_value():
+    assert lines_of(
+        {"m": {"a": 1, "pw": None}},
+        {},
+        before_sensitive={"m": {"pw": True}},
+        after_unknown={"m": True},
+    ) == ['chg m = {"a": 1, "pw": (sensitive value)} → (known after apply)']
+
+
+def test_sensitivity_on_one_side():
+    assert lines_of(
+        {"u": None, "v": "x"},
+        {"u": "x", "v": None},
+        before_sensitive={"u": True},
+        after_sensitive={"v": True},
+    ) == [
+        'chg u = (sensitive value) → "x"',
+        'chg v = "x" → (sensitive value)',
+    ]
+
+
+def test_a_nested_unknown_under_a_missing_key():
+    assert text(
+        one(resource(["create"], after={}, after_unknown={"m": {"x": True}}))
+    ) == [
+        "add m = {",
+        "add     x = (known after apply)",
+        "add }",
+    ]
+
+
+def test_all_attributes_with_a_longer_list():
+    assert lines_of({"l": [1, 2]}, {"l": [1, 2, 3]}, all_attributes=True) == [
+        "chg l = [",
+        "ctx     1",
+        "ctx     2",
+        "add     3",
+        "ctx ]",
+    ]
+
+
+def test_nulls_are_not_counted_as_unchanged():
+    change = one(
+        resource(["update"], {"a": 1, "n": None, "m": None}, {"a": 2, "n": None})
+    )
+    assert change.hidden == 0
+
+
+def test_unchanged_masked_values_count_as_unchanged():
+    change = one(
+        resource(
+            ["update"],
+            {"m": {"a": 1}},
+            {"m": {"a": 1}},
+            after_unknown={"m": {"a": False}},
+        )
+    )
+    assert change.hidden == 1
+
+
+def test_deep_values_are_shown_on_one_line(monkeypatch):
+    monkeypatch.setattr(fullplan, "MAX_DEPTH", 2)
+    deep = {"a": {"b": {"c": 1}}}
+    assert lines_of({"v": deep}, {"v": {"a": {"b": {"c": 2}}}}) == [
+        "chg v = {",
+        "chg     a = {",
+        'chg         b = {"c": 1} → {"c": 2}',
+        "ctx     }",
+        "ctx }",
+    ]
+    assert lines_of({"v": deep}, {"v": deep}, all_attributes=True)[2] == (
+        'ctx         b = {"c": 1}'
+    )
+
+
+def test_very_deep_values_render():
+    deep = after = 1
+    for _ in range(2000):
+        deep, after = [deep], [after]
+    change = one(resource(["update"], {"v": deep}, {"v": [after, 2]}))
+    assert change.lines and change.lines[-1].segments
+
+
+def test_a_value_that_cannot_be_rendered(monkeypatch):
+    monkeypatch.setattr(
+        fullplan, "_value", lambda value: (_ for _ in ()).throw(ValueError())
+    )
+    assert text(one(resource(["create"], after={"a": 1}))) == [
+        "ctx # could not be shown"
+    ]
+
+
+@pytest.mark.parametrize(
+    "actions, action, why",
+    [
+        (["forget"], "forget", "forget"),
+        (["create", "forget"], "replace", "create, forget · 1 attribute"),
+    ],
+)
+def test_forget(actions, action, why):
+    change = one(resource(actions, before={"a": 1}, after={"a": 2}))
+    assert (change.action, change.why) == (action, why)
+
+
+def test_imports_and_moves_are_named():
+    rc = resource(["update"], {"a": 1}, {"a": 2}, importing={"id": "i-1"})
+    rc["previous_address"] = "aws_thing.old"
+    assert one(rc).why == "update · 1 attribute · import i-1 · moved from aws_thing.old"
+    assert one(resource(["no-op"], importing={"id": None})).why == "import"
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        None,
+        [],
+        {"resource_changes": {"a": 1}, "output_changes": []},
+        {"resource_changes": [1, {"change": []}, {"change": {"actions": 5}}]},
+        {
+            "resource_changes": [
+                {
+                    "address": None,
+                    "action_reason": [],
+                    "change": {"actions": [1, "create"], "after": {}},
+                }
+            ]
+        },
+        {"output_changes": {"x": None, "y": {"actions": "update"}}},
+    ],
+)
+def test_malformed_plans(plan):
+    result = build(plan)
+    assert [c.address for c in result.resources] in ([], ["?"])
+    assert result.outputs == []
+
+
+def test_bad_replace_paths_are_ignored():
+    rc = resource(
+        ["update"], {"a": 1}, {"a": 2}, replace_paths=[[["x"]], "a", [{"k": 1}]]
+    )
+    assert text(one(rc)) == ["chg a = 1 → 2"]
+
+
+def test_big_lists_and_maps_are_quick():
+    import time
+
+    started = time.monotonic()
+    one(
+        resource(["update"], {"l": list(range(20000))}, {"l": list(range(20000)) + [1]})
+    )
+    one(
+        resource(
+            ["update"],
+            {f"k{i}": i for i in range(20000)},
+            {f"k{i}": i + 1 for i in range(20000)},
+        )
+    )
+    assert time.monotonic() - started < 2
+
+
+def test_a_forced_container_and_a_deep_unknown(monkeypatch):
+    monkeypatch.setattr(fullplan, "MAX_DEPTH", 1)
+    assert lines_of(
+        {"t": {"a": {"x": 1}}},
+        {"t": {"a": {"x": 2}}},
+        after_unknown={"t": {"a": {"y": True}}},
+        replace_paths=[["t"]],
+    ) == [
+        "chg t = {[forces replacement]",
+        'chg     a = {"x": 1} → {"x": 2, "y": (known after apply)}',
+        "ctx }",
+    ]
