@@ -42,21 +42,35 @@ class ConsoleGroup(click.Group):
     With JSON logs a usage error is a record too; text logs keep click's.
     """
 
-    def invoke(self, ctx):
+    def make_context(self, info_name, args, parent=None, **extra):
         try:
-            settings = logs.load_log_settings()
+            self.log_settings = logs.load_log_settings()
         except ConfigError as e:
             logs.configure()
             log.error(f"configuration: {e}")
-            ctx.exit(1)
-        ctx.obj = logs.configure(settings)
+            raise click.exceptions.Exit(1)
+        config = logs.configure(self.log_settings)
+        try:
+            ctx = super().make_context(info_name, args, parent, **extra)
+        except click.UsageError as e:
+            self._usage(e)
+        ctx.obj = config
+        return ctx
+
+    def _usage(self, error: click.UsageError) -> None:
+        # a group run without a command shows its help, which isn't an error
+        if self.log_settings.log_format != "json" or isinstance(
+            error, click.exceptions.NoArgsIsHelpError
+        ):
+            raise error
+        log.error(f"usage: {error.format_message()}")
+        raise click.exceptions.Exit(error.exit_code)
+
+    def invoke(self, ctx):
         try:
             return super().invoke(ctx)
         except click.UsageError as e:
-            if settings.log_format != "json":
-                raise
-            log.error(f"usage: {e.format_message()}")
-            ctx.exit(e.exit_code)
+            self._usage(e)
         except (click.ClickException, click.exceptions.Exit, click.Abort):
             raise
         except ConfigError as e:

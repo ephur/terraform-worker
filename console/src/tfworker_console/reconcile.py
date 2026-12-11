@@ -47,6 +47,9 @@ from .stores import StoreConfig, list_keys, list_segments
 
 log = logging.getLogger(__name__)
 
+# a summary's record keeps its line short enough for log collectors
+LOGGED_ERRORS = 10
+
 STATE_FILE = "terraform.tfstate"
 LOCK_SUFFIX = ".tflock"
 LEASE_SUFFIX = ".tfworker-lease."
@@ -91,15 +94,20 @@ class StoreSummary:
         self.database_errors += other.database_errors
 
     def log(self, logger: logging.Logger) -> None:
-        """One record, at WARN when the store had errors, with the counts as fields."""
+        """
+        One record, at WARN when the store had errors, with the counts and
+        the first errors as fields; each error was logged when it happened.
+        """
+        fields = asdict(self)
+        fields["errors"] = self.errors[:LOGGED_ERRORS]
+        fields["error_count"] = len(self.errors)
         logger.log(
-            logging.WARNING if self.errors or self.database_errors else logging.INFO,
+            logging.WARNING if self.errors else logging.INFO,
             f"reconciled {self.store}: {self.deployments} deployments, "
             f"{self.fetched} fetched, {self.discarded} discarded, "
-            f"{self.skipped} unchanged, {self.removed} removed, "
-            f"{self.locks} locks held, "
-            f"{len(self.errors) + self.database_errors} errors",
-            extra=asdict(self),
+            f"{self.skipped} skipped, {self.removed} removed, "
+            f"{self.locks} locks held, {len(self.errors)} errors",
+            extra=fields,
         )
 
 

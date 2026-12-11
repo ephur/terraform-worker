@@ -7,6 +7,7 @@ import time
 from unittest import mock
 
 import botocore.exceptions
+import click
 import pytest
 from click.testing import CliRunner
 from fastapi import APIRouter
@@ -352,6 +353,27 @@ class TestCli:
         assert result.exit_code == 2
         (line,) = result.output.strip().splitlines()
         assert "No such command" in json.loads(line)["message"]
+
+    def test_a_top_level_usage_error_is_one_record(self):
+        result = CliRunner().invoke(main, ["--nope", "reconcile"])
+        assert result.exit_code == 2
+        (line,) = result.output.strip().splitlines()
+        assert json.loads(line)["message"].startswith("usage: No such option")
+
+    @pytest.mark.parametrize("args", [[], ["db"]])
+    def test_a_group_without_a_command_shows_its_help(self, args):
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 2
+        assert "Usage:" in result.output
+
+    def test_a_click_error_stays_clicks(self, monkeypatch):
+        monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "sqlite://")
+        with mock.patch(
+            "tfworker_console.cli.upgrade", side_effect=click.ClickException("nope")
+        ):
+            result = CliRunner().invoke(main, ["db", "upgrade"])
+        assert result.exit_code == 1
+        assert "Error: nope" in result.output
 
     def test_a_usage_error_stays_clicks_with_text_logs(self, monkeypatch):
         monkeypatch.setenv("TFWORKER_CONSOLE_LOG_FORMAT", "text")

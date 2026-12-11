@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -24,7 +25,7 @@ from tfworker_console.aws import AwsSessions
 from tfworker_console.cli import main
 from tfworker_console.migrate import upgrade
 from tfworker_console.queries import Scope
-from tfworker_console.reconcile import Reconciler, classify
+from tfworker_console.reconcile import LOGGED_ERRORS, Reconciler, StoreSummary, classify
 from tfworker_console.scheduler import ReconcileScheduler
 from tfworker_console.stores import Credentials, StoreConfig, load_stores
 
@@ -998,7 +999,7 @@ class TestCli:
         assert summaries["prod"]["level"] == "INFO"
         assert summaries["prod"]["message"] == (
             "reconciled prod: 2 deployments, 6 fetched, 0 discarded, "
-            "0 unchanged, 0 removed, 0 locks held, 0 errors"
+            "0 skipped, 0 removed, 0 locks held, 0 errors"
         )
         assert "stores with errors, exiting 0: dev" in result.stderr
 
@@ -1027,6 +1028,8 @@ class TestCli:
         assert result.exit_code == 1
         (summary,) = _summaries(result)
         assert summary["database_errors"] == 1
+        assert summary["error_count"] == 1
+        assert summary["message"].endswith(", 1 errors")
 
     def test_configuration_errors_fail_without_failing_on_store_errors(
         self, env, tmp_path, monkeypatch
@@ -1053,6 +1056,20 @@ class TestScheduler:
         assert record.levelname == "ERROR" and "down" in record.getMessage()
         # not a failure of something outside the console, so it keeps its traceback
         assert record.exc_info
+
+    def test_each_store_is_one_record(self, mocker, caplog):
+        reconciler = mocker.Mock()
+        reconciler.reconcile_all.return_value = [
+            StoreSummary("prod", deployments=2, fetched=6),
+            StoreSummary("dev", errors=[f"key{i}: ValidationError" for i in range(20)]),
+        ]
+        caplog.set_level(logging.INFO, "tfworker_console")
+        ReconcileScheduler(reconciler, 1).run_once()
+        prod, dev = caplog.records
+        assert prod.levelname == "INFO" and prod.store == "prod"
+        assert (prod.deployments, prod.fetched, prod.error_count) == (2, 6, 0)
+        assert dev.levelname == "WARNING" and dev.getMessage().endswith(", 20 errors")
+        assert dev.error_count == 20 and len(dev.errors) == LOGGED_ERRORS
 
     def test_an_unreachable_database_is_one_line(self, mocker, caplog):
         reconciler = mocker.Mock()
