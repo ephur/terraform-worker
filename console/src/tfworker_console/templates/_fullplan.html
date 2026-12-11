@@ -1,0 +1,50 @@
+{% from "_plan.html" import symbol, label %}
+{% macro full_plan_toolbar(full, mode, attrs) %}
+<div class="toolbar" style="margin-top: 12px">
+  <div class="seg" role="group" aria-label="Plan view">
+    <a href="{{ link(request.url.path, mode='summary') }}"{% if mode != 'full' %} aria-current="true"{% endif %}>Summary</a>
+    {% if full.plan %}<a href="{{ link(request.url.path, mode='full', attrs=attrs) }}"{% if mode == 'full' %} aria-current="true"{% endif %}>Full plan</a>
+    {% else %}<span class="off" title="Full plan not kept">Full plan</span>{% endif %}
+  </div>
+  {% if mode == 'full' and full.plan %}
+  <label class="field" style="flex: 1 1 200px"><input id="rc-filter" type="search" placeholder="Filter addresses" aria-label="Filter resource addresses"
+    oninput="var q=this.value.toLowerCase();document.querySelectorAll('#full-plan details.rc').forEach(function(d){d.hidden=q&&d.dataset.address.toLowerCase().indexOf(q)<0})"></label>
+  <div class="seg" role="group" aria-label="Attributes">
+    <a href="{{ link(request.url.path, mode='full') }}"{% if attrs != 'all' %} aria-current="true"{% endif %}>Changed attributes</a>
+    <a href="{{ link(request.url.path, mode='full', attrs='all') }}"{% if attrs == 'all' %} aria-current="true"{% endif %}>All attributes</a>
+  </div>
+  {% endif %}
+</div>
+{% endmacro %}
+{% macro full_plan_missing(full) %}
+<p class="note">{% if full.state == 'too_large' %}The full plan isn't shown: its JSON is over this console's <span class="mono">full_plans</span> size limits.{% elif full.state == 'unreadable' %}The full plan isn't shown: the console can't read the JSON it kept.{% else %}The full plan isn't available, so the summary below comes from the plan's manifest.{% endif %}
+  {% if full.state == 'missing' %}<details style="margin-top: 6px"><summary style="cursor: pointer; color: var(--cyan)">Why a full plan can be missing</summary>
+  <span style="display: block; margin-top: 4px">The worker that made the plan is older, or <span class="mono">plan_json</span> is off in its s3 handler; the plan was saved before full plans were on for its group or store; <span class="mono">worker plans gc</span> removed the JSON before the console read it; or the console hasn't reconciled since.</span></details>{% endif %}</p>
+{% endmacro %}
+{% macro diff(c) %}
+<div class="diff">{% for l in c.lines %}<div class="d-{{ l.kind }}"><span class="g" aria-hidden="true">{{ {'add': '+', 'del': '-', 'chg': '~', 'sens': '?'}.get(l.kind, '') }}</span><span>{% for cls, t in l.segments %}{% if cls %}<span class="{{ cls }}">{{ t }}</span>{% else %}{{ t }}{% endif %}{% endfor %}</span></div>{% endfor %}
+{% if c.hidden %}<div class="hidden-n">{{ c.hidden }} unchanged attribute{{ '' if c.hidden == 1 else 's' }} hidden</div>{% endif %}
+{% if c.cut %}<div class="hidden-n">Cut at {{ c.lines | length }} lines; download the JSON for the rest.</div>{% endif %}
+</div>
+{% endmacro %}
+{% macro change(c, open) %}
+<details class="rc" data-address="{{ c.address }}"{% if open %} open{% endif %}><summary><span class="sym a-{{ c.action }}" aria-hidden="true">{{ symbol(c.action) }}</span><span>{{ c.address }}</span><span class="why">{{ c.why }}</span></summary>
+{% if c.lines or c.hidden %}{{ diff(c) }}{% endif %}</details>
+{% endmacro %}
+{% macro full_plan(full, attrs, p) %}
+{% set fp = full.plan %}{% set few = (fp.resources | length) + (fp.outputs | length) <= 20 %}
+<div id="full-plan">
+  <div class="muted" style="font-size: 12px; margin-top: 8px"><button class="linklike" type="button" onclick="document.querySelectorAll('#full-plan details.rc').forEach(function(d){d.open=true})">Expand all</button> · <button class="linklike" type="button" onclick="document.querySelectorAll('#full-plan details.rc').forEach(function(d){d.open=false})">Collapse all</button></div>
+  {% for action, changes in fp.groups() %}
+  <div class="res-group"><h3><span class="a-{{ action }}">{{ symbol(action) }}</span> {{ label(action) }} · {{ changes | length }}</h3>
+    {% for c in changes %}{{ change(c, few or action in ('replace', 'delete')) }}{% endfor %}
+  </div>
+  {% else %}<p class="muted">The plan changes no resources.</p>{% endfor %}
+  {% if fp.outputs %}
+  <div class="res-group"><h3>Outputs · {{ fp.outputs | length }}</h3>
+    {% for c in fp.outputs %}{{ change(c, few) }}{% endfor %}
+  </div>
+  {% endif %}
+  <div class="src-line"><span>Plan JSON written {{ full.written_at.strftime('%Y-%m-%d %H:%M') }}</span><span>·</span><span>Sensitive values were removed by the worker</span><span>·</span><a href="/api/v1/plans/{{ p.store | urlencode }}/{{ p.plan_id | urlencode }}/json">Download JSON</a></div>
+</div>
+{% endmacro %}

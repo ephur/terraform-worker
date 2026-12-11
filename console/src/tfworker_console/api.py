@@ -1,10 +1,11 @@
 """The JSON API, served under /api/v1 (see /docs for OpenAPI)."""
 
+import re
 from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Callable, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -13,6 +14,7 @@ from .actions import ActionError, Actions, BatchCheck
 from .auth import Principal
 from .queries import Scope
 from .security import require_admin, require_operator, require_viewer
+from .stores import StoreConfig
 
 
 def get_session(request: Request):
@@ -221,6 +223,52 @@ def plan(
     if view is None:
         raise HTTPException(404, f"no plan {plan_id} in {plan_store}")
     return view
+
+
+def store_config(request: Request, name: str) -> Optional[StoreConfig]:
+    """A configured store's settings; none in the demo or once it is removed."""
+    reconciler = request.app.state.reconciler
+    return reconciler.stores.get(name) if reconciler is not None else None
+
+
+def _file_name(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name)
+
+
+@router.get(
+    "/plans/{plan_store}/{plan_id}/json",
+    responses={200: {"content": {"application/json": {}}}},
+)
+def plan_json(
+    plan_store: str,
+    plan_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+    now: datetime = Depends(get_now),
+):
+    """
+    A plan's JSON as the console keeps it, with sensitive values removed by
+    the worker; only where the plan's group or store shows full plans.
+    """
+    view = queries.plan(session, scope, plan_store, plan_id, now, cap=0)
+    if view is None:
+        raise HTTPException(404, f"no plan {plan_id} in {plan_store}")
+    config = store_config(request, plan_store)
+    on, _ = queries.full_plans_for(
+        request.app.state.groups, config, view.plan.deployment
+    )
+    body = queries.plan_json_body(session, plan_store, plan_id) if on else None
+    if body is None:
+        raise HTTPException(404, f"no full plan kept for {plan_id} in {plan_store}")
+    return Response(
+        body,
+        media_type="application/json",
+        headers={
+            "Content-Encoding": "gzip",
+            "Content-Disposition": f'attachment; filename="{_file_name(plan_id)}.json"',
+        },
+    )
 
 
 @router.get("/locks", response_model=List[queries.LockView])

@@ -6,6 +6,7 @@
 
 ## Features
 - The console keeps each saved plan's JSON for deployments that show full plans (#397). `full_plans: true` on a store, or `full_plans` on a group, which wins when set, turns it on; it is off by default. The reconciler reads the redacted JSON the worker's s3 handler writes with `plan_json` the first time it sees it, and keeps it gzipped in a new `plan_json` table that `reconcile --rebuild` keeps, so a plan stays readable after it is applied and after the worker's copy is gone. The top-level `full_plans` block sets `max_size` (gzipped, 5MiB by default, at most 16MiB) and `max_json_size` (unpacked, 100MiB by default, at most 1GiB), over which a plan is noted with its size only; `keep` (from when the worker wrote it; kept for good when unset); and `fetch_limit` (500 plan JSON objects per store per reconcile, newest first). Run `tfworker-console db upgrade` for the new table.
+- The plan page shows a full plan where full plans are on (#397): each resource and output change as an attribute diff with old → new values, `(known after apply)`, `(sensitive value)`, forced replacements, and unchanged attributes counted or shown with **All attributes**. **Summary** keeps the manifest's view, and a plan without kept JSON says why. `GET /api/v1/plans/{store}/{plan_id}/json` downloads the kept JSON. The plan facts show whether full plans are on and which group or store decides.
 
 # 1.1.0 (2026-12-07)
 

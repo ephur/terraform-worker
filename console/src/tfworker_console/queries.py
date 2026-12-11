@@ -5,6 +5,7 @@ Each function takes a session and a `Scope` and returns the API's response
 models, which the JSON API serves as they are and the screens render.
 """
 
+import logging
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -15,10 +16,14 @@ from pydantic import BaseModel
 from sqlalchemy import and_, exists, false, func, or_, select, tuple_, union
 from sqlalchemy.orm import Session, aliased, defer
 from tfworker.backends.lock import LockInfo, WorkerLease
+from tfworker.report.plan_json import decode
 
-from . import db
+from . import db, fullplan
 from .groups import Groups
 from .plans import ACTIONS, action_of
+from .stores import StoreConfig
+
+log = logging.getLogger(__name__)
 
 Health = Literal["failing", "changes", "locked", "unreported", "ok"]
 # exceptions first, in this order
@@ -1993,3 +1998,58 @@ def fleet_set(
         else:
             without.append(h)
     return PlanSet(plans=plans, total=len(matched), without_plan=without)
+
+
+@dataclass
+class FullPlanView:
+    """What a plan page can show of a plan's full JSON, and why."""
+
+    on: bool
+    # the group or store whose full_plans setting decides, such as "group Prod"
+    source: Optional[str]
+    # off, missing, too_large, unreadable or ok
+    state: str
+    written_at: Optional[datetime] = None
+    plan: Optional[fullplan.FullPlan] = None
+
+
+def full_plans_for(
+    groups: Groups, config: Optional[StoreConfig], deployment: str
+) -> Tuple[bool, Optional[str]]:
+    """Whether a deployment shows full plans, and the group or store that says so."""
+    if config is None:
+        return False, None
+    group = groups.policy(config.name, deployment)
+    if group.full_plans is not None:
+        return group.full_plans, f"group {group.name}"
+    return config.full_plans, f"store {config.name}"
+
+
+def plan_json_body(session: Session, store: str, plan_id: str) -> Optional[bytes]:
+    row = session.get(db.PlanJson, (store, plan_id))
+    return row.body if row is not None else None
+
+
+def full_plan(
+    session: Session,
+    groups: Groups,
+    config: Optional[StoreConfig],
+    plan: "PlanView",
+    all_attributes: bool = False,
+) -> FullPlanView:
+    on, source = full_plans_for(groups, config, plan.deployment)
+    if not on:
+        return FullPlanView(on=False, source=source, state="off")
+    row = session.get(db.PlanJson, (plan.store, plan.plan_id))
+    if row is None:
+        return FullPlanView(on=True, source=source, state="missing")
+    view = FullPlanView(on=True, source=source, state="ok", written_at=row.written_at)
+    if row.body is None:
+        view.state = "too_large"
+        return view
+    try:
+        view.plan = fullplan.build(decode(row.body), all_attributes)
+    except Exception as e:  # a gzip or JSON error
+        log.warning(f"unable to read plan JSON {plan.store}/{plan.plan_id}: {e}")
+        view.state = "unreadable"
+    return view

@@ -31,6 +31,7 @@ from .api import (
     set_candidates,
     set_preview,
     stale_after,
+    store_config,
     trigger_why,
     whole_run,
 )
@@ -453,6 +454,8 @@ def plan_page(
     plan_id: str,
     request: Request,
     show: str = Query("", pattern="^(all)?$"),
+    mode: str = Query("", pattern="^(summary|full)?$"),
+    attrs: str = Query("", pattern="^(all)?$"),
     session: Session = Depends(get_session),
     scope: Scope = Depends(get_scope),
     now: datetime = Depends(get_now),
@@ -467,12 +470,22 @@ def plan_page(
     )
     if view is None:
         raise HTTPException(404, f"no plan {plan_id} in {plan_store}")
+    full = queries.full_plan(
+        session,
+        request.app.state.groups,
+        store_config(request, plan_store),
+        view.plan,
+        all_attributes=attrs == "all",
+    )
     return _render(
         request,
         "plan.html",
         session,
         scope,
         view=view,
+        full=full,
+        mode=mode or ("full" if full.plan else "summary"),
+        attrs=attrs,
         newer=any(s.created_at > view.plan.created_at for s in view.siblings),
         notice=request.session.pop("notice", None),
     )
