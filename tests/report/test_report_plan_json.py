@@ -1,3 +1,5 @@
+import pytest
+
 from tfworker.report.plan_json import decode, encode, plan_json_key, redact
 
 PLAN = {
@@ -144,3 +146,88 @@ def test_round_trip_and_key():
         plan_json_key("tf/prod", "net", "01ABC")
         == "tf/prod/_tfworker/plan-json/net/01ABC.json.gz"
     )
+
+
+def scrub(value, mask):
+    plan = {
+        "resource_changes": [
+            {"change": {"after": value, "after_sensitive": mask, "before": None}}
+        ]
+    }
+    return redact(plan)["resource_changes"][0]["change"]["after"]
+
+
+def test_true_over_a_container_hides_all_of_it():
+    assert scrub({"tags": {"a": "1"}}, {"tags": True}) == {"tags": None}
+    assert scrub({"rules": [{"k": "s"}]}, {"rules": True}) == {"rules": None}
+
+
+def test_list_masks_with_false_entries():
+    assert scrub(["a", "b"], [False, True]) == ["a", None]
+    assert scrub([{"k": "a"}, {"k": "b"}], [{}, {"k": True}]) == [
+        {"k": "a"},
+        {"k": None},
+    ]
+
+
+def test_list_elements_beyond_the_mask_are_hidden():
+    assert scrub(["a", "b"], [False]) == ["a", None]
+    # a set with unknown elements is shorter than its mask
+    assert scrub(["a"], [False, True]) == ["a"]
+
+
+def test_deep_nesting():
+    value = {"block": [{"map": {"inner": ["x", "y"]}, "other": 1}]}
+    mask = {"block": [{"map": {"inner": [False, True]}}]}
+    assert scrub(value, mask) == {
+        "block": [{"map": {"inner": ["x", None]}, "other": 1}]
+    }
+
+
+def test_before_and_after_use_their_own_masks():
+    change = redact(
+        {
+            "resource_changes": [
+                {
+                    "change": {
+                        "before": {"v": "old"},
+                        "after": {"v": "new"},
+                        "before_sensitive": {},
+                        "after_sensitive": {"v": True},
+                    }
+                }
+            ],
+            "output_changes": {
+                "o": {"before": "x", "after": "y", "before_sensitive": True}
+            },
+        }
+    )
+    rc = change["resource_changes"][0]["change"]
+    assert (rc["before"], rc["after"]) == ({"v": "old"}, {"v": None})
+    assert change["output_changes"]["o"]["before"] is None
+    assert change["output_changes"]["o"]["after"] == "y"
+
+
+def test_unknown_keys_are_left_out():
+    rc = redact(
+        {
+            "resource_changes": [
+                {
+                    "address": "a",
+                    "future_field": "secret",
+                    "change": {"actions": ["create"], "future": "secret"},
+                }
+            ]
+        }
+    )["resource_changes"][0]
+    assert rc == {"address": "a", "change": {"actions": ["create"]}}
+
+
+def test_bad_shapes():
+    for plan in ([], None, "x", 5):
+        with pytest.raises(ValueError):
+            redact(plan)
+    assert redact({"resource_changes": 5, "output_changes": []}) == {
+        "resource_changes": [],
+        "output_changes": {},
+    }

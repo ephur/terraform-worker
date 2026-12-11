@@ -841,9 +841,86 @@ class TestPlanJson:
     def test_the_json_outlives_the_plan(self, env, tmp_path):
         app_state, s3 = env
         self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON))
-        m = stored(s3)
-        h = handler(app_state)
-        h._delete_remote_plan(KEY)
-        assert keys(s3, "prefix/_tfworker/plan-json/") == [
-            f"prefix/_tfworker/plan-json/net/{m.plan_id}.json.gz"
-        ]
+        first = stored(s3).plan_id
+        # a second plan in the same slot supersedes the first and removes its file
+        self.save(app_state, tmp_path / "again", json.dumps(self.PLAN_JSON))
+        second = stored(s3).plan_id
+        assert store(s3).read(f"prefix/_tfworker/plans/net/{first}.json")[0].status == (
+            "superseded"
+        )
+        assert sorted(keys(s3, "prefix/_tfworker/plan-json/")) == sorted(
+            f"prefix/_tfworker/plan-json/net/{p}.json.gz" for p in (first, second)
+        )
+
+    def test_terraform_stderr_after_the_json_is_ignored(self, env, tmp_path):
+        app_state, s3 = env
+        self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON) + "\nWarning: x\n")
+        assert len(keys(s3, "prefix/_tfworker/plan-json/")) == 1
+
+    def test_an_unexpected_shape_still_saves_the_plan(self, env, tmp_path):
+        app_state, s3 = env
+        with (
+            patch("tfworker.handlers.s3.redact", side_effect=RecursionError("deep")),
+            patch("tfworker.handlers.s3.log.warn") as warn,
+        ):
+            self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON))
+        assert stored(s3).status == "pending"
+        assert "deep" in warn.call_args[0][0]
+
+    def test_the_json_is_written_before_the_manifest(self, env, tmp_path):
+        from tfworker.handlers.s3 import S3Config
+
+        app_state, s3 = env
+        h = S3Handler(S3Config(plan_json=True))
+        h._app_state = app_state
+        order = []
+        real_put = h.s3_client.put_object
+
+        def put(**kwargs):
+            order.append(kwargs["Key"])
+            return real_put(**kwargs)
+
+        with patch.object(h.s3_client, "put_object", side_effect=put):
+            self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON), h=h)
+        first_json = next(i for i, k in enumerate(order) if "/plan-json/" in k)
+        first_record = next(i for i, k in enumerate(order) if "/plans/" in k)
+        assert first_json < first_record
+
+    def test_a_failed_manifest_removes_the_json(self, env, tmp_path):
+        from tfworker.handlers.s3 import S3Config
+
+        app_state, s3 = env
+        h = S3Handler(S3Config(plan_json=True))
+        h._app_state = app_state
+        with (
+            patch.object(h.store, "write", side_effect=BackendError("denied")),
+            pytest.raises(HandlerError),
+        ):
+            self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON), h=h)
+        assert keys(s3, "prefix/_tfworker/plan-json/") == []
+
+    def test_a_failed_cleanup_only_warns(self, env, tmp_path):
+        from tfworker.handlers.s3 import S3Config
+
+        app_state, s3 = env
+        h = S3Handler(S3Config(plan_json=True))
+        h._app_state = app_state
+        error = botocore.exceptions.ClientError(
+            {"Error": {"Code": "AccessDenied"}}, "DeleteObject"
+        )
+        with (
+            patch.object(h.store, "write", side_effect=BackendError("denied")),
+            patch.object(h.s3_client, "delete_object", side_effect=error),
+            patch("tfworker.handlers.s3.log.warn") as warn,
+            pytest.raises(HandlerError, match="Error writing plan manifest"),
+        ):
+            self.save(app_state, tmp_path, json.dumps(self.PLAN_JSON), h=h)
+        assert "of an unsaved plan" in warn.call_args[0][0]
+
+    def test_configured_through_the_handlers_block(self):
+        from tfworker.commands.base import _validate_handler_config
+        from tfworker.handlers.s3 import S3Config
+
+        config = _validate_handler_config("s3", {"plan_json": True})
+        assert isinstance(config, S3Config) and config.plan_json
+        assert S3Handler(config).config.plan_json
