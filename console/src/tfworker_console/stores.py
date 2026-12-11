@@ -48,13 +48,14 @@ from .settings import load_config_file
 
 PLACEHOLDER = "{deployment}"
 SIZE_UNITS = {"": 1, "B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3}
-MAX_PLAN_JSON = 64 * 1024**2
+MAX_PLAN_JSON = 16 * 1024**2
+MAX_UNPACKED_PLAN_JSON = 1024**3
 
 
 def _size(value) -> int:
-    match = re.fullmatch(r"\s*(\d+)\s*([KMG]iB|B)?\s*", str(value))
+    match = re.fullmatch(r"\s*([0-9]+)\s*([KMG]iB|B)?\s*", str(value))
     if not match:
-        raise ValueError("must be bytes or a size such as 5MiB")
+        raise ValueError("must be bytes or a size in B, KiB, MiB or GiB, such as 5MiB")
     size = int(match.group(1)) * SIZE_UNITS[match.group(2) or ""]
     if size <= 0:
         raise ValueError("must be larger than zero")
@@ -118,14 +119,17 @@ class FullPlans(BaseModel):
     max_size: int = Field(
         5 * 1024**2,
         le=MAX_PLAN_JSON,
-        description="The largest gzipped plan JSON kept, at most 64MiB; bytes or a "
+        description="The largest gzipped plan JSON kept, at most 16MiB; bytes or a "
         "size such as `5MiB`. A larger plan shows only its summary. On MySQL, "
-        "`max_allowed_packet` must be larger.",
+        "`max_allowed_packet` must be larger, and InnoDB refuses a value over a "
+        "tenth of its redo log (about 10MiB by default).",
     )
     max_json_size: int = Field(
         100 * 1024**2,
-        description="The largest plan JSON kept once unpacked; bytes or a size such "
-        "as `100MiB`. A larger plan shows only its summary.",
+        le=MAX_UNPACKED_PLAN_JSON,
+        description="The largest plan JSON kept once unpacked, at most 1GiB and at "
+        "least `max_size`; bytes or a size such as `100MiB`. A larger plan shows "
+        "only its summary.",
     )
     fetch_limit: int = Field(
         500,
@@ -144,6 +148,12 @@ class FullPlans(BaseModel):
     @classmethod
     def _sizes(cls, value):
         return _size(value)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "FullPlans":
+        if self.max_json_size < self.max_size:
+            raise ValueError("max_json_size must be at least max_size")
+        return self
 
     @field_validator("keep", mode="before")
     @classmethod
@@ -250,6 +260,11 @@ class StoresFile(BaseModel):
         default_factory=FullPlans,
         description="How plan JSON is kept for deployments that show full plans.",
     )
+
+    @field_validator("full_plans", mode="before")
+    @classmethod
+    def _empty_full_plans(cls, value):
+        return {} if value is None else value
 
     @model_validator(mode="after")
     def _triggers(self) -> "StoresFile":

@@ -27,12 +27,15 @@ names is in Unassigned, which comes last and has the default policy.
 """
 
 from fnmatch import fnmatchcase
-from typing import Dict, Iterable, List, Literal, Optional
+from typing import TYPE_CHECKING, Dict, Iterable, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from tfworker.util.duration import parse_duration
 
 from .settings import load_config_file
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .stores import StoreConfig
 
 UNASSIGNED = "Unassigned"
 
@@ -196,7 +199,7 @@ class Groups:
     def policy(self, store: str, deployment: str) -> Group:
         return self.group(self.of(store, deployment))
 
-    def full_plans(self, store, deployment: str) -> bool:
+    def full_plans(self, store: "StoreConfig", deployment: str) -> bool:
         """Whether a deployment shows full plans: its group's choice, else its store's."""
         chosen = self.policy(store.name, deployment).full_plans
         return store.full_plans if chosen is None else chosen
