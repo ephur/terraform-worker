@@ -280,15 +280,9 @@ class TestHasPlan:
         save_plan(app_state, tmp_path)
         assert handler(app_state).has_plan(definition(tmp_path)) is True
 
-    def test_plan_without_manifest_falls_back(self, env, tmp_path):
+    def test_plan_without_manifest_is_not_offered(self, env, tmp_path):
         app_state, s3 = env
-        s3.put_object(Bucket=BUCKET, Key=KEY, Body=b"legacy")
-        assert handler(app_state).has_plan(definition(tmp_path)) is True
-
-    def test_plan_without_manifest_when_required(self, env, tmp_path):
-        app_state, s3 = env
-        app_state.terraform_options.require_plan_manifest = True
-        s3.put_object(Bucket=BUCKET, Key=KEY, Body=b"legacy")
+        s3.put_object(Bucket=BUCKET, Key=KEY, Body=b"older worker")
         assert handler(app_state).has_plan(definition(tmp_path)) is False
 
     def test_plan_check_error_is_logged(self, env, tmp_path):
@@ -435,29 +429,29 @@ class TestGate:
         assert handler(app_state).get_plan(definition(tmp_path)) is False
         assert stored(s3).status == "stale"
 
+    def test_plan_file_gone_from_the_bucket(self, env, tmp_path):
+        app_state, s3 = env
+        save_plan(app_state, tmp_path)
+        s3.delete_object(Bucket=BUCKET, Key=KEY)
+        assert handler(app_state).get_plan(definition(tmp_path)) is False
+
+    def test_plan_file_vanishing_after_download(self, env, tmp_path):
+        app_state, _ = env
+        save_plan(app_state, tmp_path)
+        h = handler(app_state)
+        with patch.object(h, "_s3_get_plan", return_value=True):
+            with pytest.raises(HandlerError, match="not found after download"):
+                h.get_plan(definition(tmp_path))
+
     def test_no_saved_plan_warns_about_nothing(self, env, tmp_path):
         app_state, _ = env
         with patch("tfworker.handlers.s3.log.warn") as warn:
             handler(app_state)._check_plan("dep", definition(tmp_path))
         warn.assert_not_called()
 
-    def test_plan_without_manifest_falls_back(self, env, tmp_path):
+    def test_plan_without_manifest_is_not_used(self, env, tmp_path):
         app_state, s3 = env
-        plan = make_plan(tmp_path / "legacy.tfplan")
-        s3.put_object(Bucket=BUCKET, Key=KEY, Body=plan.read_bytes())
-        h = handler(app_state)
-        d = definition(tmp_path)
-        with patch("tfworker.handlers.s3.log.warn") as warn:
-            assert h.get_plan(d) is True
-        assert "older worker" in warn.call_args.args[0]
-        h._pre_apply(definition=d)
-        assert keys(s3, "prefix/run-a/") == []
-        h._post_apply(definition=d)
-
-    def test_plan_without_manifest_when_required(self, env, tmp_path):
-        app_state, s3 = env
-        app_state.terraform_options.require_plan_manifest = True
-        plan = make_plan(tmp_path / "legacy.tfplan")
+        plan = make_plan(tmp_path / "older.tfplan")
         s3.put_object(Bucket=BUCKET, Key=KEY, Body=plan.read_bytes())
         d = definition(tmp_path)
         assert handler(app_state).get_plan(d) is False
@@ -560,12 +554,11 @@ class TestPlanFileWithBackendPlans:
         with pytest.raises(PlanRefusedError, match="applying, not pending"):
             handler(app_state)._pre_apply(definition=d)
 
-    def test_legacy_plan_when_required(self, env, tmp_path):
+    def test_nothing_to_take_without_a_manifest(self, env, tmp_path):
         app_state, s3 = env
-        app_state.terraform_options.require_plan_manifest = True
-        s3.put_object(Bucket=BUCKET, Key=KEY, Body=b"legacy")
-        with pytest.raises(PlanRefusedError, match="no manifest"):
-            handler(app_state)._pre_apply(definition=definition(tmp_path))
+        s3.put_object(Bucket=BUCKET, Key=KEY, Body=b"older worker")
+        handler(app_state)._pre_apply(definition=definition(tmp_path))
+        assert keys(s3, "prefix/run-a/") == [KEY]
 
     def test_unreadable_manifest_is_refused(self, env, tmp_path):
         app_state, s3 = env

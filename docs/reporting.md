@@ -176,7 +176,7 @@ After a successful apply or destroy, every other pending backend plan for that d
 
 Plans on disk are never pending fleet wide, since only the holder of the file can apply them, but they are gated and taken the same way, and applying one still marks the definition's pending backend plans stale.
 
-A saved plan with no manifest, made by an older worker, is still applied with a warning. `--require-plan-manifest` (`WORKER_REQUIRE_PLAN_MANIFEST`) refuses it instead.
+A backend plan with no manifest, made by an older worker, is ignored: the run plans again. A plan file in `--plan-file-path` with no manifest is still applied with a warning; `--require-plan-manifest` (`WORKER_REQUIRE_PLAN_MANIFEST`) refuses it instead.
 
 ## Streaming events
 
