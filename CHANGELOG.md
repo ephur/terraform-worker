@@ -1,3 +1,8 @@
+# Unreleased
+
+## Breaking changes
+- The worker's objects under `<prefix>/_tfworker/` are split by how long they live (#408): `live/` for what is rewritten or removed, and `history/YYYY/MM/` for what is kept, by the month its id was made, so one lifecycle rule on `history/` sets how long history is kept. Run records move from `runs/YYYY/MM/DD/` to `history/YYYY/MM/runs/`, and status snapshots from `status/` to `live/status/`. Readers of the old keys, including older consoles, no longer find new records.
+
 # 2.1.0 (2026-12-07)
 
 ## Features

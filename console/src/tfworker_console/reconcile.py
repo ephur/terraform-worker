@@ -52,7 +52,6 @@ LOCK_SUFFIX = ".tflock"
 LEASE_SUFFIX = ".tfworker-lease."
 MISSING = ("NoSuchKey", "404", "NotFound")
 REPORT_DIR = "_tfworker/"
-KINDS = {"runs": "run", "status": "status", "plans": "plan"}
 # every table keyed by store and deployment, children before parents
 PROJECTED = (
     db.Definition,
@@ -101,13 +100,25 @@ class _Listing:
     leases: Dict[str, str] = field(default_factory=dict)
 
 
+def report_kind(path: str) -> Optional[str]:
+    """The kind of report at `path` under ``_tfworker/``, if it is one."""
+    parts = path.split("/")
+    if len(parts) == 3 and parts[:2] == ["live", "status"]:
+        return "status"
+    if len(parts) == 5 and parts[0] == "history" and parts[3] == "runs":
+        return "run"
+    if parts[0] == "plans":
+        return "plan"
+    return None
+
+
 def classify(prefix: str, keys: Iterable[Tuple[str, str]]) -> _Listing:
     listing = _Listing()
     base = prefix + "/"
     for key, etag in keys:
         rest = key[len(base) :]
         if rest.startswith(REPORT_DIR):
-            kind = KINDS.get(rest[len(REPORT_DIR) :].split("/", 1)[0])
+            kind = report_kind(rest[len(REPORT_DIR) :])
             if kind and key.endswith(".json"):
                 listing.reports[key] = (kind, etag)
             continue

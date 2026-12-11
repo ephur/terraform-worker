@@ -15,7 +15,7 @@ import tfworker.util.log as log
 from tfworker.backends import Backends
 from tfworker.commands.base import BaseCommand
 from tfworker.exceptions import BackendError
-from tfworker.report import DefinitionStatus
+from tfworker.report import DefinitionStatus, layout
 from tfworker.report.plans import PlanManifest, PlanStatus
 from tfworker.util.plan_manifest import S3ManifestStore, move
 from tfworker.util.provenance import current_run_id
@@ -360,7 +360,7 @@ class PlansCommand(BaseCommand):
         """Name the recorded run that moved the state to `serial`, if there is one."""
         try:
             found = self.app_state.backend.read_report(
-                f"status/{manifest.definition}.json"
+                layout.status(manifest.definition)
             )
             status = DefinitionStatus.model_validate_json(found[0]) if found else None
         except (BackendError, ValueError) as e:

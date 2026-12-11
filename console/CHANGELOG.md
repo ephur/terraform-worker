@@ -1,5 +1,8 @@
 # Unreleased
 
+## Breaking changes
+- Reads run records from `_tfworker/history/YYYY/MM/runs/` and status snapshots from `_tfworker/live/status/`, the worker's new layout (#408). Records only at the old keys are no longer read.
+
 ## Bug fixes
 - SSO sign-in works with providers that enforce one client authentication method, such as Okta (#394). With a client secret, the token request sent the client id in the form body as well as in HTTP Basic auth, and Okta refused every sign-in with `invalid_request` ("Cannot supply multiple client credentials"). The client id now goes in the body only for a public client. A refused token request logs the provider's `error` and `error_description`, which the sign-in page still leaves out.
 

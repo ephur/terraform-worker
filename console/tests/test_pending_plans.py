@@ -107,7 +107,7 @@ def put_record(world, run):  # noqa: F811
     put(
         world.s3,
         "state",
-        f"tf/{run.deployment}/_tfworker/runs/{run.record_id}.json",
+        f"tf/{run.deployment}/_tfworker/history/2026/11/runs/{run.record_id}.json",
         run.model_dump_json(by_alias=True),
     )
 
