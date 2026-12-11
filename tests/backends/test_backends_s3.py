@@ -259,7 +259,7 @@ class TestS3BackendListBucketFiles:
             # none of these name a definition
             "prefix/def1/terraform.tfplan",
             "prefix/run-1/def3/terraform.tfplan",
-            "prefix/_tfworker/runs/2026/11/27/run.json",
+            "prefix/_tfworker/history/2026/11/runs/run.json",
             "prefix/_reserved/terraform.tfstate",
             "prefix-other/def4/terraform.tfstate",
         ):
@@ -953,18 +953,18 @@ class TestS3BackendReports:
         from tfworker.exceptions import ReportConflictError
 
         backend = S3Backend(mock_authenticators, "test-deployment")
-        assert backend.read_report("status/def1.json") is None
-        backend.write_report("status/def1.json", "one", create_only=True)
-        text, etag = backend.read_report("status/def1.json")
+        assert backend.read_report("live/status/def1.json") is None
+        backend.write_report("live/status/def1.json", "one", create_only=True)
+        text, etag = backend.read_report("live/status/def1.json")
         assert text == "one"
         with pytest.raises(ReportConflictError):
-            backend.write_report("status/def1.json", "two", create_only=True)
-        backend.write_report("status/def1.json", "two", if_match=etag)
+            backend.write_report("live/status/def1.json", "two", create_only=True)
+        backend.write_report("live/status/def1.json", "two", if_match=etag)
         with pytest.raises(ReportConflictError):
-            backend.write_report("status/def1.json", "three", if_match=etag)
-        assert backend.read_report("status/def1.json")[0] == "two"
+            backend.write_report("live/status/def1.json", "three", if_match=etag)
+        assert backend.read_report("live/status/def1.json")[0] == "two"
         obj = backend._s3_client.get_object(
-            Bucket="test-bucket", Key="prefix/_tfworker/status/def1.json"
+            Bucket="test-bucket", Key="prefix/_tfworker/live/status/def1.json"
         )
         assert obj["ContentType"] == "application/json"
 
@@ -990,7 +990,7 @@ class TestS3BackendReports:
         s3.put_object(
             Bucket="test-bucket", Key="prefix/def1/terraform.tfstate", Body=empty_state
         )
-        backend.write_report("runs/2026/11/27/r1.json", "{}")
+        backend.write_report("history/2026/11/runs/r1.json", "{}")
         backend._clean_bucket_state()
         keys = [
             o["Key"]
@@ -998,4 +998,4 @@ class TestS3BackendReports:
                 "Contents"
             ]
         ]
-        assert keys == ["prefix/_tfworker/runs/2026/11/27/r1.json"]
+        assert keys == ["prefix/_tfworker/history/2026/11/runs/r1.json"]

@@ -35,7 +35,7 @@ Each recorded run writes beside its own state, using its own credentials, under 
 <prefix>/_tfworker/live/status/<definition>.json           # latest snapshot per definition
 ```
 
-The worker splits what it keeps under `_tfworker/` by how long it lives. `live/` holds small objects that are rewritten or removed, so it grows with the number of definitions and pending plans. `history/YYYY/MM/` holds what is written once and kept, by the month its id was made (record and plan ids are ULIDs). Nothing under `history/` is moved or rewritten by later runs, so a bucket lifecycle rule on `<prefix>/_tfworker/history/` decides how long run history is kept, and how far back the console can show it.
+The worker splits what it keeps under `_tfworker/` by how long it lives. `live/` holds small objects that are rewritten or removed, so it grows with the number of definitions, not runs. `history/YYYY/MM/` holds what is written once and kept, by the month its id was made (record ids are ULIDs). Nothing under `history/` is moved or rewritten by later runs, so a bucket lifecycle rule on `<prefix>/_tfworker/history/` decides how long run history is kept, and how far back the console can show it.
 
 Nothing assumes a single bucket. Fleets often keep state in many accounts and buckets, so every record names its full location (backend, account id, region, bucket and state key), and that location, not the definition name, identifies a state. Definition names starting with `_` are reserved, and `worker clean` keeps the `_tfworker/` history.
 

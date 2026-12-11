@@ -369,7 +369,9 @@ class TestReconcilerStaysTheSource:
         s3 = bucket("prod-state")
         bucket("dev-state")
         body = located(record("alpha", PREFIX))
-        put(s3, "prod-state", f"{PREFIX}/_tfworker/history/2026/11/runs/{R1}.json", body)
+        put(
+            s3, "prod-state", f"{PREFIX}/_tfworker/history/2026/11/runs/{R1}.json", body
+        )
         ingest.apply(event(RUN_EVENT, body))
         summary = reconciler.reconcile("prod")
         assert (summary.fetched, summary.removed, summary.errors) == (1, 0, [])

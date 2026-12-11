@@ -24,7 +24,7 @@ from tfworker_console.aws import AwsSessions
 from tfworker_console.cli import main
 from tfworker_console.migrate import upgrade
 from tfworker_console.queries import Scope
-from tfworker_console.reconcile import Reconciler, classify
+from tfworker_console.reconcile import Reconciler, classify, report_kind
 from tfworker_console.scheduler import ReconcileScheduler
 from tfworker_console.stores import Credentials, StoreConfig, load_stores
 
@@ -305,7 +305,9 @@ class TestReconcile:
         s3.delete_object(
             Bucket="dev-state", Key="tf/sandbox/_tfworker/plans/net/P1.json"
         )
-        s3.delete_object(Bucket="dev-state", Key="tf/sandbox/_tfworker/live/status/net.json")
+        s3.delete_object(
+            Bucket="dev-state", Key="tf/sandbox/_tfworker/live/status/net.json"
+        )
         summary = reconciler.reconcile("dev")
         assert summary.removed == 2
         with sessions() as session:
@@ -639,7 +641,9 @@ class TestFailures:
         mocker.patch.object(reconcile, "_get", side_effect=get)
         summary = Reconciler(two_stores, sessions).reconcile("dev")
         assert summary.fetched == 2
-        assert summary.errors == ["tf/sandbox/_tfworker/live/status/net.json: ClientError"]
+        assert summary.errors == [
+            "tf/sandbox/_tfworker/live/status/net.json: ClientError"
+        ]
         with sessions() as session:
             assert session.get(db.Plan, ("dev", "P1")) is not None
             assert session.get(db.Status, ("dev", "sandbox", "net")) is None
@@ -786,6 +790,20 @@ class TestFailures:
         assert summaries[1].fetched == 6
         with sessions() as session:
             assert "NoSuchBucket" in session.get(db.Store, "broken").last_error
+
+
+@pytest.mark.parametrize(
+    "path,kind",
+    [
+        ("live/status/net.json", "status"),
+        ("history/2026/11/runs/R.json", "run"),
+        ("plans/net/P.json", "plan"),
+        ("live/pending/net/P", None),
+        ("status/net.json", None),
+    ],
+)
+def test_report_kind(path, kind):
+    assert report_kind(path) == kind
 
 
 def test_classify_ignores_unknown_keys():
@@ -977,14 +995,18 @@ class TestCli:
 
     def test_errors_exit_nonzero(self, env, two_stores):
         boto3.client("s3", region_name="us-west-2").put_object(
-            Bucket="dev-state", Key="tf/sandbox/_tfworker/live/status/bad.json", Body=b"{}"
+            Bucket="dev-state",
+            Key="tf/sandbox/_tfworker/live/status/bad.json",
+            Body=b"{}",
         )
         result = CliRunner().invoke(main, ["reconcile", "--store", "dev"])
         assert result.exit_code == 1
 
     def test_store_errors_without_failing(self, env, two_stores):
         boto3.client("s3", region_name="us-west-2").put_object(
-            Bucket="dev-state", Key="tf/sandbox/_tfworker/live/status/bad.json", Body=b"{}"
+            Bucket="dev-state",
+            Key="tf/sandbox/_tfworker/live/status/bad.json",
+            Body=b"{}",
         )
         result = CliRunner().invoke(main, ["reconcile", "--no-fail-on-store-errors"])
         assert result.exit_code == 0, result.output
@@ -995,7 +1017,9 @@ class TestCli:
 
     def test_one_store_with_errors_without_failing(self, env):
         boto3.client("s3", region_name="us-west-2").put_object(
-            Bucket="dev-state", Key="tf/sandbox/_tfworker/live/status/bad.json", Body=b"{}"
+            Bucket="dev-state",
+            Key="tf/sandbox/_tfworker/live/status/bad.json",
+            Body=b"{}",
         )
         result = CliRunner().invoke(
             main, ["reconcile", "--store", "dev", "--no-fail-on-store-errors"]
@@ -1118,7 +1142,12 @@ class TestLargeRows:
             for i in range(3):
                 run = record(f"named-d{n:02d}", prefix, record_id=f"R{n}-{i}")
                 run.started_at = NOW + timedelta(minutes=i)
-                put(s3, "large-state", f"{prefix}/_tfworker/history/2026/11/runs/R{n}-{i}.json", run)
+                put(
+                    s3,
+                    "large-state",
+                    f"{prefix}/_tfworker/history/2026/11/runs/R{n}-{i}.json",
+                    run,
+                )
         prefix = "tf/d07"
         run = self.big_record("named-big", prefix)
         run.started_at = NOW + timedelta(hours=1)
