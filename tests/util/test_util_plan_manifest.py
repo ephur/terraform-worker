@@ -312,33 +312,58 @@ class TestS3ManifestStore:
             "prefix/_tfworker/live/pending/net/new"
         ]
 
-    def test_pointer(self, s3):
+    def test_slots(self, s3):
         store = S3ManifestStore(s3, BUCKET, "prefix")
-        assert store.current("prefix/net/terraform.tfplan") is None
+        slot = store.slot_key("net", "run-1")
+        assert slot == "prefix/_tfworker/live/slots/net/run/run-1"
+        assert store.slot_key("net") == "prefix/_tfworker/live/slots/net/default"
+        assert store.current(slot) is None
         key = store.record_key("net", P1)
         assert key == f"prefix/_tfworker/history/2026/11/plans/net/{P1}/manifest.json"
-        store.point("prefix/net/terraform.tfplan", key)
-        assert store.current("prefix/net/terraform.tfplan") == key
+        store.point(slot, key)
+        assert store.current(slot) == key
+        tags = s3.get_object_tagging(Bucket=BUCKET, Key=slot)["TagSet"]
+        assert tags == [{"Key": "tfworker-retention", "Value": "plan"}]
+        store.unpoint(slot, store.record_key("net", P2))
+        assert store.current(slot) == key
+        store.unpoint(slot, key)
+        assert store.current(slot) is None
 
-    def test_retire_removes_the_plan_and_log(self, s3):
+    def test_unpoint_failure_is_logged(self, s3, monkeypatch):
         store = S3ManifestStore(s3, BUCKET, "prefix")
-        plan = "prefix/net/terraform.tfplan"
-        for k in (plan, "prefix/net/terraform.log"):
+
+        def fail(**kwargs):
+            raise botocore.exceptions.ClientError({"Error": {"Code": "500"}}, "op")
+
+        monkeypatch.setattr(s3, "get_object", fail)
+        store.unpoint("prefix/_tfworker/live/slots/net/default", "k")
+
+    def test_plan_files_and_logs(self, s3, tmp_path):
+        store = S3ManifestStore(s3, BUCKET, "prefix")
+        plan = store.plan_key("net", P1)
+        assert plan == f"prefix/_tfworker/live/plans/net/{P1}.tfplan"
+        logged = store.log_key("net", P1)
+        assert logged == f"prefix/_tfworker/history/2026/11/plans/net/{P1}/plan.log"
+        source = tmp_path / "x"
+        source.write_text("x")
+        store.upload(source, plan)
+        store.upload(source, logged)
+
+        def tag(key):
+            return s3.get_object_tagging(Bucket=BUCKET, Key=key)["TagSet"][0]["Value"]
+
+        assert (tag(plan), tag(logged)) == ("plan", "history")
+
+    def test_retire_removes_only_the_plan_file(self, s3):
+        store = S3ManifestStore(s3, BUCKET, "prefix")
+        plan = store.plan_key("net", P1)
+        logged = store.log_key("net", P1)
+        for k in (plan, logged):
             s3.put_object(Bucket=BUCKET, Key=k, Body=b"x")
-        key = store.record_key("net", P1)
-        store.point(plan, key)
-        store.retire(key, manifest(plan_key=plan))
-        assert [o["Key"] for o in s3.list_objects_v2(Bucket=BUCKET)["Contents"]] == [
-            manifest_key(plan)
-        ]
-
-    def test_retire_leaves_a_newer_plan_alone(self, s3):
-        store = S3ManifestStore(s3, BUCKET, "prefix")
-        plan = "prefix/net/terraform.tfplan"
-        s3.put_object(Bucket=BUCKET, Key=plan, Body=b"newer")
-        store.point(plan, store.record_key("net", P2))
         store.retire(store.record_key("net", P1), manifest(plan_key=plan))
-        assert s3.get_object(Bucket=BUCKET, Key=plan)["Body"].read() == b"newer"
+        assert [o["Key"] for o in s3.list_objects_v2(Bucket=BUCKET)["Contents"]] == [
+            logged
+        ]
 
     def test_records_span_months_and_definitions(self, s3):
         store = S3ManifestStore(s3, BUCKET, "prefix")
@@ -482,6 +507,8 @@ class TestS3ManifestStore:
             store.keys_for("net")
         with pytest.raises(BackendError):
             store.current("prefix/net/terraform.tfplan")
+        with pytest.raises(BackendError):
+            store.records()
         with pytest.raises(BackendError):
             store.point("prefix/net/terraform.tfplan", "k")
 

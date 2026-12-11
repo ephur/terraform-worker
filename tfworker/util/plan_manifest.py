@@ -2,11 +2,13 @@
 Read, write and move plan manifests.
 
 In the backend each plan's manifest is kept at its own key in the history,
-`<prefix>/_tfworker/history/YYYY/MM/plans/<definition>/<plan_id>/manifest.json`
-(see `tfworker.report.layout`), so its history survives a newer plan in the
-same slot; the slot holds a small pointer,
-`<plan key>.manifest.json`, naming the current one. On disk the manifest sits
-beside the plan file.
+`<prefix>/_tfworker/history/YYYY/MM/plans/<definition>/<plan_id>/manifest.json`,
+beside the plan's log, and the plan file at
+`<prefix>/_tfworker/live/plans/<definition>/<plan_id>.tfplan` (see
+`tfworker.report.layout`). A slot, `live/slots/<definition>/default` or
+`live/slots/<definition>/run/<run_id>`, holds a small pointer naming the
+manifest of the plan a run applies. On disk the manifest sits beside the plan
+file.
 """
 
 import fcntl
@@ -28,7 +30,7 @@ from tfworker.exceptions import BackendError, ReportConflictError
 from tfworker.report import ChangeSummary, layout, new_ulid
 from tfworker.report.events import PLAN_EVENT
 from tfworker.report.plans import PlanManifest
-from tfworker.util.s3_tagging import put_tagged
+from tfworker.util.s3_tagging import put_tagged, upload_tagged
 
 MANIFEST_SUFFIX = ".manifest.json"
 PLAN_NAME = "terraform.tfplan"
@@ -92,12 +94,13 @@ def new_manifest(
     now: datetime,
     ttl_seconds: Optional[float],
     destroy: bool = False,
+    plan_id: Optional[str] = None,
     **fields,
 ) -> PlanManifest:
     """Describe a plan that was just saved; it starts out pending."""
     lineage, serial = plan_base(planfile)
     return PlanManifest(
-        plan_id=new_ulid(),
+        plan_id=plan_id or new_ulid(),
         run_id=run_id,
         deployment=deployment,
         definition=definition,
@@ -184,17 +187,33 @@ class S3ManifestStore(ManifestStore):
     def record_key(self, definition: str, plan_id: str) -> str:
         return self._key(layout.plan_record(definition, plan_id))
 
+    def plan_key(self, definition: str, plan_id: str) -> str:
+        return self._key(layout.plan_file(definition, plan_id))
+
+    def log_key(self, definition: str, plan_id: str) -> str:
+        return self._key(layout.plan_log(definition, plan_id))
+
+    def slot_key(self, definition: str, run_id: Optional[str] = None) -> str:
+        return self._key(layout.slot(definition, run_id))
+
+    def upload(self, path: Path, key: str) -> None:
+        """Upload a file, tagged by where it goes."""
+        upload_tagged(self._client, path, self._bucket, key, self._tagging(key))
+
     def _key(self, path: str) -> str:
         return f"{self._prefix}/{layout.ROOT}/{path}"
 
-    def _put(self, key: str, **kwargs) -> None:
+    def _tagging(self, key: str) -> str:
         root = self._key("")
-        tagging = layout.tagging(key[len(root) :]) if key.startswith(root) else ""
-        put_tagged(self._client, tagging, Bucket=self._bucket, Key=key, **kwargs)
+        return layout.tagging(key[len(root) :]) if key.startswith(root) else ""
 
-    def current(self, plan_key: str) -> Optional[str]:
-        """The manifest key the slot at `plan_key` points to, or None."""
-        pointer = manifest_key(plan_key)
+    def _put(self, key: str, **kwargs) -> None:
+        put_tagged(
+            self._client, self._tagging(key), Bucket=self._bucket, Key=key, **kwargs
+        )
+
+    def current(self, pointer: str) -> Optional[str]:
+        """The manifest key the slot at `pointer` points to, or None."""
         try:
             obj = self._client.get_object(Bucket=self._bucket, Key=pointer)
             with closing(obj["Body"]) as body:
@@ -206,36 +225,32 @@ class S3ManifestStore(ManifestStore):
         except botocore.exceptions.BotoCoreError as e:
             raise BackendError(f"unable to read plan pointer {pointer}: {e}") from e
 
-    def point(self, plan_key: str, key: str) -> None:
-        pointer = manifest_key(plan_key)
+    def point(self, pointer: str, key: str) -> None:
         try:
-            self._client.put_object(
-                Bucket=self._bucket,
-                Key=pointer,
-                Body=key.encode(),
-                ContentType="text/plain",
-            )
+            self._put(pointer, Body=key.encode(), ContentType="text/plain")
         except (
             botocore.exceptions.ClientError,
             botocore.exceptions.BotoCoreError,
         ) as e:
             raise BackendError(f"unable to write plan pointer {pointer}: {e}") from e
 
-    def retire(self, key, manifest):
-        """
-        Delete a retired plan's file and log, unless the slot already holds a
-        newer plan.
-        """
+    def unpoint(self, pointer: str, key: str) -> None:
+        """Remove the slot pointer at `pointer` if it still names `key`."""
         try:
-            if self.current(manifest.plan_key) not in (None, key):
-                return
-            for obj in (
-                manifest.plan_key,
-                manifest.plan_key.replace(".tfplan", ".log"),
-            ):
-                self._client.delete_object(Bucket=self._bucket, Key=obj)
+            if self.current(pointer) == key:
+                self._client.delete_object(Bucket=self._bucket, Key=pointer)
         except (
             BackendError,
+            botocore.exceptions.ClientError,
+            botocore.exceptions.BotoCoreError,
+        ) as e:
+            log.warn(f"unable to clear plan slot {pointer}: {e}")
+
+    def retire(self, key, manifest):
+        """Delete a retired plan's file; its record and log stay in the history."""
+        try:
+            self._client.delete_object(Bucket=self._bucket, Key=manifest.plan_key)
+        except (
             botocore.exceptions.ClientError,
             botocore.exceptions.BotoCoreError,
         ) as e:

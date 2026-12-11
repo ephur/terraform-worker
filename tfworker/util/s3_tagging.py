@@ -1,8 +1,9 @@
 """Writes that tag objects for bucket lifecycle rules."""
 
 import threading
-from typing import Any, Dict, Set
+from typing import Any, Dict, Optional, Set
 
+import boto3.exceptions
 import botocore.exceptions
 
 import tfworker.util.log as log
@@ -25,13 +26,29 @@ def put_tagged(client: Any, tagging: str, **kwargs) -> Dict[str, Any]:
     except botocore.exceptions.ClientError as e:
         if e.response.get("Error", {}).get("Code") != "AccessDenied":
             raise
-        bucket = kwargs.get("Bucket", "")
-        with _warned_lock:
-            first = bucket not in _warned
-            _warned.add(bucket)
-        (log.warn if first else log.debug)(
-            f"writing {kwargs.get('Key')} with tags {tagging} was denied, so it "
-            f"is written untagged and lifecycle rules filtering on the tag will "
-            f"not expire it (does the role have s3:PutObjectTagging?): {e}"
-        )
+        _denied(kwargs.get("Bucket", ""), kwargs.get("Key"), tagging, e)
     return client.put_object(**kwargs)
+
+
+def upload_tagged(client: Any, path, bucket: str, key: str, tagging: str) -> None:
+    """``upload_file`` with object tags, falling back like `put_tagged`."""
+    if tagging:
+        try:
+            client.upload_file(str(path), bucket, key, ExtraArgs={"Tagging": tagging})
+            return
+        except boto3.exceptions.S3UploadFailedError as e:
+            if "AccessDenied" not in str(e):
+                raise
+            _denied(bucket, key, tagging, e)
+    client.upload_file(str(path), bucket, key)
+
+
+def _denied(bucket: str, key: Optional[str], tagging: str, error: Exception) -> None:
+    with _warned_lock:
+        first = bucket not in _warned
+        _warned.add(bucket)
+    (log.warn if first else log.debug)(
+        f"writing {key} with tags {tagging} was denied, so it is written "
+        f"untagged and lifecycle rules filtering on the tag will not expire it "
+        f"(does the role have s3:PutObjectTagging?): {error}"
+    )

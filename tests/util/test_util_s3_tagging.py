@@ -61,3 +61,43 @@ def test_other_errors_are_raised():
     with pytest.raises(botocore.exceptions.ClientError):
         put_tagged(client, "a=b", Bucket="b", Key="k")
     assert client.put_object.call_count == 1
+
+
+def upload_error(code):
+    import boto3.exceptions
+
+    return boto3.exceptions.S3UploadFailedError(
+        f"Failed to upload x to b/k: An error occurred ({code}) when calling the PutObject operation"
+    )
+
+
+def test_upload_with_tags():
+    client = mock.Mock()
+    s3_tagging.upload_tagged(client, "/tmp/x", "b", "k", "a=b")
+    client.upload_file.assert_called_once_with(
+        "/tmp/x", "b", "k", ExtraArgs={"Tagging": "a=b"}
+    )
+
+
+def test_upload_without_tags():
+    client = mock.Mock()
+    s3_tagging.upload_tagged(client, "/tmp/x", "b", "k", "")
+    client.upload_file.assert_called_once_with("/tmp/x", "b", "k")
+
+
+def test_denied_upload_tags_fall_back():
+    client = mock.Mock()
+    client.upload_file.side_effect = [upload_error("AccessDenied"), None]
+    with mock.patch.object(s3_tagging.log, "warn") as warn:
+        s3_tagging.upload_tagged(client, "/tmp/x", "b", "k", "a=b")
+    assert client.upload_file.call_args == mock.call("/tmp/x", "b", "k")
+    warn.assert_called_once()
+
+
+def test_other_upload_errors_are_raised():
+    import boto3.exceptions
+
+    client = mock.Mock()
+    client.upload_file.side_effect = upload_error("SlowDown")
+    with pytest.raises(boto3.exceptions.S3UploadFailedError):
+        s3_tagging.upload_tagged(client, "/tmp/x", "b", "k", "a=b")

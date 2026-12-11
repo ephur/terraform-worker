@@ -90,7 +90,7 @@ def manifest(deployment="east", plan_id=PLAN_1, created=NOW - HOUR, **fields):
         run_id="run-1",
         deployment=deployment,
         definition="network",
-        plan_key=f"tf/{deployment}/network/terraform.tfplan",
+        plan_key=f"tf/{deployment}/_tfworker/live/plans/network/{plan_id}.tfplan",
         sha256="0" * 64,
         size=1,
         created_at=created,
@@ -117,7 +117,7 @@ class World:
         key = store.record_key(plan.definition, plan.plan_id)
         put(self.s3, BUCKET, plan.plan_key, "plan bytes")
         store.write(key, plan)
-        store.point(plan.plan_key, key)
+        store.point(store.slot_key(plan.definition), key)
         return key
 
     def state(self, deployment="east", lineage="lineage-1", serial=3):
@@ -207,7 +207,7 @@ class TestPlans:
         assert change.reason == "console: discarded by olga: superseded by hand"
         assert change.at == NOW
         # the plan file goes, the record stays, and the projection follows
-        assert not world.exists("tf/east/network/terraform.tfplan")
+        assert not world.exists(f"tf/east/_tfworker/live/plans/network/{PLAN_1}.tfplan")
         assert world.row().status == "discarded"
         (entry,) = world.audit()
         assert (entry.actor, entry.action, entry.outcome) == (
@@ -318,8 +318,10 @@ class TestPlans:
         [
             "tf/prod/network/terraform.tfstate",
             "tf/east/network/terraform.tfstate",
-            "tf/east/other/terraform.tfplan",
-            "tf/east/network/../../prod/network/terraform.tfplan",
+            "tf/east/network/terraform.tfplan",
+            f"tf/east/_tfworker/live/plans/other/{PLAN_1}.tfplan",
+            f"tf/east/_tfworker/live/plans/network/{PLAN_2}.tfplan",
+            f"tf/east/_tfworker/live/plans/network/../../prod/{PLAN_1}.tfplan",
         ],
     )
     def test_a_forged_plan_key_is_never_deleted(self, world, plan_key):
