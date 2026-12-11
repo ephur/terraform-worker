@@ -15,7 +15,7 @@ import tfworker.util.log as log
 import tfworker.util.terraform as tf_util
 from tfworker.custom_types import JSONType
 from tfworker.exceptions import BackendError, ReportConflictError
-from tfworker.report import BackendLocation
+from tfworker.report import BackendLocation, layout
 
 from .base import BaseBackend, validate_backend_empty
 from .lock import LockInfo, WorkerLease
@@ -343,6 +343,24 @@ class S3Backend(BaseBackend):
             kwargs["IfMatch"] = if_match
         if create_only:
             kwargs["IfNoneMatch"] = "*"
+        tagging = layout.tagging(path)
+        if tagging:
+            try:
+                self._put_report(key, body, Tagging=tagging, **kwargs)
+                return
+            except BackendError as e:
+                if not isinstance(e.__cause__, botocore.exceptions.ClientError) or (
+                    e.__cause__.response.get("Error", {}).get("Code") != "AccessDenied"
+                ):
+                    raise
+                log.warn(
+                    f"unable to tag {key} with {tagging}, writing it untagged "
+                    "(lifecycle rules filtering on the tag will not expire it): "
+                    f"{e.__cause__}"
+                )
+        self._put_report(key, body, **kwargs)
+
+    def _put_report(self, key: str, body: str, **kwargs) -> None:
         try:
             self._s3_client.put_object(
                 Bucket=self._app_state.root_options.backend_bucket,

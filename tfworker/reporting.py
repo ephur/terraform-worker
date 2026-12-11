@@ -5,13 +5,15 @@ A dashboard or a script can then answer when a definition was last planned or
 applied, how long it took, what is pending and what failed. The worker never
 serves these records; it only writes them.
 
-Two kinds of object are written under ``<prefix>/_tfworker/``:
+Two kinds of object are written under ``<prefix>/_tfworker/`` (see
+``tfworker.report.layout``):
 
-- ``runs/YYYY/MM/DD/<record_id>.json``: one immutable ``tfworker.run/v1``
-  record per run, written when the run ends, even when it failed.
-- ``status/<definition>.json``: the latest ``tfworker.status/v1`` snapshot of
-  each definition, updated with a conditional write and retried when another
-  run updated it first.
+- ``history/YYYY/MM/runs/<record_id>.json``: one immutable
+  ``tfworker.run/v1`` record per run, written when the run ends, even when it
+  failed.
+- ``live/status/<definition>.json``: the latest ``tfworker.status/v1``
+  snapshot of each definition, updated with a conditional write and retried
+  when another run updated it first.
 
 Records hold resource addresses, output names, actions, counts and timings.
 They never hold attribute or output values from plans or state.
@@ -41,6 +43,7 @@ from tfworker.custom_types.config_file import ReportingOptions
 from tfworker.custom_types.terraform import TerraformAction, TerraformStage
 from tfworker.exceptions import BackendError, ReportConflictError
 from tfworker.phases import PhaseListener
+from tfworker.report import layout
 from tfworker.report.events import RUN_EVENT, STATUS_EVENT
 from tfworker.report.models import (
     LOCAL_MODULE_TAG,
@@ -318,8 +321,7 @@ class RunRecorder(PhaseListener):
     def _write_record(self, record: RunRecord) -> None:
         # keyed by this invocation, since a plan job and its apply job can
         # share one --run-id
-        day = record.started_at.strftime("%Y/%m/%d")
-        path = f"runs/{day}/{record.record_id}.json"
+        path = layout.run_record(record.record_id)
         try:
             self.backend.write_report(
                 path, record.model_dump_json(by_alias=True), create_only=True
@@ -334,7 +336,7 @@ class RunRecorder(PhaseListener):
         events.publish(RUN_EVENT, record.deployment, None, record, record.run_id)
 
     def _write_status(self, record: RunRecord, result: DefinitionResult) -> None:
-        path = f"status/{result.definition}.json"
+        path = layout.status(result.definition)
         for attempt in range(self.options.status_retries):
             if attempt:
                 self._sleep(random.uniform(0.05, 0.25) * 2**attempt)

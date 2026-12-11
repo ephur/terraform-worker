@@ -7,17 +7,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.exc import DataError
-from test_reconcile import (  # noqa: F401
-    NOW,
-    aws,
-    bucket,
-    engine,
-    manifest,
-    put,
-    record,
-    sessions,
-    status,
-)
+from test_reconcile import NOW, aws, bucket, engine, manifest, put  # noqa: F401
+from test_reconcile import record as report_record
+from test_reconcile import sessions, status  # noqa: F401
 from tfworker.report import BackendLocation
 from tfworker.report.events import (
     LOCK_WAITING_EVENT,
@@ -47,6 +39,8 @@ from tfworker_console.settings import ConsoleSettings
 from tfworker_console.stores import Credentials, StoreConfig
 
 PREFIX = "terraform/state/alpha"
+R1 = "01M8EE0VG000000000000000R1"
+R2 = "01M8EE0VG000000000000000R2"
 PROD = StoreConfig(
     name="prod",
     region="us-east-1",
@@ -66,6 +60,10 @@ def located(body, bucket_name="prod-state"):
     elif body.state is not None:
         body.state.bucket = bucket_name
     return body
+
+
+def record(deployment, prefix, record_id=R1, **kwargs):
+    return report_record(deployment, prefix, record_id=record_id, **kwargs)
 
 
 def event(kind, body, at=NOW, deployment="alpha", subject=None):
@@ -110,7 +108,7 @@ class TestApply:
         body = located(record("alpha", PREFIX, definitions=("net", "dns")))
         assert ingest.apply(event(RUN_EVENT, body)) == APPLIED
         (run,) = rows(sessions, db.Run)
-        assert (run.store, run.deployment, run.record_id) == ("prod", "alpha", "R1")
+        assert (run.store, run.deployment, run.record_id) == ("prod", "alpha", R1)
         assert {d.definition for d in rows(sessions, db.RunDefinition)} == {
             "net",
             "dns",
@@ -119,8 +117,8 @@ class TestApply:
         assert deployment.prefix == PREFIX
         assert deployment.record_name is None
         (seen,) = rows(sessions, db.SeenObject)
-        assert seen.key == f"{PREFIX}/_tfworker/runs/2026/11/27/R1.json"
-        assert (seen.etag, seen.kind, seen.ref) == ("", "run", "R1")
+        assert seen.key == f"{PREFIX}/_tfworker/history/2026/11/runs/{R1}.json"
+        assert (seen.etag, seen.kind, seen.ref) == ("", "run", R1)
         # a duplicate changes nothing
         assert ingest.apply(event(RUN_EVENT, body)) == UNCHANGED
         assert len(rows(sessions, db.Run)) == 1
@@ -143,7 +141,7 @@ class TestApply:
         assert row.body["updated_by_run"] == "run-R2"
         assert {d.name for d in rows(sessions, db.Definition)} == {"net"}
         (seen,) = rows(sessions, db.SeenObject)
-        assert seen.key == f"{PREFIX}/_tfworker/status/net.json"
+        assert seen.key == f"{PREFIX}/_tfworker/live/status/net.json"
 
     def test_plan_history_only_grows(self, ingest, sessions):  # noqa: F811
         pending = manifest("alpha", PREFIX)
@@ -286,7 +284,7 @@ class TestPlacing:
         ingest.apply(event(STATUS_EVENT, located(status("alpha", PREFIX))))
         dev = located(status("alpha", "tf/alpha"), bucket_name="dev-state")
         ingest.apply(event(STATUS_EVENT, dev))
-        body = record("alpha", PREFIX, record_id="R2", definitions=())
+        body = record("alpha", PREFIX, record_id=R2, definitions=())
         assert ingest.apply(event(RUN_EVENT, body)) == IGNORED
 
     def test_lock_path_without_bucket_falls_back_to_name(
@@ -322,6 +320,11 @@ class TestInvalid:
     def test_no_data(self, ingest):
         with pytest.raises(InvalidEvent, match="no data"):
             ingest.apply({"type": RUN_EVENT})
+
+    def test_run_id_must_be_a_ulid(self, ingest):
+        body = located(record("alpha", PREFIX, record_id="R1"))
+        with pytest.raises(InvalidEvent, match="not a ULID"):
+            ingest.apply(event(RUN_EVENT, body))
 
     def test_unreadable_data(self, ingest):
         with pytest.raises(InvalidEvent, match="unreadable"):
@@ -366,7 +369,9 @@ class TestReconcilerStaysTheSource:
         s3 = bucket("prod-state")
         bucket("dev-state")
         body = located(record("alpha", PREFIX))
-        put(s3, "prod-state", f"{PREFIX}/_tfworker/runs/2026/11/27/R1.json", body)
+        put(
+            s3, "prod-state", f"{PREFIX}/_tfworker/history/2026/11/runs/{R1}.json", body
+        )
         ingest.apply(event(RUN_EVENT, body))
         summary = reconciler.reconcile("prod")
         assert (summary.fetched, summary.removed, summary.errors) == (1, 0, [])

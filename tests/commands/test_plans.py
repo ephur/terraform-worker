@@ -346,7 +346,7 @@ class TestGc:
         )
         self.gc(state)
         assert status_of(s3, key).history[-1].reason == reason
-        state.backend.read_report.assert_called_with("status/def.json")
+        state.backend.read_report.assert_called_with("live/status/def.json")
 
     def test_unreadable_run_status(self, env):
         state, s3 = env

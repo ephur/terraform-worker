@@ -24,7 +24,7 @@ from tfworker_console.aws import AwsSessions
 from tfworker_console.cli import main
 from tfworker_console.migrate import upgrade
 from tfworker_console.queries import Scope
-from tfworker_console.reconcile import Reconciler, classify
+from tfworker_console.reconcile import Reconciler, classify, report_kind
 from tfworker_console.scheduler import ReconcileScheduler
 from tfworker_console.stores import Credentials, StoreConfig, load_stores
 
@@ -130,13 +130,13 @@ def seed(s3, bucket_name, prefix, deployment):
     put(
         s3,
         bucket_name,
-        f"{prefix}/_tfworker/runs/2026/11/27/R1.json",
+        f"{prefix}/_tfworker/history/2026/11/runs/R1.json",
         record(deployment, prefix),
     )
     put(
         s3,
         bucket_name,
-        f"{prefix}/_tfworker/status/net.json",
+        f"{prefix}/_tfworker/live/status/net.json",
         status(deployment, prefix),
     )
     put(
@@ -305,7 +305,9 @@ class TestReconcile:
         s3.delete_object(
             Bucket="dev-state", Key="tf/sandbox/_tfworker/plans/net/P1.json"
         )
-        s3.delete_object(Bucket="dev-state", Key="tf/sandbox/_tfworker/status/net.json")
+        s3.delete_object(
+            Bucket="dev-state", Key="tf/sandbox/_tfworker/live/status/net.json"
+        )
         summary = reconciler.reconcile("dev")
         assert summary.removed == 2
         with sessions() as session:
@@ -326,7 +328,7 @@ class TestReconcile:
             )
             assert row.local_modules is False and row.module_sources == []
         boto3.client("s3", region_name="us-west-2").delete_object(
-            Bucket="dev-state", Key="tf/sandbox/_tfworker/runs/2026/11/27/R1.json"
+            Bucket="dev-state", Key="tf/sandbox/_tfworker/history/2026/11/runs/R1.json"
         )
         reconciler.reconcile("dev")
         assert count(sessions, db.RunDefinition) == 0
@@ -387,7 +389,7 @@ class TestDiscovery:
         newer = record("prod", "env/prod-us", record_id="R2").model_copy(
             update={"started_at": NOW + timedelta(hours=1)}
         )
-        put(s3, "state", "env/prod-us/_tfworker/runs/2026/11/27/R2.json", newer)
+        put(s3, "state", "env/prod-us/_tfworker/history/2026/11/runs/R2.json", newer)
         reconciler.reconcile("s")
         with sessions() as session:
             (row,) = session.scalars(select(db.Deployment))
@@ -403,7 +405,7 @@ class TestDiscovery:
             put(
                 s3,
                 "state",
-                f"env/{segment}/_tfworker/runs/2026/11/27/{record_id}.json",
+                f"env/{segment}/_tfworker/history/2026/11/runs/{record_id}.json",
                 record("shared", f"env/{segment}", record_id=record_id),
             )
         store = StoreConfig(
@@ -426,13 +428,13 @@ class TestDiscovery:
         put(
             s3,
             "state",
-            "env/my-app/_tfworker/runs/2026/11/27/R1.json",
+            "env/my-app/_tfworker/history/2026/11/runs/R1.json",
             record("my-app", "env/my-app"),
         )
         put(
             s3,
             "state",
-            "env/my_app/_tfworker/runs/2026/11/27/R2.json",
+            "env/my_app/_tfworker/history/2026/11/runs/R2.json",
             record("my_app", "env/my_app", record_id="R2"),
         )
         store = StoreConfig(
@@ -448,13 +450,13 @@ class TestDiscovery:
 
     def test_unreadable_record_falls_back_to_segment(self, aws, sessions):
         s3 = bucket("state")
-        put(s3, "state", "env/delta/_tfworker/runs/2026/11/27/R9.json", "not json")
+        put(s3, "state", "env/delta/_tfworker/history/2026/11/runs/R9.json", "not json")
         store = StoreConfig(
             name="s", region="us-east-1", bucket="state", prefix="env/{deployment}"
         )
         summary = Reconciler([store], sessions).reconcile("s")
         assert summary.errors == [
-            "env/delta/_tfworker/runs/2026/11/27/R9.json: ValidationError"
+            "env/delta/_tfworker/history/2026/11/runs/R9.json: ValidationError"
         ]
         with sessions() as session:
             assert session.get(db.Deployment, ("s", "delta")) is not None
@@ -639,7 +641,9 @@ class TestFailures:
         mocker.patch.object(reconcile, "_get", side_effect=get)
         summary = Reconciler(two_stores, sessions).reconcile("dev")
         assert summary.fetched == 2
-        assert summary.errors == ["tf/sandbox/_tfworker/status/net.json: ClientError"]
+        assert summary.errors == [
+            "tf/sandbox/_tfworker/live/status/net.json: ClientError"
+        ]
         with sessions() as session:
             assert session.get(db.Plan, ("dev", "P1")) is not None
             assert session.get(db.Status, ("dev", "sandbox", "net")) is None
@@ -655,7 +659,7 @@ class TestFailures:
         reconciler = Reconciler(two_stores, sessions)
         assert reconciler.reconcile("dev").locks == 1
         put(s3, "dev-state", lock_key, lock_body(lock_id="lock-2"))
-        status_key = "tf/sandbox/_tfworker/status/net.json"
+        status_key = "tf/sandbox/_tfworker/live/status/net.json"
         body = json.loads(
             s3.get_object(Bucket="dev-state", Key=status_key)["Body"].read()
         )
@@ -714,7 +718,7 @@ class TestFailures:
         real_get = reconcile._get
 
         def get(client, bucket_name, key):
-            if key == "terraform/state/alpha/_tfworker/status/net.json":
+            if key == "terraform/state/alpha/_tfworker/live/status/net.json":
                 raise ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
             return real_get(client, bucket_name, key)
 
@@ -731,7 +735,7 @@ class TestFailures:
         mocker.patch.object(Reconciler, "_locks", locks)
         summary = Reconciler(two_stores, sessions).reconcile("prod")
         assert summary.errors == [
-            "terraform/state/alpha/_tfworker/status/net.json: ClientError",
+            "terraform/state/alpha/_tfworker/live/status/net.json: ClientError",
             "terraform/state/alpha: IntegrityError",
         ]
         assert summary.deployments == 1
@@ -788,18 +792,36 @@ class TestFailures:
             assert "NoSuchBucket" in session.get(db.Store, "broken").last_error
 
 
+@pytest.mark.parametrize(
+    "path,kind",
+    [
+        ("live/status/net.json", "status"),
+        ("history/2026/11/runs/R.json", "run"),
+        ("plans/net/P.json", "plan"),
+        ("live/pending/net/P", None),
+        ("status/net.json", None),
+    ],
+)
+def test_report_kind(path, kind):
+    assert report_kind(path) == kind
+
+
 def test_classify_ignores_unknown_keys():
     listing = classify(
         "p",
         [
             ("p/_tfworker/pending/net/P1", "e"),
             ("p/_tfworker/previews/R/net.tfplan", "e"),
-            ("p/_tfworker/runs/2026/R.json", "e"),
+            ("p/_tfworker/history/2026/11/runs/R.json", "e"),
+            ("p/_tfworker/runs/2026/11/27/R.json", "e"),
+            ("p/_tfworker/status/net.json", "e"),
+            ("p/_tfworker/history/2026/runs/R.json", "e"),
+            ("p/_tfworker/live/status/net/x.json", "e"),
             ("p/net/sub/terraform.tfstate", "e"),
             ("p/net/other.txt", "e"),
         ],
     )
-    assert list(listing.reports) == ["p/_tfworker/runs/2026/R.json"]
+    assert list(listing.reports) == ["p/_tfworker/history/2026/11/runs/R.json"]
     assert listing.states == {} and listing.locks == {} and listing.leases == {}
 
 
@@ -973,14 +995,18 @@ class TestCli:
 
     def test_errors_exit_nonzero(self, env, two_stores):
         boto3.client("s3", region_name="us-west-2").put_object(
-            Bucket="dev-state", Key="tf/sandbox/_tfworker/status/bad.json", Body=b"{}"
+            Bucket="dev-state",
+            Key="tf/sandbox/_tfworker/live/status/bad.json",
+            Body=b"{}",
         )
         result = CliRunner().invoke(main, ["reconcile", "--store", "dev"])
         assert result.exit_code == 1
 
     def test_store_errors_without_failing(self, env, two_stores):
         boto3.client("s3", region_name="us-west-2").put_object(
-            Bucket="dev-state", Key="tf/sandbox/_tfworker/status/bad.json", Body=b"{}"
+            Bucket="dev-state",
+            Key="tf/sandbox/_tfworker/live/status/bad.json",
+            Body=b"{}",
         )
         result = CliRunner().invoke(main, ["reconcile", "--no-fail-on-store-errors"])
         assert result.exit_code == 0, result.output
@@ -991,7 +1017,9 @@ class TestCli:
 
     def test_one_store_with_errors_without_failing(self, env):
         boto3.client("s3", region_name="us-west-2").put_object(
-            Bucket="dev-state", Key="tf/sandbox/_tfworker/status/bad.json", Body=b"{}"
+            Bucket="dev-state",
+            Key="tf/sandbox/_tfworker/live/status/bad.json",
+            Body=b"{}",
         )
         result = CliRunner().invoke(
             main, ["reconcile", "--store", "dev", "--no-fail-on-store-errors"]
@@ -1114,12 +1142,17 @@ class TestLargeRows:
             for i in range(3):
                 run = record(f"named-d{n:02d}", prefix, record_id=f"R{n}-{i}")
                 run.started_at = NOW + timedelta(minutes=i)
-                put(s3, "large-state", f"{prefix}/_tfworker/runs/R{n}-{i}.json", run)
+                put(
+                    s3,
+                    "large-state",
+                    f"{prefix}/_tfworker/history/2026/11/runs/R{n}-{i}.json",
+                    run,
+                )
         prefix = "tf/d07"
         run = self.big_record("named-big", prefix)
         run.started_at = NOW + timedelta(hours=1)
         assert len(run.model_dump_json()) > 2 * 256 * 1024
-        put(s3, "large-state", f"{prefix}/_tfworker/runs/R1.json", run)
+        put(s3, "large-state", f"{prefix}/_tfworker/history/2026/11/runs/R1.json", run)
         plan = manifest("named-big", prefix)
         plan.module_sources = run.definitions[1].module_sources * 200
         plan.history = [StatusChange(status="pending", at=NOW)]

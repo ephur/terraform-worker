@@ -1,0 +1,42 @@
+from datetime import datetime, timezone
+
+import pytest
+
+from tfworker.report import layout
+from tfworker.report.ulid import new_ulid, ulid_time
+
+AT = datetime(2026, 12, 11, 4, 5, 6, 789000, tzinfo=timezone.utc)
+ID = new_ulid(int(AT.timestamp() * 1000))
+
+
+def test_ulid_time_round_trips():
+    assert ulid_time(ID) == AT
+    assert ulid_time(ID.lower()) == AT
+    assert layout.month(ID) == "2026/12"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "plan-1",
+        "U" * 26,
+        "!" + ID[1:],
+        ID[:20] + "/../x",
+        "8" + ID[1:],
+        "7" + "Z" * 25,
+    ],
+)
+def test_not_a_ulid(value):
+    with pytest.raises(ValueError, match="is not a ULID"):
+        ulid_time(value)
+
+
+def test_paths():
+    assert layout.status("net") == "live/status/net.json"
+    assert layout.run_record(ID) == f"history/2026/12/runs/{ID}.json"
+
+
+def test_tagging():
+    assert layout.tagging(layout.run_record(ID)) == "tfworker-retention=history"
+    assert layout.tagging(layout.status("net")) == ""
