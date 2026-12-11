@@ -19,6 +19,16 @@ from tfworker.report.ulid import ulid_time
 ROOT = "_tfworker"
 LIVE = "live"
 HISTORY = "history"
+# one tag-filtered lifecycle rule per bucket expires history for every
+# deployment prefix in it
+RETENTION_TAG = ("tfworker-retention", "history")
+
+
+def tagging(path: str) -> str:
+    """The S3 ``Tagging`` value for an object at `path`, or ``""`` for none."""
+    if path.startswith(f"{HISTORY}/"):
+        return "=".join(RETENTION_TAG)
+    return ""
 
 
 def month(ulid: str) -> str:

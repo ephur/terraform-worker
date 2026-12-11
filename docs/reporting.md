@@ -35,13 +35,50 @@ Each recorded run writes beside its own state, using its own credentials, under 
 <prefix>/_tfworker/live/status/<definition>.json           # latest snapshot per definition
 ```
 
-The worker splits what it keeps under `_tfworker/` by how long it lives. `live/` holds small objects that are rewritten or removed, so it grows with the number of definitions, not runs. `history/YYYY/MM/` holds what is written once and kept, by the month its id was made (record ids are ULIDs). Nothing under `history/` is moved or rewritten by later runs, so a bucket lifecycle rule on `<prefix>/_tfworker/history/` decides how long run history is kept, and how far back the console can show it.
+The worker splits what it keeps under `_tfworker/` by how long it lives. `live/` holds small objects that are rewritten or removed, so it grows with the number of definitions, not runs. `history/YYYY/MM/` holds what is written once and kept, by the month its id was made (record ids are ULIDs). Nothing under `history/` is moved or rewritten by later runs. See [Retention](#retention) for how long it is kept.
 
 Nothing assumes a single bucket. Fleets often keep state in many accounts and buckets, so every record names its full location (backend, account id, region, bucket and state key), and that location, not the definition name, identifies a state. Definition names starting with `_` are reserved, and `worker clean` keeps the `_tfworker/` history.
 
 The run record is written at teardown, which runs whether the run succeeded or failed, and is never replaced. Each invocation gets its own `record_id`, so a plan job and its apply job that share one `--run-id` each leave a record. A phase that started but never finished (the run stopped under it) is recorded as failed. A run that stops before any definition starts writes no record.
 
 Each status file is updated with a conditional write; when two runs update the same definition at once, the one that loses re-reads, merges and retries with backoff, so neither update is lost. A status field never moves back to an older event, and a plan made before the last recorded apply never comes back as pending. A status written by a newer schema version is left alone, and fields this worker does not know are kept.
+
+## Retention
+
+The worker never deletes history; a bucket lifecycle rule does. S3 lifecycle prefixes are literal, so a rule on `<prefix>/_tfworker/history/` would be needed for every deployment. Instead every object the worker writes under `history/` carries the object tag `tfworker-retention=history`, and one rule per bucket that filters on that tag expires history for every deployment in it. That rule also sets how far back the [management console](console/README.md) can show runs, since it reads history from the bucket.
+
+| Objects | Tag | What removes them |
+| --- | --- | --- |
+| Run records, `_tfworker/history/YYYY/MM/runs/` | `tfworker-retention=history` | A lifecycle rule on the tag |
+| Status snapshots, `_tfworker/live/status/` | none | Nothing; each is rewritten in place, one per definition |
+| Saved plans, their logs, pointers, records and the pending index | none | The worker when a plan is applied or superseded, and [`worker plans gc`](running.md#worker-plans-gc) |
+| State, `.tflock` and `.tfworker-lease.*` objects | none | Never expired; terraform and the worker manage them |
+
+```hcl
+resource "aws_s3_bucket_lifecycle_configuration" "state" {
+  bucket = aws_s3_bucket.state.id
+
+  rule {
+    id     = "tfworker-history"
+    status = "Enabled"
+    filter {
+      tag {
+        key   = "tfworker-retention"
+        value = "history"
+      }
+    }
+    expiration {
+      days = 400
+    }
+    # on a versioned bucket, expiring only adds a delete marker
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+  }
+}
+```
+
+A bucket holds one lifecycle configuration, so add the rule beside any rules it already has. Tagging needs `s3:PutObjectTagging`. When a tagged write is refused with `AccessDenied`, the worker logs a warning and writes the object without the tag, so the run goes on but no tag-filtered rule will expire that object; add the permission and tag older objects by hand if needed.
 
 ## What is recorded
 
@@ -166,4 +203,4 @@ The [management console](console/events.md) can read the events from a queue, so
 
 ## IAM
 
-On top of what terraform needs, the backend credentials need `s3:GetObject` and `s3:PutObject` on `<prefix>/_tfworker/*` (plus `s3:DeleteObject` and `s3:ListBucket` there for the pending plan index), `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on saved plans and their pointers, `s3:GetObject` on the state (for lineage and serial), and `sts:GetCallerIdentity` for the account id. Applying a plan from `--plan-file-path` with an S3 backend needs the `_tfworker` permissions too, since it marks the definition's pending backend plans stale. Publishing events uses the worker's main AWS session, not the backend credentials; see [AWS setup for the event stream](aws-events.md#worker).
+On top of what terraform needs, the backend credentials need `s3:GetObject` and `s3:PutObject` on `<prefix>/_tfworker/*`, `s3:PutObjectTagging` on `<prefix>/_tfworker/history/*` for the [retention tag](#retention) (plus `s3:DeleteObject` and `s3:ListBucket` there for the pending plan index), `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on saved plans and their pointers, `s3:GetObject` on the state (for lineage and serial), and `sts:GetCallerIdentity` for the account id. Applying a plan from `--plan-file-path` with an S3 backend needs the `_tfworker` permissions too, since it marks the definition's pending backend plans stale. Publishing events uses the worker's main AWS session, not the backend credentials; see [AWS setup for the event stream](aws-events.md#worker).

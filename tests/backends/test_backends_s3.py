@@ -984,6 +984,58 @@ class TestS3BackendReports:
                 backend.write_report("x.json", "{}")
 
     @mock_aws
+    def test_history_reports_are_tagged(self, mock_authenticators):
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        backend.write_report("history/2026/11/runs/r1.json", "{}")
+        backend.write_report("live/status/def1.json", "{}")
+        tags = {
+            key: backend._s3_client.get_object_tagging(
+                Bucket="test-bucket", Key=f"prefix/_tfworker/{key}"
+            )["TagSet"]
+            for key in ("history/2026/11/runs/r1.json", "live/status/def1.json")
+        }
+        assert tags == {
+            "history/2026/11/runs/r1.json": [
+                {"Key": "tfworker-retention", "Value": "history"}
+            ],
+            "live/status/def1.json": [],
+        }
+
+    @mock_aws
+    def test_untagged_when_tagging_is_denied(self, mock_authenticators, mocker):
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        real_put = backend._s3_client.put_object
+        denied = botocore.exceptions.ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "no"}}, "PutObject"
+        )
+
+        def put(**kwargs):
+            if "Tagging" in kwargs:
+                raise denied
+            return real_put(**kwargs)
+
+        mocker.patch.object(backend._s3_client, "put_object", side_effect=put)
+        warn = mocker.patch("tfworker.backends.s3.log.warn")
+        backend.write_report("history/2026/11/runs/r1.json", "{}", create_only=True)
+        assert backend.read_report("history/2026/11/runs/r1.json")[0] == "{}"
+        assert "unable to tag" in warn.call_args.args[0]
+
+    @mock_aws
+    def test_tagged_write_keeps_other_errors(self, mock_authenticators, mocker):
+        from tfworker.exceptions import ReportConflictError
+
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        backend.write_report("history/2026/11/runs/r1.json", "{}")
+        with pytest.raises(ReportConflictError):
+            backend.write_report("history/2026/11/runs/r1.json", "{}", create_only=True)
+        slow = botocore.exceptions.ClientError(
+            {"Error": {"Code": "SlowDown", "Message": "no"}}, "PutObject"
+        )
+        mocker.patch.object(backend._s3_client, "put_object", side_effect=slow)
+        with pytest.raises(BackendError, match="unable to write report"):
+            backend.write_report("history/2026/11/runs/r2.json", "{}")
+
+    @mock_aws
     def test_clean_keeps_run_history(self, mock_authenticators, empty_state):
         backend = S3Backend(mock_authenticators, "test-deployment")
         s3 = backend._s3_client

@@ -27,3 +27,8 @@ def test_not_a_ulid(value):
 def test_paths():
     assert layout.status("net") == "live/status/net.json"
     assert layout.run_record(ID) == f"history/2026/12/runs/{ID}.json"
+
+
+def test_tagging():
+    assert layout.tagging(layout.run_record(ID)) == "tfworker-retention=history"
+    assert layout.tagging(layout.status("net")) == ""
