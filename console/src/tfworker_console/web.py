@@ -51,7 +51,10 @@ PLANS_PAGE_SIZE = 50
 # resources a plan page lists per action before offering the rest
 PLAN_GROUP_ROWS = 200
 NOTICE_CHARS = 1000
-SORT_SCRIPT = (resources.files("tfworker_console") / "static" / "sort.js").read_text()
+SCRIPTS = {
+    name: (resources.files("tfworker_console") / "static" / name).read_text()
+    for name in ("sort.js", "columns.js")
+}
 
 
 def _scope_pairs(scope: Scope) -> list:
@@ -637,14 +640,16 @@ def audit_page(
     )
 
 
-@router.get("/static/sort.js", include_in_schema=False)
-def sort_script():
+@router.get("/static/{name}", include_in_schema=False)
+def static_script(name: str):
     """
-    Sorts a table by a column heading's button and picks a bulk preview's
-    columns, kept in the browser; no data leaves the page.
+    Table sorting (sort.js) and a bulk preview's column picker (columns.js),
+    kept in the browser; no data leaves the page.
     """
+    if name not in SCRIPTS:
+        raise HTTPException(404, f"no static file {name}")
     return Response(
-        SORT_SCRIPT,
+        SCRIPTS[name],
         media_type="text/javascript",
         headers={"Cache-Control": "public, max-age=3600"},
     )

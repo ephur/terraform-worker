@@ -59,6 +59,8 @@ The project uses [uv](https://docs.astral.sh/uv/) to manage its environment and 
 
 `uv sync` creates `.venv` and installs the dev dependency group by default. Run tools through `uv run`, for example `uv run pytest -k my_test`.
 
+Naming conventions are in [CONTRIBUTING.md](CONTRIBUTING.md#naming).
+
 ### Documentation
 
 User docs are Markdown under `docs/`. The pages in `docs/reference/` are generated from the CLI options and the configuration models; after changing either, run `make docs` and commit the result. CI fails when they are out of date.

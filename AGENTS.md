@@ -17,6 +17,7 @@
 ## Coding Style & Naming Conventions
 - Python with 4‑space indents and explicit type hints on public APIs.
 - Naming: `snake_case` for modules/functions, `PascalCase` for classes, `UPPER_SNAKE` for constants.
+- The console's naming convention (function verbs, `get_` for FastAPI dependencies, reason names) is in [CONTRIBUTING.md](CONTRIBUTING.md#naming).
 - Follow the existing style; prefer minimal diffs over rewrites. Keep functions focused and small.
 
 ## Testing Guidelines
