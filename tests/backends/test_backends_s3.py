@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import boto3
@@ -289,6 +290,16 @@ class TestS3BackendListBucketFiles:
             assert backend.remotes == ["def1"]
             assert backend.remotes == ["def1"]
         ls.assert_called_once()
+
+    @mock_aws
+    def test_remotes_listed_outside_click_context(self, mock_authenticators, mocker):
+        s3 = boto3.client("s3")
+        s3.create_bucket(Bucket="test-bucket")
+        s3.put_object(Bucket="test-bucket", Key="prefix/def1/terraform.tfstate")
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        mocker.patch("click.get_current_context", side_effect=RuntimeError)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert pool.submit(lambda: backend.remotes).result() == ["def1"]
 
     @mock_aws
     def test_remotes_logs_listing_progress(self, mock_authenticators, mocker):

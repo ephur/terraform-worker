@@ -697,9 +697,8 @@ class S3Backend(BaseBackend):
         deployment's prefix, see _definition_from_state_key.
         """
         bucket_files = set()
-        root_options = click.get_current_context().obj.root_options
-        bucket = root_options.backend_bucket
-        prefix = root_options.backend_prefix.format(deployment=self._deployment)
+        bucket = self._app_state.root_options.backend_bucket
+        prefix = self._rendered_prefix
         log.trace(f"listing definition prefixes in: {bucket}/{prefix}")
         s3_paginator = self._s3_client.get_paginator("list_objects_v2").paginate(
             Bucket=bucket, Prefix=prefix
