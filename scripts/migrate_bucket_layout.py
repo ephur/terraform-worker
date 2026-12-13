@@ -77,7 +77,10 @@ def merge(old: DefinitionStatus, live: Optional[DefinitionStatus]) -> Definition
         and applied.at >= pending.at
     ):
         merged.pending_plan = None
-    merged.updated_at = max(old.updated_at, live.updated_at)
+    if old.updated_at > live.updated_at:
+        merged.updated_at = old.updated_at
+        merged.updated_by_run = old.updated_by_run
+        merged.state = old.state
     return merged
 
 

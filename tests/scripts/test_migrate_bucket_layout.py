@@ -191,6 +191,7 @@ def test_status_keeps_the_newer_of_each_event(old):
     assert dns["last_apply"]["run_id"] == "r4"
     assert dns["last_plan"]["run_id"] == "r1"
     assert dns["pending_plan"] is None
+    assert (dns["updated_at"][:10], dns["updated_by_run"]) == ("2026-11-07", "r7")
     assert f"merge {ROOT}/status/dns.json -> {live}" in lines
 
 
