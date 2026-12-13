@@ -209,6 +209,12 @@ class S3ManifestStore(ManifestStore):
         run = f"{run_id}/" if run_id else ""
         return manifest_key(f"{self._prefix}/{run}{definition}/{PLAN_NAME}")
 
+    def plan_id_of(self, key: str) -> str:
+        """The plan id a plan record's key names, in either layout."""
+        if self.is_old(key):
+            return key.rsplit("/", 1)[-1][: -len(".json")]
+        return key.rsplit("/", 2)[-2]
+
     def is_old(self, key: str) -> bool:
         """Whether `key` is a plan record in the layout before live/history."""
         return key.startswith(self._key(OLD_RECORDS))
