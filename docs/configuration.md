@@ -139,7 +139,7 @@ remote_vars:
     vpc: network.outputs.vpc_id
 ```
 
-The definition uses them as `local.vpc_id`, `local.ids` and so on. The referenced definition's state is read from the backend, so it does not need to be part of the current run. `worker terraform --backend-use-all-remotes` adds a data source for every state in the deployment, not only the referenced ones.
+The definition uses them as `local.vpc_id`, `local.ids` and so on. The referenced definition's state is read from the backend, so it does not need to be part of the current run. `worker terraform --backend-use-all-remotes` adds a data source for every definition in the configuration that has state, not only the referenced ones. `--limit` does not narrow that list, and state under the prefix for a name that is not in the configuration is never used.
 
 ### Global variables
 

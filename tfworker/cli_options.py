@@ -365,7 +365,7 @@ class CLIOptionsTerraform(FreezableBaseModel):
     backend_use_all_remotes: bool = Field(
         False,
         json_schema_extra={"env": "WORKER_BACKEND_USE_ALL_REMOTES"},
-        description="Generate remote data sources based on all definition paths present in the backend",
+        description="Generate remote data sources for every configured definition that has state in the backend",
     )
     plan_failures: bool = Field(
         True,
