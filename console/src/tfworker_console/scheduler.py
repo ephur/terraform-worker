@@ -31,12 +31,7 @@ class ReconcileScheduler:
     def run_once(self) -> None:
         try:
             for summary in self.reconciler.reconcile_all():
-                log.info(
-                    f"reconciled {summary.store}: {summary.deployments} deployments, "
-                    f"{summary.fetched} fetched, {summary.discarded} discarded, "
-                    f"{summary.skipped} unchanged, "
-                    f"{summary.removed} removed, {summary.locks} locks held"
-                )
+                summary.log(log)
         except Exception as e:  # the schedule must keep running
             failure(log, "scheduled reconcile failed", e)
 
