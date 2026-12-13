@@ -132,7 +132,8 @@ class PlansCommand(BaseCommand):
             except ValueError:
                 pass
         keys = {
-            key.rsplit("/", 2)[-2]: key for key, _ in self._records(definition, months)
+            self.store.plan_id_of(key): key
+            for key, _ in self._records(definition, months)
         }
         now = self._now()
         failed = False

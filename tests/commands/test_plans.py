@@ -628,3 +628,69 @@ class TestCli:
 
 def test_now_is_aware():
     assert PlansCommand._now().tzinfo is timezone.utc
+
+
+def save_old(s3, plan_id, definition="def", **fields):
+    """A pending plan as a 2.x worker saved it, at the old keys."""
+    plan_key = f"{PREFIX}/{definition}/terraform.tfplan"
+    values = dict(
+        plan_id=plan_id,
+        run_id="planner",
+        deployment="dep",
+        definition=definition,
+        plan_key=plan_key,
+        base_lineage="lin",
+        base_serial=4,
+        sha256="0" * 64,
+        size=4,
+        created_at=NOW - timedelta(hours=1),
+        expires_at=NOW + timedelta(days=1),
+    )
+    values.update(fields)
+    key = f"{PREFIX}/_tfworker/plans/{definition}/{plan_id}.json"
+    body = PlanManifest(**values).model_dump_json(by_alias=True).encode()
+    for k, v in (
+        (key, body),
+        (f"{plan_key}.manifest.json", key.encode()),
+        (plan_key, b"plan"),
+        (f"{PREFIX}/_tfworker/pending/{definition}/{plan_id}", key.encode()),
+    ):
+        s3.put_object(Bucket=BUCKET, Key=k, Body=v)
+    return key
+
+
+class TestOldLayout:
+    def test_list_includes_old_plans(self, env, capsys):
+        state, s3 = env
+        save_old(s3, A)
+        save(s3, B, definition="other")
+        command(state).list_plans((), None, False)
+        out = capsys.readouterr().out
+        assert f"{A}  def  pending" in out
+        assert f"{B}  other  pending" in out
+
+    def test_discards_an_old_plan(self, env, capsys):
+        state, s3 = env
+        key = save_old(s3, A)
+        command(state).discard([A], "bad change", None)
+        assert status_of(s3, key).status == "discarded"
+        for gone in (
+            f"{PREFIX}/def/terraform.tfplan",
+            f"{PREFIX}/def/terraform.tfplan.manifest.json",
+            f"{PREFIX}/_tfworker/pending/def/{A}",
+        ):
+            assert not exists(s3, gone)
+        assert f"discarded {A} (def)" in capsys.readouterr().out
+
+    def test_gc_expires_an_old_plan(self, env):
+        state, s3 = env
+        key = save_old(s3, A, expires_at=NOW - timedelta(minutes=1))
+        command(state).gc(False, None, False)
+        assert status_of(s3, key).status == "expired"
+        assert not exists(s3, f"{PREFIX}/_tfworker/pending/def/{A}")
+
+    def test_plan_ids_of_both_layouts(self, env):
+        _, s3 = env
+        store = S3ManifestStore(s3, BUCKET, PREFIX)
+        assert store.plan_id_of(store.record_key("def", A)) == A
+        assert store.plan_id_of(f"{PREFIX}/_tfworker/plans/def/{A}.json") == A
