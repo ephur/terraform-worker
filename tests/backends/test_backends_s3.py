@@ -39,12 +39,29 @@ class TestS3BackendInit:
         ls.assert_not_called()
 
     @mock_aws
-    def test_init_without_provisioning_auth_failure(self, mock_authenticators):
-        expired = botocore.exceptions.ClientError(
-            {"Error": {"Code": "ExpiredToken"}}, "HeadBucket"
-        )
-        with patch("botocore.client.BaseClient._make_api_call", side_effect=expired):
-            with pytest.raises(BackendError, match="AWS authentication failed"):
+    @pytest.mark.parametrize(
+        "code, match",
+        [
+            ("403", "AWS authentication failed"),
+            ("400", "AWS authentication failed"),
+            ("ExpiredToken", "AWS authentication failed"),
+            ("404", "backend bucket test-bucket not found"),
+            ("500", "unable to check backend bucket"),
+        ],
+    )
+    def test_init_without_provisioning_bucket_errors(
+        self, mock_authenticators, code, match
+    ):
+        error = botocore.exceptions.ClientError({"Error": {"Code": code}}, "HeadBucket")
+        with patch("botocore.client.BaseClient._make_api_call", side_effect=error):
+            with pytest.raises(BackendError, match=match):
+                S3Backend(mock_authenticators, "test-deployment", provision=False)
+
+    @mock_aws
+    def test_init_without_provisioning_connection_error(self, mock_authenticators):
+        error = botocore.exceptions.EndpointConnectionError(endpoint_url="x")
+        with patch("botocore.client.BaseClient._make_api_call", side_effect=error):
+            with pytest.raises(BackendError, match="unable to check backend bucket"):
                 S3Backend(mock_authenticators, "test-deployment", provision=False)
 
     @mock_aws
@@ -329,6 +346,24 @@ class TestS3BackendRemotes:
             assert pool.submit(lambda: backend.remotes).result() == ["def1"]
 
     @mock_aws
+    def test_remotes_more_definitions_than_workers(self, mock_authenticators):
+        names = [f"def{i:02d}" for i in range(25)]
+        put_states(*(f"prefix/{n}/terraform.tfstate" for n in names[::2]))
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        backend._app_state.loaded_config.definitions = {n: {} for n in names}
+        assert backend.remotes == names[::2]
+
+    @mock_aws
+    def test_remotes_check_error_propagates(self, mock_authenticators, mocker):
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        backend._app_state.loaded_config.definitions = {"def1": {}, "def2": {}}
+        slow = botocore.exceptions.ClientError({"Error": {"Code": "SlowDown"}}, "Head")
+        mocker.patch.object(backend._s3_client, "head_object", side_effect=slow)
+        with pytest.raises(BackendError, match="unable to check state"):
+            backend.remotes
+        assert backend._bucket_files is None
+
+    @mock_aws
     def test_remotes_auth_failure(self, mock_authenticators, mocker):
         backend = S3Backend(mock_authenticators, "test-deployment")
         backend._app_state.loaded_config.definitions = {"def1": {}}
@@ -374,6 +409,29 @@ class TestStateHelpers:
         )
         with pytest.raises(BackendError, match="unable to check state"):
             head_state(s3, "test-bucket", "k")
+
+    @mock_aws
+    def test_read_state_missing_or_empty(self):
+        put_states()
+        s3 = boto3.client("s3")
+        s3.put_object(Bucket="test-bucket", Key="empty", Body=b"")
+        assert read_state(s3, "test-bucket", "missing") is None
+        assert read_state(s3, "test-bucket", "empty") is None
+
+    @pytest.mark.parametrize(
+        "error, match",
+        [
+            ("AccessDenied", "AWS authentication failed"),
+            ("SlowDown", "unable to read state"),
+        ],
+    )
+    @mock_aws
+    def test_read_state_errors(self, mocker, error, match):
+        s3 = boto3.client("s3")
+        failure = botocore.exceptions.ClientError({"Error": {"Code": error}}, "Get")
+        mocker.patch.object(s3, "get_object", side_effect=failure)
+        with pytest.raises(BackendError, match=match):
+            read_state(s3, "test-bucket", "k")
 
     @pytest.mark.parametrize(
         "body, match",
@@ -1065,6 +1123,17 @@ class TestS3BackendReports:
         )
         with pytest.raises(BackendError, match="lineage"):
             backend.state_version("def1")
+        backend._s3_client.put_object(
+            Bucket="test-bucket",
+            Key="prefix/def1/terraform.tfstate",
+            Body='{"lineage": "abc", "serial": "x"}',
+        )
+        with pytest.raises(BackendError, match="lineage"):
+            backend.state_version("def1")
+        backend._s3_client.put_object(
+            Bucket="test-bucket", Key="prefix/def1/terraform.tfstate", Body=""
+        )
+        assert backend.state_version("def1") is None
 
     @mock_aws
     def test_report_round_trip_and_conditions(self, mock_authenticators):

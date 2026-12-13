@@ -24,7 +24,7 @@ from .lock import LockInfo, WorkerLease
 
 LEASE_SUFFIX = ".tfworker-lease"
 MISSING = ("NoSuchKey", "NotFound", "404")
-STATE_CHECK_WORKERS = 16
+STATE_CHECK_WORKERS = 10
 REPORT_DIR = "_tfworker"
 
 if TYPE_CHECKING:
@@ -95,16 +95,30 @@ class S3Backend(BaseBackend):
             self._authenticator.backend_session.client("s3")
         )
 
-        self._bucket_files: Optional[set] = None
+        self._bucket_files: Optional[List[str]] = None
         self._bucket_files_lock = threading.Lock()
-        with _auth_errors():
-            if provision:
+        if provision:
+            with _auth_errors():
                 self._ensure_locking_table()
                 self._ensure_backend_bucket()
-            else:
-                self._s3_client.head_bucket(
-                    Bucket=self._app_state.root_options.backend_bucket
-                )
+        else:
+            self._check_bucket()
+
+    def _check_bucket(self) -> None:
+        """Fail early on bad credentials or a missing bucket, without creating anything."""
+        bucket = self._app_state.root_options.backend_bucket
+        try:
+            with _auth_errors():
+                self._s3_client.head_bucket(Bucket=bucket)
+        except botocore.exceptions.ClientError as e:
+            code = e.response.get("Error", {}).get("Code")
+            if code in ("403", "400"):
+                raise BackendError(f"AWS authentication failed: {e}") from e
+            if code in MISSING:
+                raise BackendError(f"backend bucket {bucket} not found") from e
+            raise BackendError(f"unable to check backend bucket {bucket}: {e}") from e
+        except botocore.exceptions.BotoCoreError as e:
+            raise BackendError(f"unable to check backend bucket {bucket}: {e}") from e
 
     @property
     def remotes(self) -> list:
@@ -310,7 +324,7 @@ class S3Backend(BaseBackend):
             return None
         try:
             return str(state["lineage"]), int(state["serial"])
-        except (KeyError, TypeError) as e:
+        except (KeyError, TypeError, ValueError) as e:
             raise BackendError(
                 f"unable to read the lineage of {definition} state: {e}"
             ) from e
@@ -754,12 +768,15 @@ def head_state(client, bucket: str, key: str) -> Optional[dict]:
 
 
 def read_state(client, bucket: str, key: str) -> Optional[dict]:
-    """A state object's JSON, or None when it is missing."""
+    """A state object's JSON, or None when it is missing or empty."""
     try:
         with _auth_errors():
             obj = client.get_object(Bucket=bucket, Key=key)
         with closing(obj["Body"]) as body:
-            state = json.load(body)
+            text = body.read()
+        if not text:
+            return None
+        state = json.loads(text)
     except botocore.exceptions.ClientError as e:
         if e.response.get("Error", {}).get("Code") in MISSING:
             return None
