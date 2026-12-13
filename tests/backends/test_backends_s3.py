@@ -17,18 +17,19 @@ class TestS3BackendInit:
         assert backend._deployment == "test-deployment"
         assert backend._s3_client is not None
         assert backend._ddb_client is not None
-        assert backend._bucket_files is not None
+        assert backend._bucket_files is None
 
     @mock_aws
     def test_init_without_provisioning(self, mock_authenticators):
         with (
             patch.object(S3Backend, "_ensure_locking_table") as table,
             patch.object(S3Backend, "_ensure_backend_bucket") as bucket,
-            patch.object(S3Backend, "_list_bucket_definitions", return_value=[]),
+            patch.object(S3Backend, "_list_bucket_definitions", return_value=[]) as ls,
         ):
             S3Backend(mock_authenticators, "test-deployment", provision=False)
         table.assert_not_called()
         bucket.assert_not_called()
+        ls.assert_not_called()
 
     @mock_aws
     def test_init_success_alt_region(
@@ -41,7 +42,7 @@ class TestS3BackendInit:
         assert backend._deployment == "test-deployment"
         assert backend._s3_client is not None
         assert backend._ddb_client is not None
-        assert backend._bucket_files is not None
+        assert backend._bucket_files is None
 
     @mock_aws
     def test_init_success_undefined_deployment(
@@ -268,6 +269,79 @@ class TestS3BackendListBucketFiles:
         bucket_files = backend._list_bucket_definitions()
         assert bucket_files == {"def1", "def2"}
         assert sorted(backend.remotes) == sorted(["def1", "def2"])
+
+    @mock_aws
+    def test_remotes_listed_once_on_first_use(self, mock_authenticators):
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        with patch.object(
+            S3Backend, "_list_bucket_definitions", return_value={"def1"}
+        ) as ls:
+            assert backend.remotes == ["def1"]
+            assert backend.remotes == ["def1"]
+        ls.assert_called_once()
+
+    @mock_aws
+    def test_remotes_logs_listing_progress(self, mock_authenticators, mocker):
+        s3 = boto3.client("s3")
+        s3.create_bucket(Bucket="test-bucket")
+        s3.put_object(Bucket="test-bucket", Key="prefix/def1/terraform.tfstate")
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        pages = [{"KeyCount": 1, "Contents": [{"Key": "prefix/x.json"}]}] * 9 + [
+            {"KeyCount": 1, "Contents": [{"Key": "prefix/def1/terraform.tfstate"}]}
+        ]
+        paginator = mocker.MagicMock()
+        paginator.paginate.return_value = pages
+        mocker.patch.object(backend._s3_client, "get_paginator", return_value=paginator)
+        debug = mocker.patch.object(log, "debug")
+        assert backend.remotes == ["def1"]
+        messages = [c.args[0] for c in debug.call_args_list]
+        assert "listed 10 objects in test-bucket/prefix" in messages
+        assert "found 1 definition states among 10 objects" in messages
+
+    @mock_aws
+    def test_remotes_auth_failure(self, mock_authenticators):
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        with patch.object(
+            S3Backend,
+            "_list_bucket_definitions",
+            side_effect=botocore.exceptions.NoCredentialsError(),
+        ):
+            with pytest.raises(BackendError, match="AWS authentication failed"):
+                backend.remotes
+
+
+class TestS3BackendGetState:
+    @mock_aws
+    def test_get_state_reads_without_listing(self, mock_authenticators):
+        s3 = boto3.client("s3")
+        s3.create_bucket(Bucket="test-bucket")
+        s3.put_object(
+            Bucket="test-bucket",
+            Key="prefix/def1/terraform.tfstate",
+            Body=b'{"serial": 3}',
+        )
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        with patch.object(S3Backend, "_list_bucket_definitions") as ls:
+            assert backend.get_state("def1") == {"serial": 3}
+        ls.assert_not_called()
+
+    @pytest.mark.parametrize("remote", ["missing", "_tfworker", "a/b", ""])
+    @mock_aws
+    def test_get_state_not_found(self, mock_authenticators, remote):
+        boto3.client("s3").create_bucket(Bucket="test-bucket")
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        with pytest.raises(BackendError, match="not found in backend"):
+            backend.get_state(remote)
+
+    @mock_aws
+    def test_get_state_other_error(self, mock_authenticators, mocker):
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        denied = botocore.exceptions.ClientError(
+            {"Error": {"Code": "AccessDenied"}}, "GetObject"
+        )
+        mocker.patch.object(backend._s3_client, "get_object", side_effect=denied)
+        with pytest.raises(botocore.exceptions.ClientError):
+            backend.get_state("def1")
 
 
 class TestDefinitionFromStateKey:
