@@ -79,16 +79,38 @@ def old_plan(s3, plan_id, definition, folder, status="pending"):
         put(s3, f"{ROOT}/pending/{definition}/{plan_id}", record)
 
 
-def status(updated_at):
-    return json.dumps({"updated_at": updated_at})
+def event(action, day, status="succeeded"):
+    return {
+        "run_id": f"r{day}",
+        "action": action,
+        "status": status,
+        "at": f"2026-11-{day:02d}T00:00:00Z",
+    }
+
+
+def status(day, **events):
+    return json.dumps(
+        {
+            "deployment": "east",
+            "definition": "net",
+            "state": {"backend": "s3", "bucket": BUCKET, "state_key": STATE},
+            "updated_at": f"2026-11-{day:02d}T00:00:00Z",
+            "updated_by_run": f"r{day}",
+            **events,
+        }
+    )
+
+
+def snapshot(s3, key):
+    return json.loads(read(s3, key))
 
 
 @pytest.fixture
 def old(s3):
     put(s3, f"{ROOT}/runs/2026/11/05/{RUN}.json", "{}")
-    put(s3, f"{ROOT}/status/net.json", status("2026-11-05T00:00:00Z"))
-    put(s3, f"{ROOT}/status/dns.json", status("2026-11-04T00:00:00Z"))
-    put(s3, f"{ROOT}/live/status/dns.json", status("2026-11-05T00:00:00Z"))
+    put(s3, f"{ROOT}/status/net.json", status(5, last_apply=event("apply", 5)))
+    put(s3, f"{ROOT}/status/dns.json", status(4, last_apply=event("apply", 4)))
+    put(s3, f"{ROOT}/live/status/dns.json", status(6, last_plan=event("plan", 6)))
     old_plan(s3, NET, "net", f"{P}/net")
     old_plan(s3, DNS, "dns", f"{P}/run-7/dns", status="applying")
     old_plan(s3, STALE, "net", f"{P}/run-6/net", status="stale")
@@ -142,36 +164,78 @@ def test_moves_finished_history_and_leaves_live_plans(old):
     assert store.read(store.record_key("net", OLD))[0].status == "applied"
     assert tag(s3, store.record_key("net", OLD)) == "history"
     assert tag(s3, f"{ROOT}/live/status/net.json") is None
-    assert json.loads(read(s3, f"{ROOT}/live/status/dns.json"))["updated_at"] == (
-        "2026-11-05T00:00:00Z"
-    )
+    dns = snapshot(s3, f"{ROOT}/live/status/dns.json")
+    assert dns["last_apply"]["run_id"] == "r4"
+    assert dns["last_plan"]["run_id"] == "r6"
+    assert dns["updated_at"].startswith("2026-11-06")
+    assert snapshot(s3, f"{ROOT}/live/status/net.json")["last_apply"]["run_id"] == "r5"
     for plan, state in ((NET, "pending"), (DNS, "applying")):
         record = f"{ROOT}/plans/{'net' if plan == NET else 'dns'}/{plan}.json"
         assert f"left {record}: plan is {state}; workers read it in place" in lines
 
 
-def test_a_newer_old_status_replaces_the_live_one(old):
-    put(old, f"{ROOT}/status/dns.json", status("2026-11-06T00:00:00Z"))
-    lines = run(old)
+def test_status_keeps_the_newer_of_each_event(old):
     live = f"{ROOT}/live/status/dns.json"
-    assert json.loads(read(old, live))["updated_at"] == "2026-11-06T00:00:00Z"
-    assert f"copy {ROOT}/status/dns.json -> {live} (newer)" in lines
+    put(
+        old,
+        live,
+        status(6, last_apply=event("apply", 3), pending_plan=event("plan", 2)),
+    )
+    put(
+        old,
+        f"{ROOT}/status/dns.json",
+        status(7, last_plan=event("plan", 1), last_apply=event("apply", 4)),
+    )
+    lines = run(old)
+    dns = snapshot(old, live)
+    assert dns["last_apply"]["run_id"] == "r4"
+    assert dns["last_plan"]["run_id"] == "r1"
+    assert dns["pending_plan"] is None
+    assert f"merge {ROOT}/status/dns.json -> {live}" in lines
 
 
-def test_a_status_written_meanwhile_is_kept(old, monkeypatch):
-    put(old, f"{ROOT}/status/dns.json", status("2026-11-06T00:00:00Z"))
-    real = old.put_object
+def test_a_live_status_holding_everything_is_kept(old):
+    live = f"{ROOT}/live/status/dns.json"
+    put(old, live, status(6, last_apply=event("apply", 5)))
+    before = read(old, live)
+    lines = run(old)
+    assert read(old, live) == before
+    assert f"kept {live}: holds everything {ROOT}/status/dns.json does" in lines
+    assert f"{ROOT}/status/dns.json" not in keys(old)
 
-    def put_object(**kwargs):
-        if "IfMatch" in kwargs:
+
+@pytest.mark.parametrize("call", ["put_object", "delete_object"])
+def test_a_status_written_meanwhile_is_kept(old, monkeypatch, call):
+    real = getattr(old, call)
+
+    def conditional(**kwargs):
+        if "IfMatch" in kwargs or "IfNoneMatch" in kwargs:
             raise botocore.exceptions.ClientError(
-                {"Error": {"Code": "PreconditionFailed"}}, "PutObject"
+                {"Error": {"Code": "PreconditionFailed"}}, call
             )
         return real(**kwargs)
 
-    monkeypatch.setattr(old, "put_object", put_object)
+    monkeypatch.setattr(old, call, conditional)
     lines = run(old)
-    assert f"kept {ROOT}/live/status/dns.json: a worker wrote it meanwhile" in lines
+    assert f"left {ROOT}/status/dns.json: changed meanwhile; run the script again" in (
+        lines
+    )
+    assert f"{ROOT}/status/dns.json" in keys(old)
+
+
+def test_dry_run_merges_no_status(old):
+    before = read(old, f"{ROOT}/live/status/dns.json")
+    run(old, dry_run=True)
+    assert read(old, f"{ROOT}/live/status/dns.json") == before
+
+
+def test_plan_records_with_unknown_status_are_left(s3):
+    record = f"{ROOT}/plans/net/{NET}.json"
+    put(s3, record, json.dumps({"plan_id": NET}))
+    put(s3, f"{ROOT}/plans/net/{DNS}.json", json.dumps({"status": "weird"}))
+    lines = run(s3)
+    assert f"left {record}: plan is None; workers read it in place" in lines
+    assert keys(s3) == {record, f"{ROOT}/plans/net/{DNS}.json"}
 
 
 def test_an_unreadable_status_is_left(old):

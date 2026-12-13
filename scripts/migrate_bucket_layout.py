@@ -14,8 +14,8 @@ applied, superseded or expire, and the worker removes their old keys. This
 script moves what no longer changes, under `<prefix>/_tfworker/`:
 
 - run records, `runs/YYYY/MM/DD/<id>.json`, to `history/YYYY/MM/runs/`
-- status snapshots, `status/<definition>.json`, to `live/status/`, unless the
-  snapshot there is as new
+- status snapshots, `status/<definition>.json`, merged into `live/status/`
+  event by event, the newer of each kept
 - records of finished plans, `plans/<definition>/<plan_id>.json`, to
   `history/YYYY/MM/plans/<definition>/<plan_id>/manifest.json`, deleting their
   `pending/` index entries
@@ -25,9 +25,9 @@ Records of plans still pending or applying are listed and left. A
 listed, and deleted only with --delete-orphans; a 2.x worker would apply it
 without the apply gate.
 
-Every object written is checked before any old key is deleted. Nothing the
-script moves changes once written, so it can run while workers run, and again
-later for what 2.x workers wrote since. --dry-run lists what would change, and
+Every copy is checked before any old key is deleted, and status snapshots are
+written and deleted conditionally, so the script can run while workers run, and
+again later for what 2.x workers wrote since. --dry-run lists what would change, and
 --keep-old leaves the old keys. Afterwards, run `tfworker-console reconcile
 --rebuild` against every console that reads the bucket.
 """
@@ -37,12 +37,13 @@ import json
 import re
 import sys
 from datetime import datetime
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple, get_args
 
 import boto3
 import botocore.exceptions
 
-from tfworker.report import layout
+from tfworker.report import DefinitionStatus, layout
+from tfworker.report.plans import TRANSITIONS, PlanStatus
 
 PLAN = "terraform.tfplan"
 POINTER = "terraform.tfplan.manifest.json"
@@ -50,7 +51,34 @@ OLD_RUN = re.compile(r"^runs/(\d{4})/(\d{2})/\d{2}/([^/]+)\.json$")
 OLD_STATUS = re.compile(r"^status/([^/]+)\.json$")
 OLD_RECORD = re.compile(r"^plans/([^/]+)/([^/]+)\.json$")
 OLD_PENDING = re.compile(r"^pending/([^/]+)/([^/]+)$")
-UNFINISHED = ("pending", "applying")
+EVENTS = ("last_plan", "last_apply", "last_failure", "pending_plan")
+
+
+def finished(status) -> bool:
+    """Whether a plan record's status can no longer change."""
+    return status in get_args(PlanStatus) and status not in TRANSITIONS
+
+
+def merge(old: DefinitionStatus, live: Optional[DefinitionStatus]) -> DefinitionStatus:
+    """Both snapshots' events, the newer of each kept, as the worker merges them."""
+    if live is None:
+        return old
+    merged = live.model_copy(deep=True)
+    for field in EVENTS:
+        event = getattr(old, field)
+        current = getattr(merged, field)
+        if event is not None and (current is None or event.at > current.at):
+            setattr(merged, field, event)
+    pending, applied = merged.pending_plan, merged.last_apply
+    if (
+        pending is not None
+        and applied is not None
+        and applied.status == "succeeded"
+        and applied.at >= pending.at
+    ):
+        merged.pending_plan = None
+    merged.updated_at = max(old.updated_at, live.updated_at)
+    return merged
 
 
 class Refused(Exception):
@@ -87,6 +115,8 @@ class Migration:
         self.written: Dict[str, int] = {}
         self.old: Dict[str, None] = {}
         self.orphans: Dict[str, None] = {}
+        # merged status snapshots, deleted only if unchanged since read
+        self.statuses: Dict[str, str] = {}
         self.tag_denied = False
 
     def run(self) -> None:
@@ -136,8 +166,9 @@ class Migration:
         except ValueError as e:
             self._leave(key, f"unreadable plan record: {e}")
             return None
-        if manifest.get("status") in UNFINISHED:
-            self._leave(key, f"plan is {manifest['status']}; workers read it in place")
+        if not finished(manifest.get("status")):
+            why = f"plan is {manifest.get('status')}; workers read it in place"
+            self._leave(key, why)
             return None
         month = history_month(plan_id, "")
         if not month:
@@ -155,33 +186,62 @@ class Migration:
         return dest
 
     def _status(self, key: str, dest: str) -> None:
-        """Copy a status snapshot unless the live one is as new."""
-        if dest not in self.objects:
-            self._copy(key, dest, "")
-            return
+        """
+        Merge a status snapshot into the live one, event by event, then delete
+        it. Both writes are conditional, so a snapshot a worker rewrote
+        meanwhile is kept for the next run of the script.
+        """
         try:
-            old = self._json(key).get("updated_at") or ""
-            live = self.client.get_object(Bucket=self.bucket, Key=dest)
-            current = json.loads(live["Body"].read()).get("updated_at") or ""
-        except (ValueError, AttributeError) as e:
+            old, old_tag = self._snapshot(key)
+            live, live_tag = self._snapshot(dest)
+        except ValueError as e:
             self._leave(key, f"unreadable status snapshot: {e}")
             return
-        self.old[key] = None
-        if current >= old:
-            self.out(f"kept {dest}: as new as {key}")
+        if old is None:
             return
-        self.out(f"copy {key} -> {dest} (newer)")
-        if self.dry_run:
-            return
-        body = self._read(key)
+        merged = merge(old, live)
+        if merged == live:
+            self.out(f"kept {dest}: holds everything {key} does")
+        else:
+            self.out(f"merge {key} -> {dest}")
+            condition = {"IfMatch": live_tag} if live else {"IfNoneMatch": "*"}
+            if not self._conditional(
+                self.client.put_object,
+                key,
+                Bucket=self.bucket,
+                Key=dest,
+                Body=merged.model_dump_json(by_alias=True).encode(),
+                ContentType="application/json",
+                **condition,
+            ):
+                return
+        self.statuses[key] = old_tag
+
+    def _snapshot(self, key: str) -> Tuple[Optional[DefinitionStatus], Optional[str]]:
         try:
-            self.client.put_object(
-                Bucket=self.bucket, Key=dest, Body=body, IfMatch=live["ETag"]
-            )
+            obj = self.client.get_object(Bucket=self.bucket, Key=key)
         except botocore.exceptions.ClientError as e:
-            if e.response.get("Error", {}).get("Code") != "PreconditionFailed":
+            if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey"):
+                return None, None
+            raise
+        body = obj["Body"].read()
+        return DefinitionStatus.model_validate_json(body), obj["ETag"]
+
+    def _conditional(self, call, key: str, **kwargs) -> bool:
+        """Make a conditional write or delete; False when `key` changed meanwhile."""
+        if self.dry_run:
+            return True
+        try:
+            call(**kwargs)
+            return True
+        except botocore.exceptions.ClientError as e:
+            if e.response.get("Error", {}).get("Code") not in (
+                "PreconditionFailed",
+                "ConditionalRequestConflict",
+            ):
                 raise
-            self.out(f"kept {dest}: a worker wrote it meanwhile")
+        self.out(f"left {key}: changed meanwhile; run the script again")
+        return False
 
     def _leave(self, key: str, why: str) -> None:
         self.out(f"left {key}: {why}")
@@ -268,6 +328,13 @@ class Migration:
         gone = [] if self.keep_old else list(self.old)
         for key in gone:
             self.out(f"delete {key}")
+        for key, tag in self.statuses.items():
+            if self.keep_old:
+                break
+            self.out(f"delete {key}")
+            self._conditional(
+                self.client.delete_object, key, Bucket=self.bucket, Key=key, IfMatch=tag
+            )
         if self.delete_orphans:
             gone += list(self.orphans)
         if self.dry_run or not gone:
