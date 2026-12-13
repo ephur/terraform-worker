@@ -93,7 +93,16 @@ A bucket holds one lifecycle configuration, so add the rules beside any it alrea
 
 ## Moving an existing bucket
 
-Workers read and write only the layout above, which replaced an older one. Objects written by older workers stay at their old keys until moved: their runs and status are not found, their pending plans are not offered, and their plan records are not listed. `migrate_bucket_layout.py`, attached to the GitHub release that changed the layout, moves them. Run it with that worker release installed, after stopping every run against the deployments:
+Workers write only the layout above, which replaced an older one. For one release they also read pending saved plans that 2.x workers keep writing at the old keys, so the bucket doesn't need every run stopped to switch over:
+
+- An apply uses a plan from the old slot (`[<run_id>/]<definition>/terraform.tfplan.manifest.json`) when it is newer than any plan in the new slot, and supersedes the older one. It goes through the same apply gate.
+- A new or forced plan supersedes a pending plan in either layout, and an apply marks pending plans in both layouts stale.
+- Retiring an old-layout plan removes its file, `terraform.log`, slot pointer and pending index entry. An old slot naming a finished or missing record is cleared the first time a worker reads it.
+- `worker plans list`, `discard` and `gc` include old-layout plans.
+
+Old-layout pending plans are not moved: they are applied, superseded or expire within their TTL. A 2.x worker does not read the new layout, so a plan saved by a new worker is skipped by a 2.x apply job ("no saved plan"). Upgrade apply jobs before plan jobs, or drain queued apply jobs first. Plans saved without a manifest by workers older than 2.0 are never applied.
+
+Everything else written at the old keys no longer changes, and `migrate_bucket_layout.py`, attached to the GitHub release that changed the layout, moves it. It can run while workers run, and again later for what 2.x workers wrote since:
 
 ```sh
 pip install terraform-worker==<that release>
@@ -101,9 +110,9 @@ python migrate_bucket_layout.py --bucket my-state --prefix terraform/state/east 
 python migrate_bucket_layout.py --bucket my-state --prefix terraform/state/east --prefix terraform/state/west
 ```
 
-Each `--prefix` is a deployment's rendered `--backend-prefix`; deployments nested below it are left alone. A prefix holding a terraform lock (`.tflock`) or a worker lease is refused, checked again before anything is deleted. Runs that lock with DynamoDB leave no such object, so stop them first. The script copies run records, status snapshots and plan records to their new keys, and moves each pending saved plan's file, slot, log and pending index entry, rewriting its record's `plan_key`. A record already copied by an earlier run decides whether its plan is still moved. Objects get the tags the worker gives them; when tagging is denied it warns and writes them untagged. Files of plans that are no longer pending are deleted. Unreadable records, slots naming no record of the prefix, and pending plans whose file is missing are listed and left in place. A `terraform.tfplan` without a slot, saved by a worker older than 2.0, is listed and kept unless `--delete-orphans` is given. The size of every object the script writes is checked before any old key is deleted; an object already at its new key is kept as it is, so the script can be run again. `--keep-old` leaves the old keys in place. The script exits 1 when a prefix is refused or an old key can't be deleted. It needs `s3:ListBucket`, `s3:GetObject`, `s3:PutObject`, `s3:PutObjectTagging` and `s3:DeleteObject` on the prefixes.
+Each `--prefix` is a deployment's rendered `--backend-prefix`; deployments nested below it are left alone. The script copies run records to `history/YYYY/MM/runs/`, status snapshots to `live/status/` unless the one there is as new (a conditional write, so a worker's newer snapshot is kept), and records of finished plans to the history, deleting their old pending index entries. Records of plans still pending or applying are listed and left for the workers. Objects get the tags the worker gives them; when tagging is denied it warns and writes them untagged. A `terraform.tfplan` without a slot pointer, saved by a worker older than 2.0, is listed and kept unless `--delete-orphans` is given, since a 2.x worker would apply it without the apply gate. The size of every object the script writes is checked before any old key is deleted, and an object already at its new key is kept. `--keep-old` leaves the old keys in place. The script exits 1 when an old key can't be deleted. It needs `s3:ListBucket`, `s3:GetObject`, `s3:PutObject`, `s3:PutObjectTagging` and `s3:DeleteObject` on the prefixes.
 
-Then run `tfworker-console reconcile --rebuild` for each console that reads the bucket.
+Then run `tfworker-console reconcile --rebuild` for each console that reads the bucket. The console reads only the new layout, so old-layout pending plans appear there once they are finished and moved.
 
 ## What is recorded
 
