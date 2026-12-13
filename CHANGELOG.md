@@ -1,7 +1,7 @@
 # Unreleased
 
 ## Bug fixes
-- The S3 backend no longer lists every object under the deployment prefix when it starts (#423). That prefix also holds run records, plan manifests and saved plans, so on a large deployment `worker plans gc`, `list` and `discard`, and every `worker terraform` run, spent minutes or longer listing before doing anything, with nothing logged. Definitions are now listed only when `--backend-use-all-remotes` needs them, with progress logged at debug level, and hooks read a remote's state directly.
+- The S3 backend no longer lists every object under the deployment prefix when it starts (#423). That prefix also holds run records, plan manifests and saved plans, so on a large deployment `worker plans gc`, `list` and `discard`, and every `worker terraform` run, spent minutes or longer listing before doing anything, with nothing logged. Definitions are now listed only when `--backend-use-all-remotes` needs them, with progress logged at debug level, and hooks read a remote's state directly. `TF_REMOTE_*` now also finds state created after the run started, and renders `{deployment}` in `--backend-prefix` like the rest of the backend.
 
 # 2.1.0 (2026-12-07)
 

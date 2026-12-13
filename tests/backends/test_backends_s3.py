@@ -21,6 +21,7 @@ class TestS3BackendInit:
 
     @mock_aws
     def test_init_without_provisioning(self, mock_authenticators):
+        boto3.client("s3").create_bucket(Bucket="test-bucket")
         with (
             patch.object(S3Backend, "_ensure_locking_table") as table,
             patch.object(S3Backend, "_ensure_backend_bucket") as bucket,
@@ -30,6 +31,15 @@ class TestS3BackendInit:
         table.assert_not_called()
         bucket.assert_not_called()
         ls.assert_not_called()
+
+    @mock_aws
+    def test_init_without_provisioning_auth_failure(self, mock_authenticators):
+        expired = botocore.exceptions.ClientError(
+            {"Error": {"Code": "ExpiredToken"}}, "HeadBucket"
+        )
+        with patch("botocore.client.BaseClient._make_api_call", side_effect=expired):
+            with pytest.raises(BackendError, match="AWS authentication failed"):
+                S3Backend(mock_authenticators, "test-deployment", provision=False)
 
     @mock_aws
     def test_init_success_alt_region(
@@ -334,14 +344,37 @@ class TestS3BackendGetState:
             backend.get_state(remote)
 
     @mock_aws
-    def test_get_state_other_error(self, mock_authenticators, mocker):
+    def test_get_state_auth_error(self, mock_authenticators, mocker):
         backend = S3Backend(mock_authenticators, "test-deployment")
         denied = botocore.exceptions.ClientError(
             {"Error": {"Code": "AccessDenied"}}, "GetObject"
         )
         mocker.patch.object(backend._s3_client, "get_object", side_effect=denied)
+        with pytest.raises(BackendError, match="AWS authentication failed"):
+            backend.get_state("def1")
+
+    @mock_aws
+    def test_get_state_other_error(self, mock_authenticators, mocker):
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        slow = botocore.exceptions.ClientError(
+            {"Error": {"Code": "SlowDown"}}, "GetObject"
+        )
+        mocker.patch.object(backend._s3_client, "get_object", side_effect=slow)
         with pytest.raises(botocore.exceptions.ClientError):
             backend.get_state("def1")
+
+    @mock_aws
+    def test_get_state_renders_deployment_in_prefix(self, mock_authenticators):
+        s3 = boto3.client("s3")
+        s3.create_bucket(Bucket="test-bucket")
+        s3.put_object(
+            Bucket="test-bucket",
+            Key="states/test-deployment/def1/terraform.tfstate",
+            Body=b'{"serial": 1}',
+        )
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        backend._app_state.root_options.backend_prefix = "states/{deployment}"
+        assert backend.get_state("def1") == {"serial": 1}
 
 
 class TestDefinitionFromStateKey:

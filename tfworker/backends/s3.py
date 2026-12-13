@@ -94,10 +94,14 @@ class S3Backend(BaseBackend):
 
         self._bucket_files: Optional[set] = None
         self._bucket_files_lock = threading.Lock()
-        if provision:
-            with _auth_errors():
+        with _auth_errors():
+            if provision:
                 self._ensure_locking_table()
                 self._ensure_backend_bucket()
+            else:
+                self._s3_client.head_bucket(
+                    Bucket=self._app_state.root_options.backend_bucket
+                )
 
     @property
     def remotes(self) -> list:
@@ -732,9 +736,10 @@ class S3Backend(BaseBackend):
             raise BackendError(f"remote {remote} not found in backend")
         log.debug(f"getting state file: {state_key}")
         try:
-            state_obj = self._s3_client.get_object(
-                Bucket=self._app_state.root_options.backend_bucket, Key=state_key
-            )
+            with _auth_errors():
+                state_obj = self._s3_client.get_object(
+                    Bucket=self._app_state.root_options.backend_bucket, Key=state_key
+                )
         except botocore.exceptions.ClientError as e:
             if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
                 raise BackendError(f"remote {remote} not found in backend") from e
