@@ -159,7 +159,7 @@ worker terraform [OPTIONS] DEPLOYMENT
 | `--apply` / `--no-apply` | `WORKER_APPLY` | `--no-apply` | Apply a terraform plan from a plan file |
 | `--apply-failures` / `--no-apply-failures` | `WORKER_APPLY_FAILURES` | `--apply-failures` | Stop applying or destroying remaining definitions when an apply or destroy fails |
 | `--b64-encode` / `--no-b64-encode` | `WORKER_B64_ENCODE` | `--no-b64-encode` | Base64 encode Terraform variables and outputs for use in hook scripts |
-| `--backend-use-all-remotes` / `--no-backend-use-all-remotes` | `WORKER_BACKEND_USE_ALL_REMOTES` | `--no-backend-use-all-remotes` | Generate remote data sources based on all definition paths present in the backend |
+| `--backend-use-all-remotes` / `--no-backend-use-all-remotes` | `WORKER_BACKEND_USE_ALL_REMOTES` | `--no-backend-use-all-remotes` | Generate remote data sources for every configured definition that has state in the backend |
 | `--color` / `--no-color` | `WORKER_COLOR` | `--no-color` | Colorize the output from terraform command |
 | `--destroy` / `--no-destroy` | `WORKER_DESTROY` | `--no-destroy` | Execute a destroy operation from a destroy plan file |
 | `--fail-on-apply-error` / `--no-fail-on-apply-error` | `WORKER_FAIL_ON_APPLY_ERROR` | `--fail-on-apply-error` | Exit non-zero at end of apply or destroy if any definition failed |
