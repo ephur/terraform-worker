@@ -694,3 +694,23 @@ class TestOldLayout:
         store = S3ManifestStore(s3, BUCKET, PREFIX)
         assert store.plan_id_of(store.record_key("def", A)) == A
         assert store.plan_id_of(f"{PREFIX}/_tfworker/plans/def/{A}.json") == A
+
+    def test_a_plan_in_both_layouts_is_the_history_copy(self, env, capsys):
+        state, s3 = env
+        old_key = save_old(s3, A)
+        key = save(s3, A)
+        command(state).list_plans((), None, False)
+        assert capsys.readouterr().out.count(A) == 1
+        command(state).discard([A], "bad change", None)
+        assert status_of(s3, key).status == "discarded"
+        assert status_of(s3, old_key).status == "pending"
+
+    def test_gc_fails_an_old_plan_left_applying(self, env):
+        state, s3 = env
+        key = save_old(s3, A)
+        move(S3ManifestStore(s3, BUCKET, PREFIX), key, "applying", NOW)
+        cmd = command(state)
+        cmd._now = lambda: datetime.now(timezone.utc) + timedelta(hours=7)
+        cmd.gc(False, 6 * 3600, False)
+        assert status_of(s3, key).status == "failed"
+        assert not exists(s3, f"{PREFIX}/def/terraform.tfplan")
