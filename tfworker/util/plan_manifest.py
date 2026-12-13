@@ -283,31 +283,45 @@ class S3ManifestStore(ManifestStore):
         Delete a retired plan's file and any slot still pointing to it; its
         record and log stay in the history.
         """
-        try:
-            self._client.delete_object(Bucket=self._bucket, Key=manifest.plan_key)
-        except (
-            botocore.exceptions.ClientError,
-            botocore.exceptions.BotoCoreError,
-        ) as e:
-            log.warn(f"unable to remove retired plan {manifest.plan_key}: {e}")
         if self.is_old(key):
             self._retire_old(key, manifest)
             return
+        self._delete(manifest.plan_key, "retired plan")
         for run_id in dict.fromkeys((None, manifest.run_id)):
             self.unpoint(self.slot_key(manifest.definition, run_id), key)
 
     def _retire_old(self, key: str, manifest: PlanManifest) -> None:
-        """Remove an old-layout plan's log and the slot pointer beside its file."""
-        if manifest.plan_key.endswith(PLAN_NAME):
-            log_key = manifest.plan_key[: -len(PLAN_NAME)] + "terraform.log"
-            try:
-                self._client.delete_object(Bucket=self._bucket, Key=log_key)
-            except (
-                botocore.exceptions.ClientError,
-                botocore.exceptions.BotoCoreError,
-            ) as e:
-                log.warn(f"unable to remove retired plan log {log_key}: {e}")
-        self.unpoint(manifest_key(manifest.plan_key), key)
+        self.clear_old_slot(manifest_key(manifest.plan_key), key)
+
+    def clear_old_slot(self, pointer: str, key: str) -> None:
+        """
+        Delete the plan file, log and pointer of the old-layout slot at
+        `pointer` if it still names `key`, or names nothing. Every plan of an
+        old slot shares one file key, so nothing is deleted while the slot
+        names another plan. The file goes first, since a 2.x worker applies a
+        file without a pointer without the apply gate.
+        """
+        try:
+            current = self.current(pointer)
+        except BackendError as e:
+            log.warn(f"unable to clear the old plan slot {pointer}: {e}")
+            return
+        if current not in (None, key):
+            return
+        folder = pointer[: -len(PLAN_NAME + MANIFEST_SUFFIX)]
+        self._delete(folder + PLAN_NAME, "retired plan")
+        self._delete(folder + "terraform.log", "retired plan log")
+        if current is not None:
+            self.unpoint(pointer, key)
+
+    def _delete(self, key: str, what: str) -> None:
+        try:
+            self._client.delete_object(Bucket=self._bucket, Key=key)
+        except (
+            botocore.exceptions.ClientError,
+            botocore.exceptions.BotoCoreError,
+        ) as e:
+            log.warn(f"unable to remove {what} {key}: {e}")
 
     def _index_key(self, key: str, manifest: PlanManifest) -> str:
         index = OLD_PENDING if self.is_old(key) else layout.pending()

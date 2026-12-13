@@ -181,15 +181,22 @@ class S3Handler(BaseHandler):
     def _slots(self, name: str) -> List[_Slot]:
         """
         The slots that can hold this run's plan for `name`: the live/history
-        layout's, then the one workers before it wrote. An old slot whose
-        record can't be read is treated as empty.
+        layout's, then the one workers before it wrote. An old slot that
+        can't be read counts as empty, and one naming a missing or finished
+        record is removed, so it is read once.
         """
+        live = self._slot(self.slot_key(name))
         run_id = self.app_state.root_options.run_id
-        old = self._slot(self.store.old_slot_key(name, run_id))
-        if old.unreadable:
-            log.debug(f"old plan slot {old.pointer} names no readable record")
-            old = _Slot(old.pointer, None, None)
-        return [self._slot(self.slot_key(name)), old]
+        pointer = self.store.old_slot_key(name, run_id)
+        try:
+            old = self._slot(pointer)
+        except HandlerError as e:
+            log.warn(f"unable to read the old plan slot {pointer}: {e}")
+            return [live, _Slot(pointer, None, None)]
+        if old.unreadable or (not old.empty and old.manifest.status != "pending"):
+            self.store.clear_old_slot(pointer, old.key)
+            old = _Slot(pointer, None, None)
+        return [live, old]
 
     def _current(self, name: str) -> _Slot:
         """
@@ -204,6 +211,8 @@ class S3Handler(BaseHandler):
             if not s.empty and not s.unreadable and s.manifest.status == "pending"
         ]
         if live.unreadable or not pending:
+            return live
+        if not live.empty and live.manifest.status == "applying":
             return live
         newest = max(pending, key=lambda s: s.manifest.plan_id)
         for slot in pending:
