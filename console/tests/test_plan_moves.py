@@ -117,3 +117,42 @@ def test_the_full_plan_shows_moves():
         "aws_subnet.a",
     )
     assert groups["update"][0].why.endswith(" · moved from aws_route_table.main")
+
+
+def test_search_shows_where_a_hit_moved_from(world, sessions):  # noqa: F811
+    world.add_plan(moved())
+    world.reconcile()
+    shown = page(sessions, q="route_table.main")
+    assert shown.plans[0].matched == [
+        "aws_route_table.private (moved from aws_route_table.main)"
+    ]
+
+
+def test_an_imported_resource_that_moves():
+    assert plans.action_of(["no-op"], importing=True, moved=True) == "import"
+    plan = fullplan.build(
+        {
+            "resource_changes": [
+                {
+                    "address": "aws_subnet.b",
+                    "previous_address": "aws_subnet.old",
+                    "change": {
+                        "actions": ["no-op"],
+                        "importing": {"id": "s-2"},
+                        "before": {"id": "s-2"},
+                    },
+                }
+            ]
+        }
+    )
+    (change,) = dict(plan.groups())["import"]
+    assert change.moved_from == "aws_subnet.old"
+    assert change.why.endswith(" · moved from aws_subnet.old")
+
+
+def test_a_counts_only_move(world, client):  # noqa: F811
+    world.add_plan(moved(changes=ChangeSummary(move=3)))
+    world.reconcile()
+    html = client.get(f"/plans/prod/{PLAN_1}?mode=summary").text
+    assert "The plan moves 3 resources to new addresses." in html
+    assert "changes no resources" not in html

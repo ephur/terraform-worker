@@ -25,5 +25,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_column("plan_resources", "moved_from")
-    op.drop_column("plans", "move_count")
+    with op.batch_alter_table("plan_resources") as batch:
+        batch.drop_column("moved_from")
+    with op.batch_alter_table("plans") as batch:
+        batch.drop_column("move_count")

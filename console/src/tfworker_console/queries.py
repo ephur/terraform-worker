@@ -240,6 +240,7 @@ class PlanView(BaseModel):
     change: int = 0
     destroy_count: int = 0
     import_count: int = 0
+    move_count: int = 0
     resource_count: int = 0
     # changes no resources, so only outputs
     outputs_only: bool = False
@@ -825,6 +826,7 @@ def _plan_view(
         change=row.change_count,
         destroy_count=row.destroy_count,
         import_count=row.import_count,
+        move_count=row.move_count,
         resource_count=row.resource_count,
         outputs_only=_changes_outputs_only(row),
         base_serial=row.base_serial,
@@ -955,7 +957,12 @@ def _address_hits(session: Session, needle: str, keys: List[Tuple[str, str]]) ->
     if not keys:
         return found
     query = (
-        select(db.PlanResource.store, db.PlanResource.plan_id, db.PlanResource.address)
+        select(
+            db.PlanResource.store,
+            db.PlanResource.plan_id,
+            db.PlanResource.address,
+            db.PlanResource.moved_from,
+        )
         .where(
             tuple_(db.PlanResource.store, db.PlanResource.plan_id).in_(keys),
             or_(
@@ -967,7 +974,9 @@ def _address_hits(session: Session, needle: str, keys: List[Tuple[str, str]]) ->
             db.PlanResource.store, db.PlanResource.plan_id, db.PlanResource.position
         )
     )
-    for store, plan_id, address in session.execute(query):
+    for store, plan_id, address, moved_from in session.execute(query):
+        if needle.lower() not in address.lower():
+            address = f"{address} (moved from {moved_from})"
         found[(store, plan_id)].append(address)
     return found
 
@@ -1423,7 +1432,7 @@ def _outcome(item: Optional[dict]) -> RunOutcome:
         return "applied"
     changes = item.get("changes")
     if statuses.get("plan") == "succeeded" and isinstance(changes, dict):
-        counted = ("add", "change", "destroy", "import", "output_changes")
+        counted = ("add", "change", "destroy", "import", "move", "output_changes")
         return "changes" if any(changes.get(k) for k in counted) else "no_changes"
     beyond_init = {a: s for a, s in statuses.items() if a != "init"}
     if beyond_init and set(beyond_init.values()) == {"skipped"}:

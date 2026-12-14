@@ -25,7 +25,7 @@ MAX_TEXT = 2000
 # a list diff past this many element comparisons shows removed and added
 MAX_MATCH = 250_000
 # order of the action groups, as on the plan summary
-ACTIONS = ("replace", "delete", "forget", "update", "create", "import", "read", "move")
+ACTIONS = ("replace", "delete", "forget", "update", "create", "import", "move", "read")
 REASONS = {
     "replace_because_tainted": "tainted",
     "replace_because_cannot_update": "can't update in place",
