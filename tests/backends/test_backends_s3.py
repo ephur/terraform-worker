@@ -1015,10 +1015,11 @@ class TestS3BackendReports:
             return real_put(**kwargs)
 
         mocker.patch.object(backend._s3_client, "put_object", side_effect=put)
+        mocker.patch("tfworker.util.s3_tagging._warned", set())
         warn = mocker.patch("tfworker.backends.s3.log.warn")
         backend.write_report("history/2026/11/runs/r1.json", "{}", create_only=True)
         assert backend.read_report("history/2026/11/runs/r1.json")[0] == "{}"
-        assert "unable to tag" in warn.call_args.args[0]
+        assert "s3:PutObjectTagging" in warn.call_args.args[0]
 
     @mock_aws
     def test_tagged_write_keeps_other_errors(self, mock_authenticators, mocker):

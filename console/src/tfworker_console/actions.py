@@ -95,6 +95,13 @@ class Failed(ActionError):
     outcome = "failed"
 
 
+def _record_key(plans: S3ManifestStore, target) -> str:
+    try:
+        return plans.record_key(target.definition, target.target)
+    except ValueError as e:
+        raise Refused(f"no plan record can be found for {target.target}: {e}") from e
+
+
 @dataclass
 class ActionResult:
     action: str
@@ -170,7 +177,7 @@ class Actions:
         config = self._store(target.store)
         client = self._client_for(config)
         plans = S3ManifestStore(client, config.bucket, config.render(target.deployment))
-        key = plans.record_key(target.definition, target.target)
+        key = _record_key(plans, target)
         found = plans.read(key)
         if found is None or found[0] is None:
             raise Refused(f"the plan's manifest {key} is gone or unreadable")
@@ -665,7 +672,7 @@ class Actions:
             )
         client = self._client_for(config)
         plans = S3ManifestStore(client, config.bucket, config.render(target.deployment))
-        found = plans.read(plans.record_key(target.definition, target.target))
+        found = plans.read(_record_key(plans, target))
         if found is None or found[0] is None:
             raise Refused("the plan's manifest is gone or unreadable")
         manifest = found[0]

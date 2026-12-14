@@ -115,4 +115,4 @@ Every attempt is written to the audit log, including those refused for a role, a
 
 ## Permissions
 
-The console writes only plan manifests and their index entries under `<prefix>/_tfworker/`, retired plan files and logs, `*.tflock` objects and `*.tfworker-lease.*` objects. On top of what the [reconciler needs](stores.md#permissions), its role needs `s3:PutObject` and `s3:DeleteObject` on those keys, and `s3:GetObject` on the state files for re-checks.
+The console writes only plan manifests and their index entries under `<prefix>/_tfworker/`, retired plan files and logs, `*.tflock` objects and `*.tfworker-lease.*` objects. On top of what the [reconciler needs](stores.md#permissions), its role needs `s3:PutObject` and `s3:DeleteObject` on those keys, `s3:PutObjectTagging` on `<prefix>/_tfworker/*` for the [retention tags](../reporting.md#retention), and `s3:GetObject` on the state files for re-checks.

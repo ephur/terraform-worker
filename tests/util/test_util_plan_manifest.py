@@ -9,6 +9,7 @@ from moto import mock_aws
 
 from tfworker.exceptions import BackendError, ReportConflictError
 from tfworker.report.plans import InvalidTransition, PlanManifest
+from tfworker.report.ulid import new_ulid
 from tfworker.util.plan_manifest import (
     LocalManifestStore,
     ManifestStore,
@@ -25,6 +26,8 @@ from tfworker.util.plan_manifest import (
 
 T0 = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
 BUCKET = "plans"
+P1 = new_ulid(1795780800000, bytes(10))
+P2 = new_ulid(1795780800000, bytes(9) + b"\x01")
 
 
 def make_plan(path, lineage="abc", serial=3, content="x"):
@@ -273,13 +276,15 @@ class TestS3ManifestStore:
         store = S3ManifestStore(s3, BUCKET, "prefix")
         key = manifest_key("prefix/net/terraform.tfplan")
         store.write(key, manifest())
-        index = s3.get_object(Bucket=BUCKET, Key="prefix/_tfworker/pending/net/p1")
+        index = s3.get_object(Bucket=BUCKET, Key="prefix/_tfworker/live/pending/net/p1")
         assert index["Body"].read().decode() == key
         assert store.keys_for("net") == [key]
 
         tag = store.read(key)[1]
         store.write(key, manifest(status="stale"), if_match=tag)
-        listed = s3.list_objects_v2(Bucket=BUCKET, Prefix="prefix/_tfworker/pending/")
+        listed = s3.list_objects_v2(
+            Bucket=BUCKET, Prefix="prefix/_tfworker/live/pending/"
+        )
         assert "Contents" not in listed
         assert store.keys_for("net") == []
 
@@ -295,19 +300,23 @@ class TestS3ManifestStore:
         # a newer plan at the same key leaves the old entry pointing at it
         store.write(key, manifest(plan_id="new"))
         s3.put_object(
-            Bucket=BUCKET, Key="prefix/_tfworker/pending/net/gone", Body=b"prefix/gone"
+            Bucket=BUCKET,
+            Key="prefix/_tfworker/live/pending/net/gone",
+            Body=b"prefix/gone",
         )
         assert store.keys_for("net") == [key]
-        listed = s3.list_objects_v2(Bucket=BUCKET, Prefix="prefix/_tfworker/pending/")
+        listed = s3.list_objects_v2(
+            Bucket=BUCKET, Prefix="prefix/_tfworker/live/pending/"
+        )
         assert [o["Key"] for o in listed["Contents"]] == [
-            "prefix/_tfworker/pending/net/new"
+            "prefix/_tfworker/live/pending/net/new"
         ]
 
     def test_pointer(self, s3):
         store = S3ManifestStore(s3, BUCKET, "prefix")
         assert store.current("prefix/net/terraform.tfplan") is None
-        key = store.record_key("net", "p1")
-        assert key == "prefix/_tfworker/plans/net/p1.json"
+        key = store.record_key("net", P1)
+        assert key == f"prefix/_tfworker/history/2026/11/plans/net/{P1}/manifest.json"
         store.point("prefix/net/terraform.tfplan", key)
         assert store.current("prefix/net/terraform.tfplan") == key
 
@@ -316,7 +325,7 @@ class TestS3ManifestStore:
         plan = "prefix/net/terraform.tfplan"
         for k in (plan, "prefix/net/terraform.log"):
             s3.put_object(Bucket=BUCKET, Key=k, Body=b"x")
-        key = store.record_key("net", "p1")
+        key = store.record_key("net", P1)
         store.point(plan, key)
         store.retire(key, manifest(plan_key=plan))
         assert [o["Key"] for o in s3.list_objects_v2(Bucket=BUCKET)["Contents"]] == [
@@ -327,9 +336,66 @@ class TestS3ManifestStore:
         store = S3ManifestStore(s3, BUCKET, "prefix")
         plan = "prefix/net/terraform.tfplan"
         s3.put_object(Bucket=BUCKET, Key=plan, Body=b"newer")
-        store.point(plan, store.record_key("net", "newer"))
-        store.retire(store.record_key("net", "old"), manifest(plan_key=plan))
+        store.point(plan, store.record_key("net", P2))
+        store.retire(store.record_key("net", P1), manifest(plan_key=plan))
         assert s3.get_object(Bucket=BUCKET, Key=plan)["Body"].read() == b"newer"
+
+    def test_records_span_months_and_definitions(self, s3):
+        store = S3ManifestStore(s3, BUCKET, "prefix")
+        later = new_ulid(1798459200000, bytes(10))  # 2026-12-28
+        next_year = new_ulid(1800000000000, bytes(10))  # 2027-01-15
+        keys = [
+            store.record_key("net", P1),
+            store.record_key("dns", P2),
+            store.record_key("net", later),
+            store.record_key("net", next_year),
+        ]
+        for key in keys:
+            store.write(key, manifest(status="applied"))
+        for stray in ("history/2026/11/runs/R.json", "history/2026/12/plans/net/x"):
+            s3.put_object(Bucket=BUCKET, Key=f"prefix/_tfworker/{stray}", Body=b"{}")
+        assert [k for k, _ in store.records("net")] == [keys[0], keys[2], keys[3]]
+        assert sorted(k for k, _ in store.records()) == sorted(keys)
+        assert [k for k, _ in store.records(months={"2026/12"})] == [keys[2]]
+        assert "history/2026/12/" in keys[2] and "history/2027/01/" in keys[3]
+
+    def test_keys_outside_the_root_are_not_tagged(self, s3):
+        store = S3ManifestStore(s3, BUCKET, "history")
+        store.write("history/net/terraform.tfplan.manifest.json", manifest())
+        tags = s3.get_object_tagging(
+            Bucket=BUCKET, Key="history/net/terraform.tfplan.manifest.json"
+        )["TagSet"]
+        assert tags == []
+
+    def test_untagged_when_tagging_is_denied(self, s3, monkeypatch):
+        store = S3ManifestStore(s3, BUCKET, "prefix")
+        real_put = s3.put_object
+
+        def put(**kwargs):
+            if "Tagging" in kwargs:
+                raise botocore.exceptions.ClientError(
+                    {"Error": {"Code": "AccessDenied"}}, "PutObject"
+                )
+            return real_put(**kwargs)
+
+        monkeypatch.setattr(s3, "put_object", put)
+        key = store.record_key("net", P1)
+        store.write(key, manifest(plan_id=P1), create_only=True)
+        with pytest.raises(ReportConflictError):
+            store.write(key, manifest(plan_id=P1), create_only=True)
+        assert store.keys_for("net") == [key]
+
+    def test_writes_are_tagged(self, s3):
+        store = S3ManifestStore(s3, BUCKET, "prefix")
+        key = store.record_key("net", P1)
+        store.write(key, manifest(plan_id=P1))
+
+        def tags(k):
+            return s3.get_object_tagging(Bucket=BUCKET, Key=k)["TagSet"]
+
+        assert tags(key) == [{"Key": "tfworker-retention", "Value": "history"}]
+        index = f"prefix/_tfworker/live/pending/net/{P1}"
+        assert tags(index) == [{"Key": "tfworker-retention", "Value": "plan"}]
 
     def test_retire_failure_is_logged(self, s3, monkeypatch):
         store = S3ManifestStore(s3, BUCKET, "prefix")
@@ -345,7 +411,9 @@ class TestS3ManifestStore:
         good = manifest_key("prefix/net/terraform.tfplan")
         store.write(good, manifest(plan_id="good"))
         s3.put_object(
-            Bucket=BUCKET, Key="prefix/_tfworker/pending/net/bad", Body=b"prefix/bad"
+            Bucket=BUCKET,
+            Key="prefix/_tfworker/live/pending/net/bad",
+            Body=b"prefix/bad",
         )
         real_get = s3.get_object
 
@@ -361,7 +429,9 @@ class TestS3ManifestStore:
 
     def test_index_entry_deleted_by_another_run(self, s3, monkeypatch):
         store = S3ManifestStore(s3, BUCKET, "prefix")
-        s3.put_object(Bucket=BUCKET, Key="prefix/_tfworker/pending/net/gone", Body=b"x")
+        s3.put_object(
+            Bucket=BUCKET, Key="prefix/_tfworker/live/pending/net/gone", Body=b"x"
+        )
         real_get = s3.get_object
 
         def get(**kwargs):
@@ -420,7 +490,7 @@ class TestS3ManifestStore:
         real_put = s3.put_object
 
         def put(**kwargs):
-            if "_tfworker/pending/" in kwargs["Key"]:
+            if "_tfworker/live/pending/" in kwargs["Key"]:
                 raise botocore.exceptions.ClientError(
                     {"Error": {"Code": "AccessDenied"}}, "PutObject"
                 )
@@ -521,7 +591,7 @@ def test_written_manifests_are_published(tmp_path):
     seen = []
     events.subscribe(SimpleNamespace(send=seen.append))
     manifest = PlanManifest(
-        plan_id="P",
+        plan_id=P1,
         run_id="planner",
         deployment="dep",
         definition="def",
@@ -553,7 +623,7 @@ def test_s3_writes_publish_only_on_success():
     seen = []
     events.subscribe(SimpleNamespace(send=seen.append))
     manifest = PlanManifest(
-        plan_id="P",
+        plan_id=P1,
         run_id="planner",
         deployment="dep",
         definition="def",
@@ -566,8 +636,8 @@ def test_s3_writes_publish_only_on_success():
         s3 = boto3.client("s3", region_name="us-east-1")
         s3.create_bucket(Bucket="plan-bucket")
         store = S3ManifestStore(s3, "plan-bucket", "prefix")
-        key = store.record_key("def", "P")
+        key = store.record_key("def", P1)
         store.write(key, manifest, create_only=True)
         with pytest.raises(ReportConflictError):
             store.write(key, manifest, create_only=True)
-    assert [e["data"]["plan_id"] for e in seen] == ["P"]
+    assert [e["data"]["plan_id"] for e in seen] == [P1]

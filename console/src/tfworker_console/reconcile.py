@@ -105,9 +105,11 @@ def report_kind(path: str) -> Optional[str]:
     parts = path.split("/")
     if len(parts) == 3 and parts[:2] == ["live", "status"]:
         return "status"
-    if len(parts) == 5 and parts[0] == "history" and parts[3] == "runs":
+    if parts[0] != "history":
+        return None
+    if len(parts) == 5 and parts[3] == "runs":
         return "run"
-    if parts[0] == "plans":
+    if len(parts) == 7 and parts[3] == "plans" and parts[6] == "manifest.json":
         return "plan"
     return None
 

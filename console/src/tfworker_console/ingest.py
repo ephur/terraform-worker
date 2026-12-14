@@ -262,7 +262,10 @@ class EventIngest:
             manifest.history
         ):
             return UNCHANGED
-        path = f"plans/{manifest.definition}/{manifest.plan_id}.json"
+        try:
+            path = layout.plan_record(manifest.definition, manifest.plan_id)
+        except ValueError as e:
+            raise InvalidEvent(f"unreadable plan event: {e}") from e
         self._project(session, target, "plan", path, manifest)
         return APPLIED
 

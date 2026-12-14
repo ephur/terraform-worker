@@ -7,7 +7,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.exc import DataError
-from test_reconcile import NOW, aws, bucket, engine, manifest, put  # noqa: F401
+from test_reconcile import put  # noqa: F401
+from test_reconcile import NOW, aws, bucket, engine  # noqa: F401
+from test_reconcile import manifest as report_manifest
 from test_reconcile import record as report_record
 from test_reconcile import sessions, status  # noqa: F401
 from tfworker.report import BackendLocation
@@ -41,6 +43,7 @@ from tfworker_console.stores import Credentials, StoreConfig
 PREFIX = "terraform/state/alpha"
 R1 = "01M8EE0VG000000000000000R1"
 R2 = "01M8EE0VG000000000000000R2"
+P1 = "01M8EE0VG000000000000000P1"
 PROD = StoreConfig(
     name="prod",
     region="us-east-1",
@@ -64,6 +67,10 @@ def located(body, bucket_name="prod-state"):
 
 def record(deployment, prefix, record_id=R1, **kwargs):
     return report_record(deployment, prefix, record_id=record_id, **kwargs)
+
+
+def manifest(deployment, prefix, plan_id=P1, **kwargs):
+    return report_manifest(deployment, prefix, plan_id=plan_id, **kwargs)
 
 
 def event(kind, body, at=NOW, deployment="alpha", subject=None):
@@ -158,7 +165,10 @@ class TestApply:
         (row,) = rows(sessions, db.Plan)
         assert row.status == "applied"
         (seen,) = rows(sessions, db.SeenObject)
-        assert seen.key == f"{PREFIX}/_tfworker/plans/net/P1.json"
+        assert (
+            seen.key
+            == f"{PREFIX}/_tfworker/history/2026/11/plans/net/{P1}/manifest.json"
+        )
 
     def test_local_plans_are_ignored(self, ingest, sessions):  # noqa: F811
         local = located(manifest("alpha", PREFIX))
@@ -321,10 +331,18 @@ class TestInvalid:
         with pytest.raises(InvalidEvent, match="no data"):
             ingest.apply({"type": RUN_EVENT})
 
-    def test_run_id_must_be_a_ulid(self, ingest):
+    def test_ids_must_be_ulids(self, ingest):
         body = located(record("alpha", PREFIX, record_id="R1"))
         with pytest.raises(InvalidEvent, match="not a ULID"):
             ingest.apply(event(RUN_EVENT, body))
+        plan = manifest("alpha", PREFIX, plan_id="P1")
+        plan.state = BackendLocation(
+            backend="s3",
+            bucket="prod-state",
+            state_key=f"{PREFIX}/net/terraform.tfstate",
+        )
+        with pytest.raises(InvalidEvent, match="not a ULID"):
+            ingest.apply(event(PLAN_EVENT, plan))
 
     def test_unreadable_data(self, ingest):
         with pytest.raises(InvalidEvent, match="unreadable"):

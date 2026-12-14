@@ -37,6 +37,19 @@ def test_paths():
     assert layout.run_record(ID) == f"history/2026/12/runs/{ID}.json"
 
 
+def test_plan_paths():
+    assert (
+        layout.plan_record("net", ID) == f"history/2026/12/plans/net/{ID}/manifest.json"
+    )
+    assert layout.pending() == "live/pending/"
+    assert layout.pending("net") == "live/pending/net/"
+    with pytest.raises(ValueError):
+        layout.plan_record("net", "plan-1")
+
+
 def test_tagging():
     assert layout.tagging(layout.run_record(ID)) == "tfworker-retention=history"
+    assert layout.tagging(layout.plan_record("net", ID)) == "tfworker-retention=history"
+    assert layout.tagging(layout.pending("net") + ID) == "tfworker-retention=plan"
     assert layout.tagging(layout.status("net")) == ""
+    assert layout.tagging("live/other/x") == ""
