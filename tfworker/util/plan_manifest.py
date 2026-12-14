@@ -209,6 +209,12 @@ class S3ManifestStore(ManifestStore):
         run = f"{run_id}/" if run_id else ""
         return manifest_key(f"{self._prefix}/{run}{definition}/{PLAN_NAME}")
 
+    def plan_id_of(self, key: str) -> str:
+        """The plan id a plan record's key names, in either layout."""
+        if self.is_old(key):
+            return key.rsplit("/", 1)[-1][: -len(".json")]
+        return key.rsplit("/", 2)[-2]
+
     def is_old(self, key: str) -> bool:
         """Whether `key` is a plan record in the layout before live/history."""
         return key.startswith(self._key(OLD_RECORDS))
@@ -411,7 +417,8 @@ class S3ManifestStore(ManifestStore):
         """
         The keys of every plan record, with when each was last written; only
         those of the ``YYYY/MM`` `months` when given. Records in the layout
-        before live/history are always included.
+        before live/history are always included, unless a record of the same
+        plan is in the history (as a copy the migration left behind).
         """
         within = "plans/" + (f"{definition}/" if definition is not None else "")
         folders = (
@@ -426,12 +433,14 @@ class S3ManifestStore(ManifestStore):
             if key.endswith("/manifest.json")
         ]
         old = self._key(OLD_RECORDS)
+        ids = {self.plan_id_of(key) for key, _ in found}
         return found + [
             (key, modified)
             for key, modified in self._list(
                 old + within[len("plans/") :], "plan records"
             )
             if re.fullmatch(r"[^/]+/[^/]+\.json", key[len(old) :])
+            and self.plan_id_of(key) not in ids
         ]
 
     def _months(self) -> List[str]:
