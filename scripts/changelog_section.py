@@ -19,8 +19,11 @@ HEADING = re.compile(r"^# (\S+)(?: \(.*\))?\s*$")
 def sections(text: str) -> dict[str, str]:
     found: dict[str, list[str]] = {}
     current = None
+    fenced = False
     for line in text.splitlines():
-        if line.startswith("# "):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        if not fenced and line.startswith("# "):
             match = HEADING.match(line)
             current = found.setdefault(match.group(1), []) if match else None
         elif current is not None:

@@ -72,3 +72,8 @@ def test_main(tmp_path, capsys):
     (tmp_path / "empty.md").write_text("# Unreleased\n")
     assert changelog.main(["x", str(tmp_path / "empty.md"), "1.0.0-rc.1"]) == 0
     assert capsys.readouterr().out == ""
+
+
+def test_fenced_lines_are_not_headings():
+    text = "# 3.0.0 (2026-12-14)\n- Run:\n  ```sh\n  # a comment\n  worker\n  ```\n- After.\n"
+    assert changelog.section_for(text, "3.0.0").endswith("- After.")
