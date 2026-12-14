@@ -11,6 +11,9 @@
 ## Bug fixes
 - The S3 backend no longer lists every object under the deployment prefix (#423). That prefix also holds run records, plan manifests and saved plans, so on a large deployment `worker plans gc`, `list` and `discard`, and every `worker terraform` run, spent minutes or longer listing before doing anything, with nothing logged. `--backend-use-all-remotes` now checks each configured definition's state with one HEAD request, in parallel. Hooks read a remote's state directly, so `TF_REMOTE_*` also finds state created after the run started and renders `{deployment}` in `--backend-prefix` like the rest of the backend. `worker plans gc` checks and reads state with the same code as the backend.
 
+## Tooling
+- GitHub release notes for the worker and the console carry the release's changelog section under the install lines, instead of only pointing at the changelog (#348). A pre-release carries `Unreleased`. A final release whose changelog has no `# <version> (YYYY-MM-DD)` section with entries fails in the version job, before anything is built or published.
+
 # 2.1.0 (2026-12-07)
 
 ## Features

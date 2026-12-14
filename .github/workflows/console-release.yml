@@ -31,6 +31,7 @@ on:
       - "console/pyproject.toml"
       - "scripts/release_version.sh"
       - "scripts/check_worker_floor.py"
+      - "scripts/changelog_section.py"
   workflow_dispatch:
 
 permissions:
@@ -81,6 +82,11 @@ jobs:
           worker="$(uv run --package tfworker-console python -c \
             'from importlib.metadata import version; print(version("terraform-worker"))')"
           echo "worker-version=${worker}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Check the changelog
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python3 scripts/changelog_section.py console/CHANGELOG.md "${VERSION}" > /dev/null
 
       - name: Work out where to publish
         id: owner
@@ -362,9 +368,13 @@ jobs:
           Image: \`ghcr.io/${OWNER}/tfworker-console:${image_tag}\`
 
           Chart: \`helm install console oci://ghcr.io/${OWNER}/charts/tfworker-console --version ${VERSION}\`
-
-          See console/CHANGELOG.md for the console's changes.
           NOTES
+          changes="$(python3 scripts/changelog_section.py console/CHANGELOG.md "${VERSION}")"
+          if [ -n "${changes}" ]; then
+            printf '\n%s\n' "${changes}" >> notes.md
+          else
+            printf '\n%s\n' "See console/CHANGELOG.md for the console's changes." >> notes.md
+          fi
           args=(--title "Console ${VERSION}" --notes-file notes.md --latest=false --verify-tag)
           # generated notes start at the previous console release (a final
           # release skips the pre-releases before it); the first console

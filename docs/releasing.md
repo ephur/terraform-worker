@@ -81,7 +81,7 @@ The official Python images are rebuilt when Debian publishes updates, so a moved
 ## Cutting a release
 
 1. If the console needs a newer worker, release the worker first.
-2. Open a pull request that moves the changelog's `Unreleased` section under the new version, with the date. Release candidates don't get a section of their own: their changes stay under `Unreleased`, and the final release's pull request renames it.
+2. Open a pull request that moves the changelog's `Unreleased` section under the new version, with the date. Release candidates don't get a section of their own: their changes stay under `Unreleased`, and the final release's pull request renames it. The heading has to be `# <version> (YYYY-MM-DD)`, such as `# 2.2.0 (2026-12-14)`: a final release whose changelog has no entries under that heading fails before anything is built.
 3. For a console release, check the `terraform-worker` range in `console/pyproject.toml`. Raise its floor to the oldest worker that has everything the console reads from `tfworker.report`.
 4. Merge, then tag the merge commit on `master` and push the tag:
 
@@ -90,7 +90,7 @@ The official Python images are rebuilt when Debian publishes updates, so a moved
    git push origin v2.0.0
    ```
 
-The workflow checks that the tag is well formed and on `master`, runs the component's CI, and then builds and publishes. PyPI is published after the image (and the console's chart), so a failed build never leaves an upload behind, and the GitHub release is created last. A final release is the repository's latest GitHub release only when it is the highest final worker release; console releases are never marked latest. A pull request that changes a release workflow, and a manual run, do a dry run that publishes nothing; on a pull request the dry run skips the CI checks, which the pull request's own CI already runs. See [Releasing the console](console/releasing.md) for the console's steps.
+The workflow checks that the tag is well formed and on `master`, runs the component's CI, and then builds and publishes. PyPI is published after the image (and the console's chart), so a failed build never leaves an upload behind, and the GitHub release is created last. Its notes give the install lines and then the changelog: a final release's `# <version>` section, and a pre-release's `Unreleased` section (or, once the release pull request has renamed it, the version's section). A final release is the repository's latest GitHub release only when it is the highest final worker release; console releases are never marked latest. A pull request that changes a release workflow, and a manual run, do a dry run that publishes nothing; on a pull request the dry run skips the CI checks, which the pull request's own CI already runs. See [Releasing the console](console/releasing.md) for the console's steps.
 
 Re-running a failed release with "Re-run failed jobs" picks up where it stopped. A re-run never replaces a released image: before building, the release checks its immutable tag (`<version>-r1`, or a pre-release's `<version>`). If that tag was already pushed from the same commit, the image job skips the build and the run carries on; if it holds a build of another commit, the job fails. New builds of a released version only come from the rebuild workflow.
 
