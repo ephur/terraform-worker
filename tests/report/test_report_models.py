@@ -84,6 +84,86 @@ class TestChangeSummary:
         assert '"import":1' in dumped
         assert summary.counts_only().resources == []
 
+    def test_from_plan_json_moves(self):
+        plan = {
+            "resource_changes": [
+                {
+                    "address": "a.new_name",
+                    "previous_address": "a.old_name",
+                    "change": {"actions": ["no-op"]},
+                },
+                {
+                    "address": "a.moved_and_changed",
+                    "previous_address": "a.before",
+                    "change": {"actions": ["update"]},
+                },
+                {
+                    "address": "a.same",
+                    "previous_address": "a.same",
+                    "change": {"actions": ["no-op"]},
+                },
+                {
+                    "address": "a.odd",
+                    "previous_address": 5,
+                    "change": {"actions": ["no-op"]},
+                },
+                {
+                    "address": "a.empty",
+                    "previous_address": "",
+                    "change": {"actions": ["update"]},
+                },
+                {
+                    "address": "data.d.new",
+                    "previous_address": "data.d.old",
+                    "change": {"actions": ["read"]},
+                },
+                {
+                    "address": "a.swapped",
+                    "previous_address": "a.swap_old",
+                    "change": {"actions": ["delete", "create"]},
+                },
+                {
+                    "address": "a.imported",
+                    "previous_address": "a.imp_old",
+                    "change": {"actions": ["no-op"], "importing": {"id": "i-1"}},
+                },
+            ]
+        }
+        summary = ChangeSummary.from_plan_json(plan)
+        assert (
+            summary.add,
+            summary.change,
+            summary.destroy,
+            summary.import_,
+            summary.move,
+        ) == (1, 2, 1, 1, 4)
+        assert [(r.address, r.moved_from) for r in summary.resources] == [
+            ("a.new_name", "a.old_name"),
+            ("a.moved_and_changed", "a.before"),
+            ("a.empty", None),
+            ("a.swapped", "a.swap_old"),
+            ("a.imported", "a.imp_old"),
+        ]
+        dumped = summary.model_dump(by_alias=True)
+        assert dumped["resources"][2]["moved_from"] is None
+        assert ChangeSummary.model_validate(dumped) == summary
+
+    def test_a_move_only_plan_has_changes(self):
+        summary = ChangeSummary.from_plan_json(
+            {
+                "resource_changes": [
+                    {
+                        "address": "a.new",
+                        "previous_address": "a.old",
+                        "change": {"actions": ["no-op"]},
+                    }
+                ]
+            }
+        )
+        assert summary.total == 0
+        assert summary.has_changes
+        assert summary.counts_only().move == 1
+
     def test_from_plan_json_outputs(self):
         plan = {
             "output_changes": {
@@ -208,6 +288,10 @@ class TestMergeStatus:
         status = merge_status(None, run, result, T0)
         assert status.pending_plan.run_id == "r1"
         assert status.pending_plan.changes.output_changes == 1
+
+    def test_move_only_plan_is_pending(self):
+        run, result = _run(plan="succeeded", changes=ChangeSummary(move=1))
+        assert merge_status(None, run, result, T0).pending_plan.run_id == "r1"
 
     def test_no_changes_not_pending(self):
         run, result = _run(plan="succeeded", changes=ChangeSummary())

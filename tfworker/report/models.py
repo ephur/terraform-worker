@@ -59,6 +59,8 @@ class ResourceChange(_Model):
     address: str
     actions: List[str]
     importing: bool = False
+    # terraform's previous_address, when the resource moves to `address`
+    moved_from: Optional[str] = None
 
 
 class OutputChange(_Model):
@@ -79,6 +81,8 @@ class ChangeSummary(_Model):
     change: int = 0
     destroy: int = 0
     import_: int = Field(0, alias="import")
+    # resources that move to a new address, apart from the counts above
+    move: int = 0
     resources: List[ResourceChange] = Field(default_factory=list)
     output_changes: int = 0
     outputs: List[OutputChange] = Field(default_factory=list)
@@ -90,8 +94,8 @@ class ChangeSummary(_Model):
 
     @property
     def has_changes(self) -> bool:
-        """Whether applying the plan would change resources or outputs."""
-        return bool(self.total or self.output_changes)
+        """Whether applying the plan would change resources, outputs or addresses."""
+        return bool(self.total or self.output_changes or self.move)
 
     @classmethod
     def from_plan_json(cls, plan: Dict[str, Any]) -> "ChangeSummary":
@@ -104,7 +108,13 @@ class ChangeSummary(_Model):
             change = rc.get("change") or {}
             actions = list(change.get("actions") or [])
             importing = change.get("importing") is not None
-            if actions in (["no-op"], ["read"]) and not importing:
+            address = rc.get("address", "")
+            moved_from = rc.get("previous_address")
+            if not isinstance(moved_from, str) or moved_from in ("", address):
+                moved_from = None
+            if (actions == ["read"] and not importing) or (
+                actions == ["no-op"] and not (importing or moved_from)
+            ):
                 continue
             if "create" in actions:
                 summary.add += 1
@@ -114,9 +124,14 @@ class ChangeSummary(_Model):
                 summary.change += 1
             if importing:
                 summary.import_ += 1
+            if moved_from:
+                summary.move += 1
             summary.resources.append(
                 ResourceChange(
-                    address=rc.get("address", ""), actions=actions, importing=importing
+                    address=address,
+                    actions=actions,
+                    importing=importing,
+                    moved_from=moved_from,
                 )
             )
         outputs = plan.get("output_changes")
