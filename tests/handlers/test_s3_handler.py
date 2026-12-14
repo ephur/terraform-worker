@@ -178,26 +178,15 @@ class TestVerifyLineage:
 
 
 class TestPreApply:
-    def test_calls_delete_for_plan_and_log(self, handler_with_bucket):
-        handler, _ = handler_with_bucket
+    @pytest.mark.parametrize("stage", ["_pre_apply", "_pre_destroy"])
+    def test_nothing_to_take_without_a_manifest(self, handler_with_bucket, stage):
+        handler, s3 = handler_with_bucket
         definition = MagicMock()
         definition.name = "def"
-        with patch.object(handler, "_s3_delete_plan") as delete_mock:
-            handler._pre_apply(definition)
-            remotefile = handler.get_remote_file("def")
-            delete_mock.assert_any_call(remotefile)
-            delete_mock.assert_any_call(remotefile.replace(".tfplan", ".log"))
-
-    def test_pre_destroy_calls_same_as_apply(self, handler_with_bucket):
-        """Test that DESTROY action uses the same cleanup as APPLY"""
-        handler, _ = handler_with_bucket
-        definition = MagicMock()
-        definition.name = "def"
-        with patch.object(handler, "_s3_delete_plan") as delete_mock:
-            handler._pre_destroy(definition)
-            remotefile = handler.get_remote_file("def")
-            delete_mock.assert_any_call(remotefile)
-            delete_mock.assert_any_call(remotefile.replace(".tfplan", ".log"))
+        remotefile = handler.get_remote_file("def")
+        s3.put_object(Bucket=handler.bucket, Key=remotefile, Body=b"older worker")
+        getattr(handler, stage)(definition)
+        assert s3.get_object(Bucket=handler.bucket, Key=remotefile)["Body"].read()
 
 
 class TestPostPlan:
@@ -269,26 +258,6 @@ class TestCheckPlan:
         assert remotefile in deleted
         assert remotefile.replace(".tfplan", ".log") in deleted
 
-    def test_downloaded_bad_lineage_removed(
-        self, handler_with_bucket, tmp_path, monkeypatch
-    ):
-        handler, _ = handler_with_bucket
-        planfile = tmp_path / "plan.tfplan"
-        definition = MagicMock()
-        definition.name = "def"
-        definition.plan_file = str(planfile)
-
-        def fake_get(local, remote):
-            Path(local).write_text("data")
-            return True
-
-        monkeypatch.setattr(handler, "_s3_get_plan", fake_get)
-        monkeypatch.setattr(handler, "_verify_lineage", lambda p, s: False)
-        with patch.object(handler, "_s3_delete_plan") as del_mock:
-            handler._check_plan("dep", definition)
-            del_mock.assert_called_once()
-        assert not planfile.exists()
-
 
 class TestGetPlan:
     """get_plan is what an apply-only run uses; it reports whether a plan landed."""
@@ -302,72 +271,21 @@ class TestGetPlan:
         assert handler.get_plan(definition) is False
         assert not planfile.exists()
 
-    def test_downloads_and_returns_true(
+    def test_plan_without_manifest_is_not_downloaded(
         self, handler_with_bucket, tmp_path, monkeypatch
     ):
-        handler, _ = handler_with_bucket
-        planfile = tmp_path / "plan.tfplan"
-        definition = MagicMock()
-        definition.name = "def"
-        definition.plan_file = str(planfile)
-
-        def fake_get(local, remote):
-            Path(local).write_text("data")
-            return True
-
-        monkeypatch.setattr(handler, "_s3_get_plan", fake_get)
-        monkeypatch.setattr(handler, "_verify_lineage", lambda p, s: True)
-        assert handler.get_plan(definition) is True
-        assert planfile.exists()
-
-    def test_bad_lineage_returns_false(
-        self, handler_with_bucket, tmp_path, monkeypatch
-    ):
-        handler, _ = handler_with_bucket
-        planfile = tmp_path / "plan.tfplan"
-        definition = MagicMock()
-        definition.name = "def"
-        definition.plan_file = str(planfile)
-
-        def fake_get(local, remote):
-            Path(local).write_text("data")
-            return True
-
-        monkeypatch.setattr(handler, "_s3_get_plan", fake_get)
-        monkeypatch.setattr(handler, "_verify_lineage", lambda p, s: False)
-        with patch.object(handler, "_s3_delete_plan") as del_mock:
-            assert handler.get_plan(definition) is False
-            del_mock.assert_called_once()
-        assert not planfile.exists()
-
-    def test_state_missing_plan_with_state_removed(self, handler_with_bucket, tmp_path):
         handler, s3 = handler_with_bucket
         planfile = tmp_path / "plan.tfplan"
         definition = MagicMock()
         definition.name = "def"
         definition.plan_file = str(planfile)
-        source_dir = tmp_path / "src"
-        source_dir.mkdir()
-        source = TestVerifyLineage().create_plan(source_dir)
         remotefile = handler.get_remote_file("def")
-        s3.put_object(Bucket=handler.bucket, Key=remotefile, Body=source.read_bytes())
-
+        s3.put_object(Bucket=handler.bucket, Key=remotefile, Body=b"older worker")
+        get_mock = MagicMock()
+        monkeypatch.setattr(handler, "_s3_get_plan", get_mock)
         assert handler.get_plan(definition) is False
+        get_mock.assert_not_called()
         assert not planfile.exists()
-        assert s3.list_objects(Bucket=handler.bucket).get("Contents") is None
-
-    def test_vanished_after_download_raises(
-        self, handler_with_bucket, tmp_path, monkeypatch
-    ):
-        handler, _ = handler_with_bucket
-        planfile = tmp_path / "plan.tfplan"
-        definition = MagicMock()
-        definition.name = "def"
-        definition.plan_file = str(planfile)
-
-        monkeypatch.setattr(handler, "_s3_get_plan", lambda local, remote: True)
-        with pytest.raises(HandlerError):
-            handler.get_plan(definition)
 
 
 class TestHasPlan:
@@ -394,7 +312,7 @@ class TestHasPlan:
         s3.put_object(Bucket=handler.bucket, Key=remotefile, Body=b"")
         assert handler.has_plan(definition) is False
 
-    def test_existing_remote_plan_returns_true(self, handler_with_bucket):
+    def test_plan_without_manifest_returns_false(self, handler_with_bucket):
         handler, s3 = handler_with_bucket
         # Ensure backend_plans is enabled for this test
         handler.app_state.root_options.backend_plans = True
@@ -402,7 +320,7 @@ class TestHasPlan:
         definition.name = "def"
         remotefile = handler.get_remote_file("def")
         s3.put_object(Bucket=handler.bucket, Key=remotefile, Body=b"plan_data")
-        assert handler.has_plan(definition) is True
+        assert handler.has_plan(definition) is False
 
     def test_s3_error_returns_false(self, handler_with_bucket, monkeypatch):
         handler, _ = handler_with_bucket

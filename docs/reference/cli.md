@@ -176,7 +176,7 @@ worker terraform [OPTIONS] DEPLOYMENT
 | `--plan-file-path` | `WORKER_PLAN_FILE_PATH` |  | Path to plan files, with plan it will save to this location, apply will read from it |
 | `--plan-ttl` | `WORKER_PLAN_TTL` | `7d` | How long a saved plan may be applied after it was made, such as 12h or 7d |
 | `--provider-cache` | `WORKER_PROVIDER_CACHE` |  | Directory to be used as a cache for provider plugins |
-| `--require-plan-manifest` / `--no-require-plan-manifest` | `WORKER_REQUIRE_PLAN_MANIFEST` | `--no-require-plan-manifest` | Refuse to apply a saved plan that has no manifest (plans saved by older workers) |
+| `--require-plan-manifest` / `--no-require-plan-manifest` | `WORKER_REQUIRE_PLAN_MANIFEST` | `--no-require-plan-manifest` | Refuse to apply a plan file from --plan-file-path that has no manifest (backend plans without one are always ignored) |
 | `--stream-output` / `--no-stream-output` | `WORKER_STREAM_OUTPUT` | `--stream-output` | Stream the output from terraform command |
 | `--strict-locking` / `--no-strict-locking` | `WORKER_STRICT_LOCKING` | `--strict-locking` | Enable strict locking for terraform providers (fail if pinned providers do not meet constraints) |
 | `--target` (repeatable) | `WORKER_TARGET` |  | Target specific resources for apply/destroy, can be specified multiple times |
