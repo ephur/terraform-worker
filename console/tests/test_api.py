@@ -596,6 +596,7 @@ class TestDefinition:
             ({"plan": "succeeded", "destroy": "succeeded"}, {}, "destroyed"),
             ({"plan": "succeeded"}, {"import": 1}, "changes"),
             ({"plan": "succeeded"}, {"output_changes": 2}, "changes"),
+            ({"plan": "succeeded"}, {"move": 1}, "changes"),
             ({"plan": "succeeded"}, {"add": 0}, "no_changes"),
             ({"plan": "succeeded"}, None, "succeeded"),
             ({"init": "succeeded", "plan": "skipped"}, None, "skipped"),

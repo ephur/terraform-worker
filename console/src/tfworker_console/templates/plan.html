@@ -49,6 +49,8 @@
     </div>
     {% elif p.resource_count == 0 and (p.add or p.change or p.destroy_count) %}
     <p class="muted">This plan's manifest has counts but no resource addresses; the worker that made it had resource reporting off.</p>
+    {% elif p.resource_count == 0 and p.move_count %}
+    <p class="muted">The plan moves {{ p.move_count }} resource{{ '' if p.move_count == 1 else 's' }} to new addresses. This plan's manifest has no resource addresses; the worker that made it had resource reporting off.</p>
     {% else %}
     <p class="muted">The plan changes no resources.</p>
     {% endif %}

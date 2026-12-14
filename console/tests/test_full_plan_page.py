@@ -215,3 +215,17 @@ def test_without_a_write_time(page, world, monkeypatch):  # noqa: F811
     html = page.get(PAGE).text
     assert 'class="rc"' in html
     assert "Plan JSON written" not in html
+
+
+def test_a_move_in_the_full_plan(page, world):  # noqa: F811
+    move = {
+        "address": "module.vpc.aws_subnet.a",
+        "previous_address": "aws_subnet.a",
+        "mode": "managed",
+        "change": {"actions": ["no-op"], "before": {"id": "s-1"}},
+    }
+    keep(world, encode({"resource_changes": [move]}))
+    html = page.get(PAGE).text
+    assert 'data-filter-text="module.vpc.aws_subnet.a aws_subnet.a"' in html
+    assert '<span class="sym a-move" aria-hidden="true">⇢</span>' in html
+    assert "moved from aws_subnet.a · no changes" in html
