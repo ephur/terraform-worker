@@ -975,7 +975,7 @@ def _address_hits(session: Session, needle: str, keys: List[Tuple[str, str]]) ->
         )
     )
     for store, plan_id, address, moved_from in session.execute(query):
-        if needle.lower() not in address.lower():
+        if moved_from and needle.lower() not in address.lower():
             address = f"{address} (moved from {moved_from})"
         found[(store, plan_id)].append(address)
     return found
