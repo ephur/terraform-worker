@@ -190,6 +190,9 @@ class S3ManifestStore(ManifestStore):
     def plan_key(self, definition: str, plan_id: str) -> str:
         return self._key(layout.plan_file(definition, plan_id))
 
+    def json_key(self, definition: str, plan_id: str) -> str:
+        return self._key(layout.plan_json(definition, plan_id))
+
     def log_key(self, definition: str, plan_id: str) -> str:
         return self._key(layout.plan_log(definition, plan_id))
 
@@ -206,6 +209,10 @@ class S3ManifestStore(ManifestStore):
     def _tagging(self, key: str) -> str:
         root = self._key("")
         return layout.tagging(key[len(root) :]) if key.startswith(root) else ""
+
+    def put(self, key: str, body: bytes, content_type: str) -> None:
+        """Write an object, tagged by where it goes."""
+        self._put(key, Body=body, ContentType=content_type)
 
     def _put(self, key: str, **kwargs) -> None:
         put_tagged(
