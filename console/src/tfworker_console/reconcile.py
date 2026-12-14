@@ -27,7 +27,7 @@ import threading
 import time
 from collections import defaultdict
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 from urllib.parse import quote
@@ -98,8 +98,7 @@ class StoreSummary:
         One record, at WARN when the store had errors, with the counts and
         the first errors as fields; each error was logged when it happened.
         """
-        fields = asdict(self)
-        fields["errors"] = self.errors[:LOGGED_ERRORS]
+        fields = asdict(replace(self, errors=self.errors[:LOGGED_ERRORS]))
         fields["error_count"] = len(self.errors)
         logger.log(
             logging.WARNING if self.errors else logging.INFO,
