@@ -13,7 +13,7 @@ from tfworker.custom_types.terraform import TerraformAction, TerraformStage
 from tfworker.definitions.model import Definition
 from tfworker.exceptions import BackendError, ReportConflictError
 from tfworker.phases import PhaseDispatcher
-from tfworker.report import DefinitionStatus, RunRecord
+from tfworker.report import DefinitionStatus, RunRecord, layout
 from tfworker.reporting import RunRecorder
 
 T0 = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
@@ -114,11 +114,12 @@ def read(backend, path):
 
 def run_records(backend, run_id):
     keys = backend._s3_client.list_objects_v2(
-        Bucket="test-bucket", Prefix="prefix/_tfworker/runs/"
+        Bucket="test-bucket", Prefix="prefix/_tfworker/history/"
     ).get("Contents", [])
     records = [
         RunRecord.model_validate(read(backend, k["Key"].split("_tfworker/", 1)[1]))
         for k in keys
+        if "/runs/" in k["Key"]
     ]
     return [r for r in records if r.run_id == run_id]
 
@@ -129,7 +130,7 @@ def run_record(backend, run_id):
 
 
 def status(backend, name="def1"):
-    return DefinitionStatus.model_validate(read(backend, f"status/{name}.json"))
+    return DefinitionStatus.model_validate(read(backend, layout.status(name)))
 
 
 def put_state(backend, serial):
@@ -175,10 +176,10 @@ class TestRuns:
         current = status(backend)
         assert current.pending_plan.run_id == "run-1"
         assert current.last_plan.changes.resources == []
-        raw = backend.read_report("status/def1.json")[0] + record.model_dump_json()
+        raw = backend.read_report(layout.status("def1"))[0] + record.model_dump_json()
         assert "secret" not in raw
         assert record.record_id == handler._record_id
-        assert backend.read_report(f"runs/2026/11/27/{record.record_id}.json")
+        assert backend.read_report(layout.run_record(record.record_id))
 
     def test_plan_and_apply_run(self, backend, tmp_path):
         put_state(backend, 3)
@@ -277,7 +278,7 @@ class TestRuns:
     def test_nothing_ran(self, backend, tmp_path):
         handler = make_handler(backend, tmp_path, run_id="run-5")
         handler.teardown("test-deployment")
-        assert backend.read_report("status/def1.json") is None
+        assert backend.read_report(layout.status("def1")) is None
 
     def test_resources_off(self, backend, tmp_path):
         handler = make_handler(
@@ -366,7 +367,7 @@ class TestConcurrency:
         def read_then_wait(path):
             found = real_read(path)
             if path.startswith(
-                "status/"
+                "live/status/"
             ) and threading.current_thread().name.startswith("w"):
                 try:
                     barrier.wait(timeout=2)
@@ -414,7 +415,7 @@ class TestConcurrency:
         def read_then_wait(path):
             found = real_read(path)
             if path.startswith(
-                "status/"
+                "live/status/"
             ) and threading.current_thread().name.startswith("w"):
                 try:
                     barrier.wait(timeout=2)
@@ -467,17 +468,17 @@ class TestErrorsNeverBreakRuns:
         run_phase(handler, PLAN, make_definition(tmp_path), tmp_path)
 
     def test_status_from_a_newer_schema_is_left_alone(self, backend, tmp_path):
-        backend.write_report("status/def1.json", '{"schema": "tfworker.status/v2"}')
+        backend.write_report(layout.status("def1"), '{"schema": "tfworker.status/v2"}')
         handler = make_handler(backend, tmp_path, run_id="r")
         run_phase(handler, PLAN, make_definition(tmp_path), tmp_path)
         handler.teardown("test-deployment")
         assert (
-            backend.read_report("status/def1.json")[0]
+            backend.read_report(layout.status("def1"))[0]
             == '{"schema": "tfworker.status/v2"}'
         )
 
     def test_unreadable_status_is_replaced(self, backend, tmp_path):
-        backend.write_report("status/def1.json", "not json")
+        backend.write_report(layout.status("def1"), "not json")
         handler = make_handler(backend, tmp_path, run_id="r")
         run_phase(handler, PLAN, make_definition(tmp_path), tmp_path)
         handler.teardown("test-deployment")
@@ -593,10 +594,7 @@ class TestEvents:
             "io.tfworker.status.v1",
         ]
         assert seen[0]["data"] == json.loads(
-            backend.read_report(
-                f"runs/{seen[0]['data']['started_at'][:10].replace('-', '/')}/"
-                f"{seen[0]['data']['record_id']}.json"
-            )[0]
+            backend.read_report(layout.run_record(seen[0]["data"]["record_id"]))[0]
         )
         assert seen[1]["subject"] == "def1"
         assert all(e["tfworkerrunid"] == "ev" for e in seen)

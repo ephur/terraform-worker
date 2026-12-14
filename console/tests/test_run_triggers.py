@@ -150,7 +150,7 @@ class TestRunPlans:
         put(
             world.s3,
             BUCKET,
-            "tf/east/_tfworker/runs/2026/11/27/R9.json",
+            "tf/east/_tfworker/history/2026/11/runs/R9.json",
             record("east", "tf/east", "R9").model_dump_json(),
         )
         world.reconcile()

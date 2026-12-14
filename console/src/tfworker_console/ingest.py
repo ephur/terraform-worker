@@ -29,7 +29,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session, sessionmaker
 from tfworker.backends.lock import LockInfo
-from tfworker.report import DefinitionStatus, PlanManifest, RunRecord
+from tfworker.report import DefinitionStatus, PlanManifest, RunRecord, layout
 from tfworker.report.events import (
     LOCK_WAITING_EVENT,
     PLAN_EVENT,
@@ -231,13 +231,14 @@ class EventIngest:
     # --- applying each type -------------------------------------------------
 
     def _run(self, session: Session, target: Target, record: RunRecord, at) -> str:
+        try:
+            path = layout.run_record(record.record_id)
+        except ValueError as e:
+            raise InvalidEvent(f"unreadable run event: {e}") from e
         store = target.store.name
         if session.get(db.Run, (store, record.record_id)) is not None:
             return UNCHANGED  # run records never change once written
-        day = record.started_at.strftime("%Y/%m/%d")
-        self._project(
-            session, target, "run", f"runs/{day}/{record.record_id}.json", record
-        )
+        self._project(session, target, "run", path, record)
         row = self._deployment(session, target)
         row.record_name = Reconciler._record_name(session, store, target.segment)
         row.discovered_from = "record" if row.record_name else "template"
@@ -250,7 +251,7 @@ class EventIngest:
         if current is not None and current.updated_at >= status.updated_at:
             return UNCHANGED
         self._project(
-            session, target, "status", f"status/{status.definition}.json", status
+            session, target, "status", layout.status(status.definition), status
         )
         return APPLIED
 

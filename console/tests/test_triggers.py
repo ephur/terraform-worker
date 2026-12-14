@@ -761,7 +761,7 @@ class TestScreens:
             put(
                 world.s3,
                 BUCKET,
-                f"tf/{deployment}/_tfworker/status/network.json",
+                f"tf/{deployment}/_tfworker/live/status/network.json",
                 status(deployment, f"tf/{deployment}", "network"),
             )
         world.reconcile()

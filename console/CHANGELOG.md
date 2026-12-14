@@ -1,6 +1,7 @@
 # Unreleased
 
 ## Breaking changes
+- Reads run records from `_tfworker/history/YYYY/MM/runs/` and status snapshots from `_tfworker/live/status/`, the worker's new layout (#408). Records only at the old keys are no longer read: the first reconcile after upgrading drops the runs and status it held for them, and a deployment's history shows again once its objects are at the new keys. Events from an older worker name keys it never wrote, so the next reconcile drops those runs too; upgrade the worker and the console together. A run event whose record id is not a ULID is refused.
 - `tfworker-console reconcile` no longer prints its store summaries to stdout as an indented JSON array (#401). Each store's summary is one log record on stderr, `reconciled <store>: ...`, with the counts, `error_count` and the first 10 `errors` as fields, at `WARN` when the store had errors; the scheduled reconcile inside `serve` logs the same record, and its message now counts errors and says "skipped" for unchanged objects. Read these records instead of stdout.
 
 ## Bug fixes
