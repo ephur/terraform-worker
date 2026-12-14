@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import boto3
@@ -6,7 +7,12 @@ import pytest
 from moto import mock_aws
 
 import tfworker.util.log as log
-from tfworker.backends.s3 import S3Backend, _definition_from_state_key
+from tfworker.backends.s3 import (
+    S3Backend,
+    _definition_from_state_key,
+    head_state,
+    read_state,
+)
 from tfworker.exceptions import BackendError
 
 
@@ -17,18 +23,46 @@ class TestS3BackendInit:
         assert backend._deployment == "test-deployment"
         assert backend._s3_client is not None
         assert backend._ddb_client is not None
-        assert backend._bucket_files is not None
+        assert backend._bucket_files is None
 
     @mock_aws
     def test_init_without_provisioning(self, mock_authenticators):
+        boto3.client("s3").create_bucket(Bucket="test-bucket")
         with (
             patch.object(S3Backend, "_ensure_locking_table") as table,
             patch.object(S3Backend, "_ensure_backend_bucket") as bucket,
-            patch.object(S3Backend, "_list_bucket_definitions", return_value=[]),
+            patch.object(S3Backend, "_definitions_with_state", return_value=[]) as ls,
         ):
             S3Backend(mock_authenticators, "test-deployment", provision=False)
         table.assert_not_called()
         bucket.assert_not_called()
+        ls.assert_not_called()
+
+    @mock_aws
+    @pytest.mark.parametrize(
+        "code, match",
+        [
+            ("403", "AWS authentication failed"),
+            ("400", "AWS authentication failed"),
+            ("ExpiredToken", "AWS authentication failed"),
+            ("404", "backend bucket test-bucket not found"),
+            ("500", "unable to check backend bucket"),
+        ],
+    )
+    def test_init_without_provisioning_bucket_errors(
+        self, mock_authenticators, code, match
+    ):
+        error = botocore.exceptions.ClientError({"Error": {"Code": code}}, "HeadBucket")
+        with patch("botocore.client.BaseClient._make_api_call", side_effect=error):
+            with pytest.raises(BackendError, match=match):
+                S3Backend(mock_authenticators, "test-deployment", provision=False)
+
+    @mock_aws
+    def test_init_without_provisioning_connection_error(self, mock_authenticators):
+        error = botocore.exceptions.EndpointConnectionError(endpoint_url="x")
+        with patch("botocore.client.BaseClient._make_api_call", side_effect=error):
+            with pytest.raises(BackendError, match="unable to check backend bucket"):
+                S3Backend(mock_authenticators, "test-deployment", provision=False)
 
     @mock_aws
     def test_init_success_alt_region(
@@ -41,7 +75,7 @@ class TestS3BackendInit:
         assert backend._deployment == "test-deployment"
         assert backend._s3_client is not None
         assert backend._ddb_client is not None
-        assert backend._bucket_files is not None
+        assert backend._bucket_files is None
 
     @mock_aws
     def test_init_success_undefined_deployment(
@@ -247,27 +281,169 @@ class TestS3BackendCheckTableExists:
             mock_click_context.exit.assert_called_once_with(1)
 
 
-class TestS3BackendListBucketFiles:
+def put_states(*keys):
+    s3 = boto3.client("s3")
+    s3.create_bucket(Bucket="test-bucket")
+    for key in keys:
+        s3.put_object(Bucket="test-bucket", Key=key, Body=b'{"serial": 1}')
+
+
+class TestS3BackendRemotes:
+    @mock_aws
+    def test_remotes_are_configured_definitions_with_state(self, mock_authenticators):
+        put_states(
+            "prefix/def1/terraform.tfstate",
+            "prefix/def3/terraform.tfstate",
+            # none of these are remotes
+            "prefix/removed/terraform.tfstate",
+            "prefix/def2/terraform.tfplan",
+            "prefix/_tfworker/runs/2026/11/27/run.json",
+            "prefix-other/def4/terraform.tfstate",
+        )
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        backend._app_state.loaded_config.definitions = {
+            "def3": {},
+            "def1": {},
+            "def2": {},
+            "def4": {},
+        }
+        assert backend.remotes == ["def3", "def1"]
 
     @mock_aws
-    def test_list_bucket_files(self, mock_authenticators):
+    def test_remotes_ignore_limit(self, mock_authenticators):
+        put_states("prefix/def1/terraform.tfstate", "prefix/def2/terraform.tfstate")
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        backend._app_state.loaded_config.definitions = {"def1": {}, "def2": {}}
+        backend._app_state.definitions = {"def1": object()}
+        assert backend.remotes == ["def1", "def2"]
+
+    @mock_aws
+    def test_remotes_checked_once_on_first_use(self, mock_authenticators):
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        with patch.object(
+            S3Backend, "_definitions_with_state", return_value=["def1"]
+        ) as check:
+            assert backend.remotes == ["def1"]
+            assert backend.remotes == ["def1"]
+        check.assert_called_once()
+
+    @mock_aws
+    def test_remotes_never_list_the_prefix(self, mock_authenticators, mocker):
+        put_states("prefix/def1/terraform.tfstate")
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        backend._app_state.loaded_config.definitions = {"def1": {}}
+        paginator = mocker.patch.object(backend._s3_client, "get_paginator")
+        assert backend.remotes == ["def1"]
+        paginator.assert_not_called()
+
+    @mock_aws
+    def test_remotes_outside_click_context(self, mock_authenticators, mocker):
+        put_states("prefix/def1/terraform.tfstate")
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        backend._app_state.loaded_config.definitions = {"def1": {}}
+        mocker.patch("click.get_current_context", side_effect=RuntimeError)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert pool.submit(lambda: backend.remotes).result() == ["def1"]
+
+    @mock_aws
+    def test_remotes_more_definitions_than_workers(self, mock_authenticators):
+        names = [f"def{i:02d}" for i in range(25)]
+        put_states(*(f"prefix/{n}/terraform.tfstate" for n in names[::2]))
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        backend._app_state.loaded_config.definitions = {n: {} for n in names}
+        assert backend.remotes == names[::2]
+
+    @mock_aws
+    def test_remotes_check_error_propagates(self, mock_authenticators, mocker):
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        backend._app_state.loaded_config.definitions = {"def1": {}, "def2": {}}
+        slow = botocore.exceptions.ClientError({"Error": {"Code": "SlowDown"}}, "Head")
+        mocker.patch.object(backend._s3_client, "head_object", side_effect=slow)
+        with pytest.raises(BackendError, match="unable to check state"):
+            backend.remotes
+        assert backend._bucket_files is None
+
+    @mock_aws
+    def test_remotes_auth_failure(self, mock_authenticators, mocker):
+        backend = S3Backend(mock_authenticators, "test-deployment")
+        backend._app_state.loaded_config.definitions = {"def1": {}}
+        mocker.patch.object(
+            backend._s3_client,
+            "head_object",
+            side_effect=botocore.exceptions.NoCredentialsError(),
+        )
+        with pytest.raises(BackendError, match="AWS authentication failed"):
+            backend.remotes
+
+
+class TestStateHelpers:
+    @mock_aws
+    def test_head_state(self):
+        put_states("prefix/def1/terraform.tfstate")
+        s3 = boto3.client("s3")
+        assert head_state(s3, "test-bucket", "prefix/def1/terraform.tfstate")
+        assert head_state(s3, "test-bucket", "prefix/nope/terraform.tfstate") is None
+
+    @pytest.mark.parametrize(
+        "error, match",
+        [
+            ("AccessDenied", "AWS authentication failed"),
+            ("SlowDown", "unable to check state"),
+        ],
+    )
+    @mock_aws
+    def test_head_state_errors(self, mocker, error, match):
+        s3 = boto3.client("s3")
+        failure = botocore.exceptions.ClientError({"Error": {"Code": error}}, "Head")
+        mocker.patch.object(s3, "head_object", side_effect=failure)
+        with pytest.raises(BackendError, match=match):
+            head_state(s3, "test-bucket", "k")
+
+    @mock_aws
+    def test_head_state_botocore_error(self, mocker):
+        s3 = boto3.client("s3")
+        mocker.patch.object(
+            s3,
+            "head_object",
+            side_effect=botocore.exceptions.EndpointConnectionError(endpoint_url="x"),
+        )
+        with pytest.raises(BackendError, match="unable to check state"):
+            head_state(s3, "test-bucket", "k")
+
+    @mock_aws
+    def test_read_state_missing_or_empty(self):
+        put_states()
+        s3 = boto3.client("s3")
+        s3.put_object(Bucket="test-bucket", Key="empty", Body=b"")
+        assert read_state(s3, "test-bucket", "missing") is None
+        assert read_state(s3, "test-bucket", "empty") is None
+
+    @pytest.mark.parametrize(
+        "error, match",
+        [
+            ("AccessDenied", "AWS authentication failed"),
+            ("SlowDown", "unable to read state"),
+        ],
+    )
+    @mock_aws
+    def test_read_state_errors(self, mocker, error, match):
+        s3 = boto3.client("s3")
+        failure = botocore.exceptions.ClientError({"Error": {"Code": error}}, "Get")
+        mocker.patch.object(s3, "get_object", side_effect=failure)
+        with pytest.raises(BackendError, match=match):
+            read_state(s3, "test-bucket", "k")
+
+    @pytest.mark.parametrize(
+        "body, match",
+        [(b"not json", "unable to read state"), (b"[]", "is not a terraform state")],
+    )
+    @mock_aws
+    def test_read_state_invalid(self, body, match):
         s3 = boto3.client("s3")
         s3.create_bucket(Bucket="test-bucket")
-        for key in (
-            "prefix/def1/terraform.tfstate",
-            "prefix/def2/terraform.tfstate",
-            # none of these name a definition
-            "prefix/def1/terraform.tfplan",
-            "prefix/run-1/def3/terraform.tfplan",
-            "prefix/_tfworker/runs/2026/11/27/run.json",
-            "prefix/_reserved/terraform.tfstate",
-            "prefix-other/def4/terraform.tfstate",
-        ):
-            s3.put_object(Bucket="test-bucket", Key=key, Body=b"test")
-        backend = S3Backend(mock_authenticators, "test-deployment")
-        bucket_files = backend._list_bucket_definitions()
-        assert bucket_files == {"def1", "def2"}
-        assert sorted(backend.remotes) == sorted(["def1", "def2"])
+        s3.put_object(Bucket="test-bucket", Key="k", Body=body)
+        with pytest.raises(BackendError, match=match):
+            read_state(s3, "test-bucket", "k")
 
 
 class TestDefinitionFromStateKey:
@@ -947,6 +1123,17 @@ class TestS3BackendReports:
         )
         with pytest.raises(BackendError, match="lineage"):
             backend.state_version("def1")
+        backend._s3_client.put_object(
+            Bucket="test-bucket",
+            Key="prefix/def1/terraform.tfstate",
+            Body='{"lineage": "abc", "serial": "x"}',
+        )
+        with pytest.raises(BackendError, match="lineage"):
+            backend.state_version("def1")
+        backend._s3_client.put_object(
+            Bucket="test-bucket", Key="prefix/def1/terraform.tfstate", Body=""
+        )
+        assert backend.state_version("def1") is None
 
     @mock_aws
     def test_report_round_trip_and_conditions(self, mock_authenticators):
