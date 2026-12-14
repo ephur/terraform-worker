@@ -16,6 +16,9 @@
 - The plan page shows a full plan where full plans are on (#397): each resource and output change as an attribute diff with old → new values, `(known after apply)`, `(sensitive value)`, forced replacements, and unchanged attributes counted or shown with **All attributes**. **Summary** keeps the manifest's view, and a plan whose JSON can't be shown says why. The page links the JSON download, and its facts show whether full plans are on and which group or store decides.
 - An unquoted date or timestamp in a trigger message template (YAML reads `2026-12-05` as a date) is sent as its ISO 8601 string, such as `"2026-12-05"` or `"2026-12-05T10:30:00+00:00"`, instead of being refused with "quote dates and times" (#386). A timestamp without a zone is sent without an offset.
 
+## Tooling
+- The console now requires `terraform-worker>=2.2.0rc1,<3`, for the bucket layout in `tfworker.report.layout` (#408, #432).
+
 # 1.1.0 (2026-12-07)
 
 ## Breaking changes
