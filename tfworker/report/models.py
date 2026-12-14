@@ -59,6 +59,8 @@ class ResourceChange(_Model):
     address: str
     actions: List[str]
     importing: bool = False
+    # terraform's previous_address, when the resource moves to `address`
+    moved_from: Optional[str] = None
 
 
 class OutputChange(_Model):
@@ -104,7 +106,11 @@ class ChangeSummary(_Model):
             change = rc.get("change") or {}
             actions = list(change.get("actions") or [])
             importing = change.get("importing") is not None
-            if actions in (["no-op"], ["read"]) and not importing:
+            address = rc.get("address", "")
+            moved_from = rc.get("previous_address")
+            if not isinstance(moved_from, str) or moved_from in ("", address):
+                moved_from = None
+            if actions in (["no-op"], ["read"]) and not (importing or moved_from):
                 continue
             if "create" in actions:
                 summary.add += 1
@@ -116,7 +122,10 @@ class ChangeSummary(_Model):
                 summary.import_ += 1
             summary.resources.append(
                 ResourceChange(
-                    address=rc.get("address", ""), actions=actions, importing=importing
+                    address=address,
+                    actions=actions,
+                    importing=importing,
+                    moved_from=moved_from,
                 )
             )
         outputs = plan.get("output_changes")

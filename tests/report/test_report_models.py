@@ -84,6 +84,52 @@ class TestChangeSummary:
         assert '"import":1' in dumped
         assert summary.counts_only().resources == []
 
+    def test_from_plan_json_moves(self):
+        plan = {
+            "resource_changes": [
+                {
+                    "address": "a.new_name",
+                    "previous_address": "a.old_name",
+                    "change": {"actions": ["no-op"]},
+                },
+                {
+                    "address": "a.moved_and_changed",
+                    "previous_address": "a.before",
+                    "change": {"actions": ["update"]},
+                },
+                {
+                    "address": "a.same",
+                    "previous_address": "a.same",
+                    "change": {"actions": ["no-op"]},
+                },
+                {
+                    "address": "a.odd",
+                    "previous_address": 5,
+                    "change": {"actions": ["no-op"]},
+                },
+                {
+                    "address": "a.empty",
+                    "previous_address": "",
+                    "change": {"actions": ["update"]},
+                },
+            ]
+        }
+        summary = ChangeSummary.from_plan_json(plan)
+        assert (summary.add, summary.change, summary.destroy, summary.import_) == (
+            0,
+            2,
+            0,
+            0,
+        )
+        assert [(r.address, r.moved_from) for r in summary.resources] == [
+            ("a.new_name", "a.old_name"),
+            ("a.moved_and_changed", "a.before"),
+            ("a.empty", None),
+        ]
+        assert not ChangeSummary(resources=summary.resources[:1]).has_changes
+        dumped = summary.model_dump(by_alias=True)
+        assert dumped["resources"][2]["moved_from"] is None
+
     def test_from_plan_json_outputs(self):
         plan = {
             "output_changes": {

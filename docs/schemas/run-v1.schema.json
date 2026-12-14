@@ -544,6 +544,18 @@
           "default": false,
           "title": "Importing",
           "type": "boolean"
+        },
+        "moved_from": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Moved From"
         }
       },
       "required": [
