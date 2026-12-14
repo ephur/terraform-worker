@@ -31,11 +31,18 @@ terraform:
 Each recorded run writes beside its own state, using its own credentials, under the rendered backend prefix:
 
 ``` text
-<prefix>/_tfworker/history/YYYY/MM/runs/<record_id>.json   # one immutable record per invocation
-<prefix>/_tfworker/live/status/<definition>.json           # latest snapshot per definition
+<prefix>/_tfworker/history/YYYY/MM/runs/<record_id>.json                      # one immutable record per invocation
+<prefix>/_tfworker/history/YYYY/MM/plans/<definition>/<plan_id>/manifest.json  # each saved plan's record
+<prefix>/_tfworker/history/YYYY/MM/plans/<definition>/<plan_id>/plan.log       # terraform's plan output
+<prefix>/_tfworker/history/YYYY/MM/plans/<definition>/<plan_id>/plan.json.gz   # its changes as JSON, with plan_json
+<prefix>/_tfworker/live/status/<definition>.json                              # latest snapshot per definition
+<prefix>/_tfworker/live/pending/<definition>/<plan_id>                        # index of pending backend plans
+<prefix>/_tfworker/live/plans/<definition>/<plan_id>.tfplan                   # saved plan files
+<prefix>/_tfworker/live/slots/<definition>/default                            # the plan a run without --run-id applies
+<prefix>/_tfworker/live/slots/<definition>/run/<run_id>                       # the plan a run with --run-id applies
 ```
 
-The worker splits what it keeps under `_tfworker/` by how long it lives. `live/` holds small objects that are rewritten or removed, so it grows with the number of definitions, not runs. `history/YYYY/MM/` holds what is written once and kept, by the month its id was made (record ids are ULIDs). Nothing under `history/` is moved or rewritten by later runs. See [Retention](#retention) for how long it is kept.
+The worker splits what it keeps under `_tfworker/` by how long it lives. `live/` holds small objects that are rewritten or removed, so it grows with the number of definitions and pending plans, not runs. `history/YYYY/MM/` holds what is kept, by the month its id was made (record and plan ids are ULIDs). Nothing under `history/` is moved. Run records are never rewritten; a plan record is rewritten in place each time its plan's status changes. See [Retention](#retention) for how long it is kept.
 
 Nothing assumes a single bucket. Fleets often keep state in many accounts and buckets, so every record names its full location (backend, account id, region, bucket and state key), and that location, not the definition name, identifies a state. Definition names starting with `_` are reserved, and `worker clean` keeps the `_tfworker/` history.
 
@@ -45,13 +52,13 @@ Each status file is updated with a conditional write; when two runs update the s
 
 ## Retention
 
-The worker never deletes history; a bucket lifecycle rule does. S3 lifecycle prefixes are literal, so a rule on `<prefix>/_tfworker/history/` would be needed for every deployment. Instead every object the worker writes under `history/` carries the object tag `tfworker-retention=history`, and one rule per bucket that filters on that tag expires history for every deployment in it. That rule also sets how far back the [management console](console/README.md) can show runs, since it reads history from the bucket.
+The worker never deletes history; a bucket lifecycle rule does. S3 lifecycle prefixes are literal, so a rule on `<prefix>/_tfworker/history/` would be needed for every deployment. Instead the worker tags what it writes under `_tfworker/` with `tfworker-retention`, and one rule per bucket for each tag value covers every deployment in it. The `history` rule also sets how far back the [management console](console/README.md) can show runs and plans, since it reads history from the bucket.
 
 | Objects | Tag | What removes them |
 | --- | --- | --- |
-| Run records, `_tfworker/history/YYYY/MM/runs/` | `tfworker-retention=history` | A lifecycle rule on the tag |
+| Run records, plan records, plan logs and plan JSON, `_tfworker/history/YYYY/MM/` | `tfworker-retention=history` | A lifecycle rule on the tag |
+| Pending plan index entries, saved plan files and slot pointers, `_tfworker/live/pending/`, `plans/` and `slots/` | `tfworker-retention=plan` | The worker or the console when a plan is applied, superseded, marked stale, discarded or retired by [`worker plans gc`](running.md#worker-plans-gc); a lifecycle rule on the tag removes any left behind |
 | Status snapshots, `_tfworker/live/status/` | none | Nothing; each is rewritten in place, one per definition |
-| Saved plans, their logs, pointers, records and the pending index | none | The worker when a plan is applied or superseded, and [`worker plans gc`](running.md#worker-plans-gc) |
 | State, `.tflock` and `.tfworker-lease.*` objects | none | Never expired; terraform and the worker manage them |
 
 ```hcl
@@ -78,7 +85,34 @@ resource "aws_s3_bucket_lifecycle_configuration" "state" {
 }
 ```
 
-A bucket holds one lifecycle configuration, so add the rule beside any rules it already has. Tagging needs `s3:PutObjectTagging`. When a tagged write is refused with `AccessDenied`, the worker logs a warning and writes the object without the tag, so the run goes on but no tag-filtered rule will expire that object; add the permission and tag older objects by hand if needed.
+Lifecycle age counts from an object's last write, so a plan record is kept for the rule's days after its plan last changed. Set the `history` rule's days well past the longest `--plan-ttl` in use: a rule that expires the record of a plan still pending leaves its plan file and slot pointer behind, and the plan can no longer be applied.
+
+A `plan` rule is a safety net for objects the worker left behind, such as when a run was killed or a delete failed. Set its days well past the longest `--plan-ttl` in use: it would otherwise remove a pending plan's file or slot, and a pending plan whose index entry it removes is no longer found by `worker plans gc` (except with `--all-records`) or marked stale by later applies. Write it like the rule above, with `value = "plan"`.
+
+A bucket holds one lifecycle configuration, so add the rules beside any it already has. Tagging needs `s3:PutObjectTagging`. When a tagged write is refused with `AccessDenied`, the worker logs a warning and writes the object without the tag, so the run goes on but no tag-filtered rule will expire that object; add the permission and tag older objects by hand if needed.
+
+## Moving an existing bucket
+
+Workers write only the layout above, which replaced an older one. For one release they also read pending saved plans that 2.x workers keep writing at the old keys, so the bucket doesn't need every run stopped to switch over:
+
+- An apply uses a plan from the old slot (`[<run_id>/]<definition>/terraform.tfplan.manifest.json`) when it is newer than any plan in the new slot, and supersedes the older one. It goes through the same apply gate.
+- A new or forced plan supersedes a pending plan in either layout, and an apply marks pending plans in both layouts stale.
+- Retiring an old-layout plan removes its file, `terraform.log`, slot pointer and pending index entry. An old slot naming a finished or missing record is cleared the first time a worker reads it.
+- `worker plans list`, `discard` and `gc` include old-layout plans.
+
+Old-layout pending plans are not moved: they are applied, superseded or expire within their TTL. A 2.x worker does not read the new layout, so a plan saved by a new worker is skipped by a 2.x apply job ("no saved plan"). Upgrade apply jobs before plan jobs, or drain queued apply jobs first. Plans saved without a manifest by workers older than 2.0 are never applied.
+
+`migrate_bucket_layout.py`, attached to the GitHub release that changed the layout, moves the rest. It can run while workers run, and again later for what 2.x workers wrote since:
+
+```sh
+pip install terraform-worker==<that release>
+python migrate_bucket_layout.py --bucket my-state --prefix terraform/state/east --prefix terraform/state/west --dry-run
+python migrate_bucket_layout.py --bucket my-state --prefix terraform/state/east --prefix terraform/state/west
+```
+
+Each `--prefix` is a deployment's rendered `--backend-prefix`; deployments nested below it are left alone. The script copies run records to `history/YYYY/MM/runs/`, status snapshots merged into `live/status/` event by event (the newer last plan, apply, failure and pending plan of the two), with conditional writes and deletes so a snapshot a worker rewrote meanwhile is left for the next run, and records of finished plans to the history, deleting their old pending index entries. Records of plans still pending or applying are listed and left for the workers. Objects get the tags the worker gives them; when tagging is denied it warns and writes them untagged. A `terraform.tfplan` without a slot pointer, saved by a worker older than 2.0, is listed and kept unless `--delete-orphans` is given, since a 2.x worker would apply it without the apply gate. The size of every object the script writes is checked before any old key is deleted, and an object already at its new key is kept. `--keep-old` leaves the old keys in place. The script exits 1 when a copy doesn't check out, an old key can't be deleted, or S3 returns an error. It needs `s3:ListBucket`, `s3:GetObject`, `s3:PutObject`, `s3:PutObjectTagging` and `s3:DeleteObject` on the prefixes.
+
+Then run `tfworker-console reconcile --rebuild` for each console that reads the bucket. The console reads only the new layout, so old-layout pending plans appear there once they are finished and moved.
 
 ## What is recorded
 
@@ -152,7 +186,9 @@ Regenerate them with `python -m tfworker.report.schema docs/schemas`; a test fai
 
 Every plan the worker saves, in the backend with `--backend-plans` or on disk with `--plan-file-path`, gets a `tfworker.plan/v1` manifest. The manifest records the run that made the plan and its provenance, the definition, whether it is a destroy plan, the lineage, serial and S3 version id of the state it was made against, the plan's sha256 and size, its change counts, changed resource addresses and changed output names (never values), the modules it was made with (`module_sources`, shaped like the run record's; `null` when they could not be read, as in manifests from older workers), when it was made and when it expires (`--plan-ttl`, default `7d`; `0` means it never expires), and its status with a history of every change.
 
-In the backend each manifest is a record of its own at `<prefix>/_tfworker/plans/<definition>/<plan_id>.json`, so a plan's history survives a newer plan made for the same definition. The plan's slot holds a small pointer, `terraform.tfplan.manifest.json`, naming the record of the plan currently in the slot. The record is written before the plan is uploaded, so a plan file never sits in the bucket without one. On disk the manifest sits beside the plan as `<definition>.tfplan.manifest.json`.
+In the backend each manifest is a record of its own at `<prefix>/_tfworker/history/YYYY/MM/plans/<definition>/<plan_id>/manifest.json`, so a plan's history survives a newer plan made for the same definition, and terraform's plan output is kept beside it as `plan.log`. The plan file itself is at `<prefix>/_tfworker/live/plans/<definition>/<plan_id>.tfplan`, and the slot of the run that made it, `live/slots/<definition>/run/<run_id>` (or `default` without `--run-id`), holds a small pointer naming its record; an apply with the same `--run-id` finds the plan there. The plan file is uploaded before its record is written and the slot points to the record last, so a record never names a missing file and a slot never names a missing record. Retiring a plan removes its file and any slot pointer that still names it. On disk the manifest sits beside the plan as `<definition>.tfplan.manifest.json`.
+
+With the s3 handler's `plan_json` option (`handlers: {s3: {plan_json: true}}`), once a plan saved in the backend is in its slot, the worker also keeps its changes as `plan.json.gz` beside its record, for the console's full plan view. It is terraform's JSON plan reduced to `format_version`, `terraform_version`, `resource_changes` and `output_changes`, and within those to an allow-list of keys, gzipped. A value terraform marks in `before_sensitive` or `after_sensitive` is replaced with null on both sides of the change, as terraform's text plan hides it on both; of an import, only its id is kept, and `generated_config`, the HCL terraform writes for an import, is left out. That hides what terraform knows is sensitive (provider schemas, `sensitive` variables and outputs); anything else, such as a secret in an attribute that isn't marked sensitive, is uploaded as it is. It is history, kept after the plan is applied or retired until the `history` lifecycle rule expires it. If it can't be read or uploaded, the worker logs a warning and saves the plan without it.
 
 A plan starts out `pending`. From there it becomes `applying` and then `applied` or `failed`, or it is retired as `stale` (the state changed), `superseded` (a newer plan replaced it), `expired` or `discarded` (its file no longer matches the manifest). When terraform never started, for example because a PRE hook failed, the plan is released from `applying` back to `pending` so a later run can still apply it. A plan is only applied when:
 
@@ -165,11 +201,11 @@ A plan starts out `pending`. From there it becomes `applying` and then `applied`
 
 The last step means two runs never apply the same plan at the same time; the one that loses is refused. A refused plan counts as that definition's apply failure and follows `--apply-failures`. Expiry is judged by the clock of the machine applying the plan, so keep worker clocks in sync. The state version id in the manifest is advisory; the lineage and serial check is what refuses an out of date plan.
 
-After a successful apply or destroy, every other pending backend plan for that definition is marked `stale` straight away, rather than waiting for a later run to find its lineage out of date, and its plan file is removed. Pending backend plans are found through small index entries under `<prefix>/_tfworker/pending/<definition>/`, so this never lists the whole bucket. `--force-plan` marks the plan it replaces `superseded`. Records stay behind for reporting, and `worker plans` lists, discards and sweeps them (see [Saved plan commands](running.md#saved-plan-commands)). Preview plans saved by older workers under `<prefix>/_tfworker/previews/` are never applied; remove them, or expire them with a bucket lifecycle rule on that prefix.
+After a successful apply or destroy, every other pending backend plan for that definition is marked `stale` straight away, rather than waiting for a later run to find its lineage out of date, and its plan file is removed. Pending backend plans are found through small index entries under `<prefix>/_tfworker/live/pending/<definition>/`, so this never lists the whole bucket. `--force-plan` marks the plan it replaces `superseded`. Records stay behind for reporting, and `worker plans` lists, discards and sweeps them (see [Saved plan commands](running.md#saved-plan-commands)). Preview plans saved by older workers under `<prefix>/_tfworker/previews/` are never applied; remove them, or expire them with a bucket lifecycle rule on that prefix.
 
 Plans on disk are never pending fleet wide, since only the holder of the file can apply them, but they are gated and taken the same way, and applying one still marks the definition's pending backend plans stale.
 
-A saved plan with no manifest, made by an older worker, is still applied with a warning. `--require-plan-manifest` (`WORKER_REQUIRE_PLAN_MANIFEST`) refuses it instead.
+A backend plan is found only through its slot, so one with no manifest, made by a worker older than 2.0, is never applied: a run with `--plan` plans again, and an apply-only run skips the definition. A plan file in `--plan-file-path` with no manifest is still applied with a warning; `--require-plan-manifest` (`WORKER_REQUIRE_PLAN_MANIFEST`) refuses it instead.
 
 ## Streaming events
 
@@ -203,4 +239,4 @@ The [management console](console/events.md) can read the events from a queue, so
 
 ## IAM
 
-On top of what terraform needs, the backend credentials need `s3:GetObject` and `s3:PutObject` on `<prefix>/_tfworker/*`, `s3:PutObjectTagging` on `<prefix>/_tfworker/history/*` for the [retention tag](#retention) (plus `s3:DeleteObject` and `s3:ListBucket` there for the pending plan index), `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on saved plans and their pointers, `s3:GetObject` on the state (for lineage and serial), and `sts:GetCallerIdentity` for the account id. Applying a plan from `--plan-file-path` with an S3 backend needs the `_tfworker` permissions too, since it marks the definition's pending backend plans stale. Publishing events uses the worker's main AWS session, not the backend credentials; see [AWS setup for the event stream](aws-events.md#worker).
+On top of what terraform needs, the backend credentials need `s3:GetObject`, `s3:PutObject` and `s3:PutObjectTagging` (for the [retention tags](#retention)) on `<prefix>/_tfworker/*` (plus `s3:DeleteObject` and `s3:ListBucket` there for saved plans, their slots, the pending plan index and plan records), `s3:GetObject` on the state (for lineage and serial), and `sts:GetCallerIdentity` for the account id. Applying a plan from `--plan-file-path` with an S3 backend needs the `_tfworker` permissions too, since it marks the definition's pending backend plans stale. Publishing events uses the worker's main AWS session, not the backend credentials; see [AWS setup for the event stream](aws-events.md#worker).

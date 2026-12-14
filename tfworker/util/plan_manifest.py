@@ -1,17 +1,21 @@
 """
 Read, write and move plan manifests.
 
-In the backend each plan's manifest is kept at its own key,
-`<prefix>/_tfworker/plans/<definition>/<plan_id>.json`, so its history
-survives a newer plan in the same slot; the slot holds a small pointer,
-`<plan key>.manifest.json`, naming the current one. On disk the manifest sits
-beside the plan file.
+In the backend each plan's manifest is kept at its own key in the history,
+`<prefix>/_tfworker/history/YYYY/MM/plans/<definition>/<plan_id>/manifest.json`,
+beside the plan's log, and the plan file at
+`<prefix>/_tfworker/live/plans/<definition>/<plan_id>.tfplan` (see
+`tfworker.report.layout`). A slot, `live/slots/<definition>/default` or
+`live/slots/<definition>/run/<run_id>`, holds a small pointer naming the
+manifest of the plan a run applies. On disk the manifest sits beside the plan
+file.
 """
 
 import fcntl
 import hashlib
 import json
 import os
+import re
 from abc import ABC, abstractmethod
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -24,14 +28,17 @@ import botocore.exceptions
 import tfworker.report.events as events
 import tfworker.util.log as log
 from tfworker.exceptions import BackendError, ReportConflictError
-from tfworker.report import ChangeSummary, new_ulid
+from tfworker.report import ChangeSummary, layout, new_ulid
 from tfworker.report.events import PLAN_EVENT
 from tfworker.report.plans import PlanManifest
+from tfworker.util.s3_tagging import put_tagged, upload_tagged
 
 MANIFEST_SUFFIX = ".manifest.json"
 PLAN_NAME = "terraform.tfplan"
-PENDING_DIR = "_tfworker/pending"
-RECORD_DIR = "_tfworker/plans"
+# where workers before the live/history layout kept plan records and the
+# pending index, relative to `_tfworker/`; read until their plans are gone
+OLD_RECORDS = "plans/"
+OLD_PENDING = "pending/"
 CONFLICT_CODES = ("PreconditionFailed", "ConditionalRequestConflict", "412", "409")
 
 
@@ -92,12 +99,13 @@ def new_manifest(
     now: datetime,
     ttl_seconds: Optional[float],
     destroy: bool = False,
+    plan_id: Optional[str] = None,
     **fields,
 ) -> PlanManifest:
     """Describe a plan that was just saved; it starts out pending."""
     lineage, serial = plan_base(planfile)
     return PlanManifest(
-        plan_id=new_ulid(),
+        plan_id=plan_id or new_ulid(),
         run_id=run_id,
         deployment=deployment,
         definition=definition,
@@ -172,7 +180,7 @@ class S3ManifestStore(ManifestStore):
     Manifests beside plans in the state bucket.
 
     A pending backend plan also gets a small index entry under
-    `<prefix>/_tfworker/pending/<definition>/`, so finding a definition's
+    `<prefix>/_tfworker/live/pending/<definition>/`, so finding a definition's
     pending plans lists a few keys rather than the whole prefix.
     """
 
@@ -182,67 +190,154 @@ class S3ManifestStore(ManifestStore):
         self._prefix = prefix
 
     def record_key(self, definition: str, plan_id: str) -> str:
-        return f"{self._prefix}/{RECORD_DIR}/{definition}/{plan_id}.json"
+        return self._key(layout.plan_record(definition, plan_id))
 
-    def current(self, plan_key: str) -> Optional[str]:
-        """The manifest key the slot at `plan_key` points to, or None."""
-        pointer = manifest_key(plan_key)
+    def plan_key(self, definition: str, plan_id: str) -> str:
+        return self._key(layout.plan_file(definition, plan_id))
+
+    def json_key(self, definition: str, plan_id: str) -> str:
+        return self._key(layout.plan_json(definition, plan_id))
+
+    def log_key(self, definition: str, plan_id: str) -> str:
+        return self._key(layout.plan_log(definition, plan_id))
+
+    def slot_key(self, definition: str, run_id: Optional[str] = None) -> str:
+        return self._key(layout.slot(definition, run_id))
+
+    def old_slot_key(self, definition: str, run_id: Optional[str] = None) -> str:
+        """The slot pointer workers before the live/history layout wrote."""
+        run = f"{run_id}/" if run_id else ""
+        return manifest_key(f"{self._prefix}/{run}{definition}/{PLAN_NAME}")
+
+    def plan_id_of(self, key: str) -> str:
+        """The plan id a plan record's key names, in either layout."""
+        if self.is_old(key):
+            return key.rsplit("/", 1)[-1][: -len(".json")]
+        return key.rsplit("/", 2)[-2]
+
+    def is_old(self, key: str) -> bool:
+        """Whether `key` is a plan record in the layout before live/history."""
+        return key.startswith(self._key(OLD_RECORDS))
+
+    def upload(self, path: Path, key: str) -> None:
+        """Upload a file, tagged by where it goes."""
+        upload_tagged(self._client, path, self._bucket, key, self._tagging(key))
+
+    def _key(self, path: str) -> str:
+        return f"{self._prefix}/{layout.ROOT}/{path}"
+
+    def _tagging(self, key: str) -> str:
+        root = self._key("")
+        return layout.tagging(key[len(root) :]) if key.startswith(root) else ""
+
+    def put(self, key: str, body: bytes, content_type: str) -> None:
+        """Write an object, tagged by where it goes."""
+        self._put(key, Body=body, ContentType=content_type)
+
+    def _put(self, key: str, **kwargs) -> None:
+        put_tagged(
+            self._client, self._tagging(key), Bucket=self._bucket, Key=key, **kwargs
+        )
+
+    def current(self, pointer: str) -> Optional[str]:
+        """The manifest key the slot at `pointer` points to, or None."""
+        return self._pointer(pointer)[0]
+
+    def _pointer(self, pointer: str) -> Tuple[Optional[str], Optional[str]]:
         try:
             obj = self._client.get_object(Bucket=self._bucket, Key=pointer)
             with closing(obj["Body"]) as body:
-                return body.read().decode().strip()
+                return body.read().decode().strip(), obj.get("ETag")
         except botocore.exceptions.ClientError as e:
             if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
-                return None
+                return None, None
             raise BackendError(f"unable to read plan pointer {pointer}: {e}") from e
         except botocore.exceptions.BotoCoreError as e:
             raise BackendError(f"unable to read plan pointer {pointer}: {e}") from e
 
-    def point(self, plan_key: str, key: str) -> None:
-        pointer = manifest_key(plan_key)
+    def point(self, pointer: str, key: str) -> None:
         try:
-            self._client.put_object(
-                Bucket=self._bucket,
-                Key=pointer,
-                Body=key.encode(),
-                ContentType="text/plain",
-            )
+            self._put(pointer, Body=key.encode(), ContentType="text/plain")
         except (
             botocore.exceptions.ClientError,
             botocore.exceptions.BotoCoreError,
         ) as e:
             raise BackendError(f"unable to write plan pointer {pointer}: {e}") from e
 
-    def retire(self, key, manifest):
+    def unpoint(self, pointer: str, key: str) -> None:
         """
-        Delete a retired plan's file and log, unless the slot already holds a
-        newer plan.
+        Remove the slot pointer at `pointer` if it still names `key`. The delete
+        is conditional on the pointer read, so a slot another run has just
+        pointed at its own plan is kept.
         """
         try:
-            if self.current(manifest.plan_key) not in (None, key):
-                return
-            for obj in (
-                manifest.plan_key,
-                manifest.plan_key.replace(".tfplan", ".log"),
-            ):
-                self._client.delete_object(Bucket=self._bucket, Key=obj)
+            found, etag = self._pointer(pointer)
+            if found == key:
+                self._client.delete_object(
+                    Bucket=self._bucket, Key=pointer, IfMatch=etag
+                )
+        except botocore.exceptions.ClientError as e:
+            if e.response.get("Error", {}).get("Code") == "PreconditionFailed":
+                log.debug(f"plan slot {pointer} changed; kept")
+            else:
+                log.warn(f"unable to clear plan slot {pointer}: {e}")
+        except (BackendError, botocore.exceptions.BotoCoreError) as e:
+            log.warn(f"unable to clear plan slot {pointer}: {e}")
+
+    def retire(self, key, manifest):
+        """
+        Delete a retired plan's file and any slot still pointing to it; its
+        record and log stay in the history.
+        """
+        if self.is_old(key):
+            self._retire_old(key, manifest)
+            return
+        self._delete(manifest.plan_key, "retired plan")
+        for run_id in dict.fromkeys((None, manifest.run_id)):
+            self.unpoint(self.slot_key(manifest.definition, run_id), key)
+
+    def _retire_old(self, key: str, manifest: PlanManifest) -> None:
+        self.clear_old_slot(manifest_key(manifest.plan_key), key)
+
+    def clear_old_slot(self, pointer: str, key: str) -> None:
+        """
+        Delete the plan file, log and pointer of the old-layout slot at
+        `pointer` if it still names `key`, or names nothing. Every plan of an
+        old slot shares one file key, so nothing is deleted while the slot
+        names another plan. The file goes first, since a 2.x worker applies a
+        file without a pointer without the apply gate.
+        """
+        try:
+            current = self.current(pointer)
+        except BackendError as e:
+            log.warn(f"unable to clear the old plan slot {pointer}: {e}")
+            return
+        if current not in (None, key):
+            return
+        folder = pointer[: -len(PLAN_NAME + MANIFEST_SUFFIX)]
+        self._delete(folder + PLAN_NAME, "retired plan")
+        self._delete(folder + "terraform.log", "retired plan log")
+        if current is not None:
+            self.unpoint(pointer, key)
+
+    def _delete(self, key: str, what: str) -> None:
+        try:
+            self._client.delete_object(Bucket=self._bucket, Key=key)
         except (
-            BackendError,
             botocore.exceptions.ClientError,
             botocore.exceptions.BotoCoreError,
         ) as e:
-            log.warn(f"unable to remove retired plan {manifest.plan_key}: {e}")
+            log.warn(f"unable to remove {what} {key}: {e}")
 
-    def _index_key(self, manifest: PlanManifest) -> str:
-        return f"{self._prefix}/{PENDING_DIR}/{manifest.definition}/{manifest.plan_id}"
+    def _index_key(self, key: str, manifest: PlanManifest) -> str:
+        index = OLD_PENDING if self.is_old(key) else layout.pending()
+        return self._key(f"{index}{manifest.definition}/{manifest.plan_id}")
 
     def _update_index(self, key: str, manifest: PlanManifest) -> None:
-        index = self._index_key(manifest)
+        index = self._index_key(key, manifest)
         try:
             if manifest.status == "pending" and manifest.storage == "backend":
-                self._client.put_object(
-                    Bucket=self._bucket, Key=index, Body=key.encode()
-                )
+                self._put(index, Body=key.encode())
             else:
                 self._client.delete_object(Bucket=self._bucket, Key=index)
         except (
@@ -271,9 +366,8 @@ class S3ManifestStore(ManifestStore):
         if create_only:
             kwargs["IfNoneMatch"] = "*"
         try:
-            self._client.put_object(
-                Bucket=self._bucket,
-                Key=key,
+            self._put(
+                key,
                 Body=manifest.model_dump_json(by_alias=True).encode(),
                 ContentType="application/json",
                 **kwargs,
@@ -294,11 +388,13 @@ class S3ManifestStore(ManifestStore):
         is skipped, so one bad entry never hides the others. With `prune` off,
         nothing is deleted.
         """
-        index = f"{self._prefix}/{PENDING_DIR}/"
-        if definition is not None:
-            index += f"{definition}/"
+        within = f"{definition}/" if definition else ""
         keys = []
-        entries = [key for key, _ in self._list(index, "pending plans")]
+        entries = [
+            key
+            for index in (layout.pending(), OLD_PENDING)
+            for key, _ in self._list(self._key(index + within), "pending plans")
+        ]
         for entry in entries:
             try:
                 key = self._entry_key(entry, prune)
@@ -313,16 +409,60 @@ class S3ManifestStore(ManifestStore):
                 keys.append(key)
         return keys
 
-    def records(self, definition: Optional[str] = None) -> List[Tuple[str, datetime]]:
-        """The keys of every plan record, with when each was last written."""
-        prefix = f"{self._prefix}/{RECORD_DIR}/"
-        if definition is not None:
-            prefix += f"{definition}/"
-        return [
+    def records(
+        self,
+        definition: Optional[str] = None,
+        months: Optional[Iterable[str]] = None,
+    ) -> List[Tuple[str, datetime]]:
+        """
+        The keys of every plan record, with when each was last written; only
+        those of the ``YYYY/MM`` `months` when given. Records in the layout
+        before live/history are always included, unless a record of the same
+        plan is in the history (as a copy the migration left behind).
+        """
+        within = "plans/" + (f"{definition}/" if definition is not None else "")
+        folders = (
+            self._months()
+            if months is None
+            else [self._key(f"{layout.HISTORY}/{month}/") for month in months]
+        )
+        found = [
             (key, modified)
-            for key, modified in self._list(prefix, "plan records")
-            if key.endswith(".json")
+            for folder in folders
+            for key, modified in self._list(folder + within, "plan records")
+            if key.endswith("/manifest.json")
         ]
+        old = self._key(OLD_RECORDS)
+        ids = {self.plan_id_of(key) for key, _ in found}
+        return found + [
+            (key, modified)
+            for key, modified in self._list(
+                old + within[len("plans/") :], "plan records"
+            )
+            if re.fullmatch(r"[^/]+/[^/]+\.json", key[len(old) :])
+            and self.plan_id_of(key) not in ids
+        ]
+
+    def _months(self) -> List[str]:
+        """The ``history/YYYY/MM/`` folders under the prefix, as key prefixes."""
+        years = self._folders(self._key(f"{layout.HISTORY}/"))
+        return [month for year in years for month in self._folders(year)]
+
+    def _folders(self, prefix: str) -> List[str]:
+        try:
+            paginator = self._client.get_paginator("list_objects_v2")
+            return [
+                item["Prefix"]
+                for page in paginator.paginate(
+                    Bucket=self._bucket, Prefix=prefix, Delimiter="/"
+                )
+                for item in page.get("CommonPrefixes", [])
+            ]
+        except (
+            botocore.exceptions.ClientError,
+            botocore.exceptions.BotoCoreError,
+        ) as e:
+            raise BackendError(f"unable to list plan records: {e}") from e
 
     def _list(self, prefix: str, what: str) -> List[Tuple[str, datetime]]:
         try:

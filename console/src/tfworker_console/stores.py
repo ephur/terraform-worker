@@ -27,6 +27,7 @@ Sessions come from :mod:`.aws`, so with a base role, stores assume their
 ``role_arn`` from it, and stores without credentials use it.
 """
 
+import re
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import boto3
@@ -44,6 +45,19 @@ from .aws import sessions
 from .settings import load_config_file
 
 PLACEHOLDER = "{deployment}"
+SIZE_UNITS = {"": 1, "B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3}
+MAX_PLAN_JSON = 64 * 1024**2
+MAX_UNPACKED_PLAN_JSON = 1024**3
+
+
+def _size(value) -> int:
+    match = re.fullmatch(r"\s*([0-9]+)\s*([KMG]iB|B)?\s*", str(value), re.ASCII)
+    if not match:
+        raise ValueError("must be bytes or a size in B, KiB, MiB or GiB, such as 5MiB")
+    size = int(match.group(1)) * SIZE_UNITS[match.group(2) or ""]
+    if size <= 0:
+        raise ValueError("must be larger than zero")
+    return size
 
 
 class Credentials(BaseModel):
@@ -95,6 +109,37 @@ class Credentials(BaseModel):
         return sessions().session(region)
 
 
+class FullPlans(BaseModel):
+    """How much of a plan's JSON the console reads to show its full plan."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_size: int = Field(
+        5 * 1024**2,
+        le=MAX_PLAN_JSON,
+        description="The largest gzipped plan JSON read, at most 64MiB; bytes or a "
+        "size such as `5MiB`. A larger plan shows only its summary.",
+    )
+    max_json_size: int = Field(
+        100 * 1024**2,
+        le=MAX_UNPACKED_PLAN_JSON,
+        description="The largest plan JSON read once unpacked, at most 1GiB and at "
+        "least `max_size`; bytes or a size such as `100MiB`. A larger plan shows "
+        "only its summary.",
+    )
+
+    @field_validator("max_size", "max_json_size", mode="before")
+    @classmethod
+    def _sizes(cls, value):
+        return _size(value)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "FullPlans":
+        if self.max_json_size < self.max_size:
+            raise ValueError("max_json_size must be at least max_size")
+        return self
+
+
 class StoreConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -118,7 +163,14 @@ class StoreConfig(BaseModel):
         description="This store's apply and re-plan triggers, deep-merged over the "
         "top-level `trigger`; `~` removes an inherited key.",
     )
+    full_plans: bool = Field(
+        False,
+        description="Show full plans, output values included, for this store's "
+        "deployments, from the plan JSON the worker's s3 handler keeps with "
+        "`plan_json`; a group's `full_plans` wins when set.",
+    )
     _triggers: Any = PrivateAttr(default=None)
+    _full_plans: FullPlans = PrivateAttr(default_factory=FullPlans)
 
     @field_validator("prefix")
     @classmethod
@@ -154,6 +206,11 @@ class StoreConfig(BaseModel):
         return self.credentials.session(self.region)
 
     @property
+    def plan_json(self) -> FullPlans:
+        """The top-level `full_plans` limits this store was loaded with."""
+        return self._full_plans
+
+    @property
     def triggers(self):
         """The merged, validated triggers; a store loaded on its own merges with nothing."""
         if self._triggers is None:
@@ -174,6 +231,16 @@ class StoresFile(BaseModel):
         description="Apply and re-plan triggers for every store; see "
         "[Triggers](#triggers).",
     )
+    full_plans: FullPlans = Field(
+        default_factory=FullPlans,
+        description="How much plan JSON is read for deployments that show full "
+        "plans.",
+    )
+
+    @field_validator("full_plans", mode="before")
+    @classmethod
+    def _empty_full_plans(cls, value):
+        return {} if value is None else value
 
     @model_validator(mode="after")
     def _triggers(self) -> "StoresFile":
@@ -183,6 +250,7 @@ class StoresFile(BaseModel):
         from .triggers import build
 
         for store in self.stores:
+            store._full_plans = self.full_plans
             try:
                 store._triggers = build(self.trigger, store.trigger)
             except ValidationError as e:

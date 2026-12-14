@@ -2,19 +2,21 @@ import json
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
 from uuid import uuid4
 from zipfile import ZipFile
 
 import boto3
 import botocore
 import click
+from pydantic import Field
 
 import tfworker.util.log as log
 from tfworker.backends import Backends
 from tfworker.custom_types.terraform import TerraformAction, TerraformStage
 from tfworker.exceptions import BackendError, HandlerError, PlanRefusedError
-from tfworker.report import BackendLocation
+from tfworker.report import BackendLocation, new_ulid
+from tfworker.report.plan_json import encode, redact
 from tfworker.report.plans import PlanManifest
 from tfworker.util.duration import parse_duration
 from tfworker.util.plan_manifest import (
@@ -37,19 +39,31 @@ FINISH_ATTEMPTS = 3
 
 
 class _Slot:
-    """What a plan slot holds: a pointer to a manifest, or nothing (an older worker's plan)."""
+    """What a plan slot holds: a pointer to a manifest, or nothing."""
 
-    def __init__(self, key: Optional[str], manifest: Optional[PlanManifest]):
+    def __init__(
+        self, pointer: str, key: Optional[str], manifest: Optional[PlanManifest]
+    ):
+        self.pointer = pointer
         self.key = key
         self.manifest = manifest
 
     @property
-    def legacy(self) -> bool:
+    def empty(self) -> bool:
         return self.key is None
 
     @property
     def unreadable(self) -> bool:
         return self.key is not None and self.manifest is None
+
+
+class S3Config(BaseConfig):
+    plan_json: bool = Field(
+        False,
+        description="Also upload the resource and output changes of each plan saved "
+        "in the backend as JSON, with the values terraform marks sensitive removed, "
+        "for the console's full plan view.",
+    )
 
 
 @HandlerRegistry.register("s3", always=True)
@@ -65,7 +79,7 @@ class S3Handler(BaseHandler):
     """
 
     actions = [TerraformAction.PLAN, TerraformAction.APPLY, TerraformAction.DESTROY]
-    config_model = BaseConfig
+    config_model = S3Config
     _ready = False
     default_priority = {
         TerraformAction.PLAN: 10,
@@ -73,7 +87,8 @@ class S3Handler(BaseHandler):
         TerraformAction.DESTROY: 10,
     }
 
-    def __init__(self, _: BaseConfig = None):
+    def __init__(self, config: Optional[S3Config] = None):
+        self.config = config if isinstance(config, S3Config) else S3Config()
         # defer properties until they are loaded
 
         self._bucket = None
@@ -84,8 +99,9 @@ class S3Handler(BaseHandler):
         self._provenance = None
         # the slot of the plan each definition will apply
         self._plans: Dict[str, _Slot] = {}
-        # plans this run has taken and not yet finished applying
-        self._taken: Dict[str, Tuple[str, PlanManifest]] = {}
+        # plans this run has taken and not yet finished applying: slot,
+        # manifest key and manifest
+        self._taken: Dict[str, Tuple[str, str, PlanManifest]] = {}
         # S3 version of each definition's state when its plan started
         self._base_versions: Dict[str, Optional[str]] = {}
         self._lock = threading.Lock()
@@ -143,25 +159,70 @@ class S3Handler(BaseHandler):
     def run_id(self) -> str:
         return current_run_id(self.app_state)[0]
 
-    def _require_manifest(self) -> bool:
-        return bool(
-            getattr(self.app_state.terraform_options, "require_plan_manifest", False)
-        )
-
     @staticmethod
     def _now() -> datetime:
         return datetime.now(timezone.utc)
 
-    def _slot(self, remotefile: str) -> _Slot:
-        """Read the manifest the slot at `remotefile` points to."""
+    def slot_key(self, name: str) -> str:
+        """The slot naming the plan a run with this run id applies."""
+        return self.store.slot_key(name, self.app_state.root_options.run_id)
+
+    def _slot(self, pointer: str) -> _Slot:
+        """Read the manifest the slot at `pointer` points to."""
         try:
-            key = self.store.current(remotefile)
+            key = self.store.current(pointer)
             if key is None:
-                return _Slot(None, None)
+                return _Slot(pointer, None, None)
             found = self.store.read(key)
         except BackendError as e:
             raise HandlerError(f"Error reading plan manifest: {e}")
-        return _Slot(key, found[0] if found else None)
+        return _Slot(pointer, key, found[0] if found else None)
+
+    def _slots(self, name: str) -> List[_Slot]:
+        """
+        The slots that can hold this run's plan for `name`: the live/history
+        layout's, then the one workers before it wrote. An old slot that
+        can't be read counts as empty, and one naming a missing or finished
+        record is removed, so it is read once.
+        """
+        live = self._slot(self.slot_key(name))
+        run_id = self.app_state.root_options.run_id
+        pointer = self.store.old_slot_key(name, run_id)
+        try:
+            old = self._slot(pointer)
+        except HandlerError as e:
+            log.warn(f"unable to read the old plan slot {pointer}: {e}")
+            return [live, _Slot(pointer, None, None)]
+        if old.unreadable or (not old.empty and old.manifest.status != "pending"):
+            self.store.clear_old_slot(pointer, old.key)
+            old = _Slot(pointer, None, None)
+        return [live, old]
+
+    def _current(self, name: str) -> _Slot:
+        """
+        The slot holding the plan a run applies for `name`. When both layouts
+        hold a pending plan, the newer one is used and the other superseded.
+        """
+        slots = self._slots(name)
+        live = slots[0]
+        pending = [
+            s
+            for s in slots
+            if not s.empty and not s.unreadable and s.manifest.status == "pending"
+        ]
+        if live.unreadable or not pending:
+            return live
+        if not live.empty and live.manifest.status == "applying":
+            return live
+        newest = max(pending, key=lambda s: s.manifest.plan_id)
+        for slot in pending:
+            if slot is not newest:
+                self._retire(
+                    slot,
+                    "superseded",
+                    reason=f"replaced by the newer plan {newest.manifest.plan_id}",
+                )
+        return newest
 
     def _move(self, key: str, status: str, manifest=None, **kwargs):
         """Move a manifest, logging rather than failing when the store errors."""
@@ -242,45 +303,30 @@ class S3Handler(BaseHandler):
         if not self.is_ready():
             return False
 
-        remotefile = self.get_remote_file(definition.name)
-
         try:
-            response = self.s3_client.head_object(Bucket=self.bucket, Key=remotefile)
-            if response.get("ContentLength", 0) <= 0:
-                return False
-        except botocore.exceptions.ClientError as e:
-            if e.response.get("Error", {}).get("Code") not in ("404", "NoSuchKey"):
-                log.warn(f"unable to check saved plan {remotefile}: {e}")
-            return False
-
-        try:
-            slot = self._slot(remotefile)
+            slot = self._current(definition.name)
         except HandlerError as e:
-            log.warn(f"saved plan {remotefile} is not offered: {e}")
+            log.warn(f"saved plan of {definition.name} is not offered: {e}")
             return False
-        if slot.legacy:
-            if self._require_manifest():
-                log.warn(
-                    f"saved plan {remotefile} has no manifest and require_plan_manifest is set; ignoring it"
-                )
-                return False
-            return True
+        if slot.empty:
+            return False
         if slot.unreadable or slot.manifest.storage == "preview":
             return False
+        plan_key = slot.manifest.plan_key
         if slot.manifest.status != "pending":
-            log.debug(f"saved plan {remotefile} is {slot.manifest.status}; ignoring it")
+            log.debug(f"saved plan {plan_key} is {slot.manifest.status}; ignoring it")
             return False
         if slot.manifest.is_expired(self._now()):
-            log.info(f"saved plan {remotefile} has expired")
+            log.info(f"saved plan {plan_key} has expired")
             self._retire(slot, "expired")
             return False
-        return True
-
-    def get_remote_file(self, name: str) -> str:
-        """get_remote_file returns the remote file path for a given name"""
-        run_id = self.app_state.root_options.run_id
-        run_prefix = f"{run_id}/" if run_id else ""
-        return f"{self.prefix}/{run_prefix}{name}/terraform.tfplan"
+        try:
+            response = self.s3_client.head_object(Bucket=self.bucket, Key=plan_key)
+            return response.get("ContentLength", 0) > 0
+        except botocore.exceptions.ClientError as e:
+            if e.response.get("Error", {}).get("Code") not in ("404", "NoSuchKey"):
+                log.warn(f"unable to check saved plan {plan_key}: {e}")
+            return False
 
     def execute(
         self,
@@ -307,7 +353,6 @@ class S3Handler(BaseHandler):
 
     def _check_plan(self, deployment: str, definition: "Definition", **kwargs):
         """check_plan runs while the plan is being checked, it should fetch a file from the backend and store it in the local location"""
-        remotefile = self.get_remote_file(definition.name)
         planfile = Path(definition.plan_file)
         with self._lock:
             self._base_versions[definition.name] = self._state_version_id(
@@ -321,19 +366,17 @@ class S3Handler(BaseHandler):
             # leave the superseded plan in place for a later apply to run.
             if planfile.exists():
                 planfile.unlink()
-            slot = self._slot(remotefile)
-            if not slot.legacy and not slot.unreadable:
+            for slot in self._slots(definition.name):
+                if slot.empty or slot.unreadable:
+                    continue
                 if self._retire(
                     slot,
                     "superseded",
                     reason=f"replaced by a forced plan in run {self.run_id}",
                 ):
-                    log.info(f"forced plan: saved plan {remotefile} is now superseded")
-            if self._s3_delete_plan(remotefile):
-                log.debug(
-                    f"forced plan: discarded saved plan s3://{self.bucket}/{remotefile}"
-                )
-            self._s3_delete_plan(remotefile.replace(".tfplan", ".log"))
+                    log.info(
+                        f"forced plan: saved plan {slot.manifest.plan_key} is now superseded"
+                    )
             return None
 
         # ensure planfile does not exist or is zero bytes if it does
@@ -354,17 +397,18 @@ class S3Handler(BaseHandler):
         Returns:
             bool: True if a usable plan is in place for this definition
         """
-        remotefile = self.get_remote_file(definition.name)
         statefile = f"{self.prefix}/{definition.name}/terraform.tfstate"
         planfile = Path(definition.plan_file)
 
-        slot = self._slot(remotefile)
-        if slot.unreadable:
-            log.warn(
-                f"saved plan {remotefile} has an unreadable manifest; not using it"
-            )
+        slot = self._current(definition.name)
+        if slot.empty:
+            log.debug(f"no saved plan in {slot.pointer}")
             return False
-        if slot.manifest is not None and slot.manifest.status != "pending":
+        if slot.unreadable:
+            log.warn(f"saved plan {slot.key} has an unreadable manifest; not using it")
+            return False
+        remotefile = slot.manifest.plan_key
+        if slot.manifest.status != "pending":
             log.debug(f"saved plan {remotefile} is {slot.manifest.status}")
             return False
 
@@ -373,36 +417,22 @@ class S3Handler(BaseHandler):
         if not planfile.exists():
             raise HandlerError(f"planfile not found after download: {planfile}")
 
-        if slot.legacy:
-            if self._require_manifest():
-                log.warn(
-                    f"saved plan {remotefile} has no manifest and require_plan_manifest is set; not applying it"
-                )
-                planfile.unlink()
-                return False
-            log.warn(
-                f"saved plan {remotefile} has no manifest; it was saved by an older "
-                "worker and is used without the apply gate"
-            )
-        else:
-            reason = refusal(slot.manifest, planfile, self._now())
-            if reason:
-                log.warn(f"saved plan {remotefile} refused: {reason}")
-                planfile.unlink()
-                expired = slot.manifest.is_expired(self._now())
-                self._retire(slot, "expired" if expired else "discarded", reason)
-                return False
+        reason = refusal(slot.manifest, planfile, self._now())
+        if reason:
+            log.warn(f"saved plan {remotefile} refused: {reason}")
+            planfile.unlink()
+            expired = slot.manifest.is_expired(self._now())
+            self._retire(slot, "expired" if expired else "discarded", reason)
+            return False
 
         # verify the lineage and serial from the planfile matches the statefile
         if not self._verify_lineage(planfile, statefile):
             log.warn(
                 f"planfile {remotefile} lineage does not match statefile, remote plan is unsuitable and will be removed"
             )
-            if not slot.legacy:
-                self._retire(
-                    slot, "stale", reason="the state changed after the plan was made"
-                )
-            self._s3_delete_plan(remotefile)
+            self._retire(
+                slot, "stale", reason="the state changed after the plan was made"
+            )
             planfile.unlink()
             return False
 
@@ -421,13 +451,14 @@ class S3Handler(BaseHandler):
         **kwargs,
     ):
         """
-        Upload the plan to the backend. Its manifest is written first, so a
-        plan object is never found without one.
+        Upload the plan, then record it, then point its slot to it, so a record
+        never names a plan file that is not there and a slot never names a
+        record that is not there. A plan whose slot can't be pointed is
+        discarded, since no run could find it.
         """
         planfile = Path(definition.plan_file)
         logfile = planfile.with_suffix(".log")
-        remotefile = self.get_remote_file(definition.name)
-        remotelog = remotefile.replace(".tfplan", ".log")
+        name = definition.name
 
         result.log_file(logfile.resolve())
         try:
@@ -436,15 +467,27 @@ class S3Handler(BaseHandler):
                 and planfile.stat().st_size > 0
                 and result.exit_code == 2
             ):
-                self._write_manifest(definition, planfile, remotefile, working_dir)
-                if self._s3_put_plan(planfile, remotefile):
-                    log.info(
-                        f"remote planfile uploaded: {planfile} -> s3://{self.bucket}/{remotefile}"
+                manifest = self._new_manifest(definition, planfile, working_dir)
+                self.store.upload(planfile, manifest.plan_key)
+                log.info(
+                    f"remote planfile uploaded: {planfile} -> s3://{self.bucket}/{manifest.plan_key}"
+                )
+                key = self._write_manifest(manifest)
+                self._upload_log(logfile, manifest)
+                pointer = self.slot_key(name)
+                try:
+                    self.store.point(pointer, key)
+                except BackendError:
+                    self._retire(
+                        _Slot(pointer, key, manifest),
+                        "discarded",
+                        reason="its slot could not be written",
                     )
-                if self._s3_put_plan(logfile, remotelog):
-                    log.debug(
-                        f"remote logfile uploaded: {logfile} -> s3://{self.bucket}/{remotelog}"
-                    )
+                    raise
+                with self._lock:
+                    self._plans[name] = _Slot(pointer, key, manifest)
+                if self.config.plan_json:
+                    self._upload_plan_json(planfile, manifest)
             return None
         except HandlerError:
             raise
@@ -453,35 +496,36 @@ class S3Handler(BaseHandler):
         finally:
             logfile.unlink()
 
-    def _write_manifest(
+    def _new_manifest(
         self,
         definition: "Definition",
         planfile: Path,
-        remotefile: str,
         working_dir: Optional[str] = None,
-    ) -> None:
-        """Record the plan about to be uploaded, superseding a pending one it replaces."""
+    ) -> PlanManifest:
+        """Describe the plan about to be uploaded, superseding a pending one it replaces."""
         name = definition.name
         modules = plan_module_sources(definition, working_dir)
-        slot = self._slot(remotefile)
-        if not slot.legacy and not slot.unreadable:
-            self._retire(
-                slot,
-                "superseded",
-                reason=f"replaced by a plan from run {self.run_id}",
-            )
+        for slot in self._slots(name):
+            if not slot.empty and not slot.unreadable:
+                self._retire(
+                    slot,
+                    "superseded",
+                    reason=f"replaced by a plan from run {self.run_id}",
+                )
         options = self.app_state.terraform_options
         ttl = parse_duration(getattr(options, "plan_ttl", None) or 0)
         if self._provenance is None:
             self._provenance = run_provenance(self.app_state)
         with self._lock:
             version_id = self._base_versions.get(name)
+        plan_id = new_ulid()
         manifest = new_manifest(
             run_id=self.run_id,
             deployment=self.app_state.deployment,
             definition=name,
             planfile=planfile,
-            plan_key=remotefile,
+            plan_id=plan_id,
+            plan_key=self.store.plan_key(name, plan_id),
             storage="backend",
             now=self._now(),
             ttl_seconds=ttl,
@@ -491,15 +535,43 @@ class S3Handler(BaseHandler):
             base_state_version_id=version_id,
             module_sources=modules,
         )
-        key = self.store.record_key(name, manifest.plan_id)
+        return manifest
+
+    def _write_manifest(self, manifest: PlanManifest) -> str:
+        """Record an uploaded plan; its file is removed if it can't be recorded."""
+        key = self.store.record_key(manifest.definition, manifest.plan_id)
         try:
             self.store.write(key, manifest, create_only=True)
-            self.store.point(remotefile, key)
         except BackendError as e:
+            self.store.retire(key, manifest)
             raise HandlerError(f"Error writing plan manifest: {e}")
-        with self._lock:
-            self._plans[name] = _Slot(key, manifest)
-        log.debug(f"plan manifest written for {remotefile}: {key}")
+        log.debug(f"plan manifest written for {manifest.plan_key}: {key}")
+        return key
+
+    def _upload_plan_json(self, planfile: Path, manifest: PlanManifest) -> None:
+        """Keep the plan's redacted JSON beside its record, if it can be."""
+        key = self.store.json_key(manifest.definition, manifest.plan_id)
+        try:
+            # the file holds terraform's stderr after the JSON, when it wrote any
+            text = planfile.with_suffix(".tfplan.json").read_text().lstrip()
+            plan, _ = json.JSONDecoder().raw_decode(text)
+            self.store.put(key, encode(redact(plan)), "application/gzip")
+        except Exception as e:
+            log.warn(f"unable to upload the plan JSON of {manifest.definition}: {e}")
+            return
+        log.debug(f"plan JSON uploaded: s3://{self.bucket}/{key}")
+
+    def _upload_log(self, logfile: Path, manifest: PlanManifest) -> None:
+        """Keep terraform's plan output beside the plan record, if it can be."""
+        remotelog = self.store.log_key(manifest.definition, manifest.plan_id)
+        try:
+            self.store.upload(logfile, remotelog)
+        except Exception as e:
+            log.warn(f"unable to upload plan log {remotelog}: {e}")
+            return
+        log.debug(
+            f"remote logfile uploaded: {logfile} -> s3://{self.bucket}/{remotelog}"
+        )
 
     def _location(self, name: str):
         try:
@@ -529,29 +601,20 @@ class S3Handler(BaseHandler):
         too, as when `--plan-file-path` keeps a copy of a backend plan.
         """
         name = definition.name
-        remotefile = self.get_remote_file(name)
         with self._lock:
             slot = self._plans.pop(name, None)
         if slot is None:
             try:
-                slot = self._slot(remotefile)
+                slot = self._current(name)
             except HandlerError as e:
-                raise PlanRefusedError(f"saved plan {remotefile}: {e}")
-            if slot.legacy and self._s3_exists(remotefile):
-                if self._require_manifest():
-                    raise PlanRefusedError(
-                        f"saved plan {remotefile} has no manifest and require_plan_manifest is set"
-                    )
+                raise PlanRefusedError(f"saved plan of {name}: {e}")
         if slot.unreadable:
-            raise PlanRefusedError(
-                f"saved plan {remotefile} has an unreadable manifest"
-            )
-        if slot.legacy:
-            # an older worker's plan: remove it so no other run applies it
-            self._delete_remote_plan(remotefile)
+            raise PlanRefusedError(f"saved plan {slot.key} has an unreadable manifest")
+        if slot.empty:
             return None
 
         manifest = slot.manifest
+        remotefile = manifest.plan_key
         if manifest.destroy != destroy:
             kind = "a destroy plan" if manifest.destroy else "not a destroy plan"
             raise PlanRefusedError(
@@ -580,7 +643,7 @@ class S3Handler(BaseHandler):
                 f"saved plan {remotefile}: it is no longer pending; another run may have taken it"
             )
         with self._lock:
-            self._taken[name] = (slot.key, taken)
+            self._taken[name] = (slot.pointer, slot.key, taken)
         log.debug(f"took saved plan {remotefile} ({taken.plan_id})")
         return None
 
@@ -623,7 +686,7 @@ class S3Handler(BaseHandler):
             taken = self._taken.pop(name, None)
         if taken is None:
             return
-        key, manifest = taken
+        _, key, manifest = taken
         for attempt in range(FINISH_ATTEMPTS):
             try:
                 moved = move(
@@ -657,20 +720,6 @@ class S3Handler(BaseHandler):
                 name, "failed", reason="the run ended before the apply finished"
             )
 
-    def _delete_remote_plan(self, remotefile: str) -> None:
-        remotelog = remotefile.replace(".tfplan", ".log")
-        if self._s3_delete_plan(remotefile):
-            log.debug(f"remote planfile removed: s3://{self.bucket}/{remotefile}")
-        if self._s3_delete_plan(remotelog):
-            log.debug(f"remote logfile removed: s3://{self.bucket}/{remotelog}")
-
-    def _s3_exists(self, remotefile: str) -> bool:
-        try:
-            self.s3_client.head_object(Bucket=self.bucket, Key=remotefile)
-            return True
-        except botocore.exceptions.ClientError:
-            return False
-
     def _s3_get_plan(self, planfile: Path, remotefile: str) -> bool:
         """_get_plan downloads the file from s3"""
         # fetch the planfile from the backend
@@ -686,29 +735,6 @@ class S3Handler(BaseHandler):
             else:
                 raise HandlerError(f"Error downloading planfile: {e}")
         return downloaded
-
-    def _s3_put_plan(self, planfile: Path, remotefile: str) -> bool:
-        """_put_plan uploads the file to s3"""
-        uploaded = False
-        # don't upload empty plans
-        if planfile.stat().st_size == 0:
-            return uploaded
-        try:
-            self.s3_client.upload_file(str(planfile), self.bucket, remotefile)
-            uploaded = True
-        except botocore.exceptions.ClientError as e:
-            raise HandlerError(f"Error uploading planfile: {e}")
-        return uploaded
-
-    def _s3_delete_plan(self, remotefile: str) -> bool:
-        """_delete_plan removes a remote plan file"""
-        deleted = False
-        try:
-            self.s3_client.delete_object(Bucket=self.bucket, Key=remotefile)
-            deleted = True
-        except botocore.exceptions.ClientError as e:
-            raise HandlerError(f"Error deleting planfile: {e}")
-        return deleted
 
     def _verify_lineage(self, planfile: Path, statefile: str) -> bool:
         # load the statefile as a json object from the backend

@@ -12,6 +12,10 @@ from test_actions import (
     HOUR,
     NOW,
     OPERATOR,
+    PLAN_1,
+    PLAN_2,
+    PLAN_3,
+    QUIET,
     SANDBOX_OPERATOR,
     STALE_AFTER,
     VIEWER,
@@ -36,7 +40,7 @@ from tfworker_console.stores import StoreConfig, StoresFile, load_stores
 
 QUEUE = "https://sqs.us-east-1.amazonaws.com/123456789012/apply"
 PLAN_QUEUE = "https://sqs.us-east-1.amazonaws.com/123456789012/plan"
-URL = "https://console.example.com/plans/prod/plan-1"
+URL = f"https://console.example.com/plans/prod/{PLAN_1}"
 PROVENANCE = Provenance(
     labels={"origin": "ci"},
     metadata={"pipeline": "4821", "attempt": 2},
@@ -346,7 +350,7 @@ class Triggers(World):
         return Actions({"prod": self.store}, self.sessions, GROUPS, STALE_AFTER, **kw)
 
     def send(
-        self, action="apply", who=OPERATOR, plan_id="plan-1", now=NOW, url=URL, **kw
+        self, action="apply", who=OPERATOR, plan_id=PLAN_1, now=NOW, url=URL, **kw
     ):
         return self.actions(**kw).trigger(who, "prod", plan_id, action, now, url)
 
@@ -368,13 +372,13 @@ class TestApply:
         assert body["subject"] == "east/network"
         assert body["source"] == URL
         data = body["data"]
-        assert data["definition"] == "network" and data["plan_id"] == "plan-1"
+        assert data["definition"] == "network" and data["plan_id"] == PLAN_1
         assert data["run_id"] == "run-1" and data["requested_by"] == "olga"
         assert data["metadata"] == {"pipeline": "4821", "attempt": 2}
         assert "branch" in data and "plan_expires_at" in data
         (entry,) = world.audit()
         assert entry.action == "plan.apply" and entry.outcome == "done"
-        assert entry.target == "plan-1" and "message" in entry.detail
+        assert entry.target == PLAN_1 and "message" in entry.detail
         # the console never moves the plan
         assert world.row().status == "pending"
 
@@ -421,7 +425,7 @@ class TestApply:
         world.add_plan(manifest())
         world.add_plan(
             manifest(
-                plan_id="plan-2",
+                plan_id=PLAN_2,
                 run_id="run-2",
                 created=NOW - HOUR / 2,
                 plan_key="tf/east/run-2/network/terraform.tfplan",
@@ -429,8 +433,8 @@ class TestApply:
         )
         world.state()
         world.reconcile()
-        refused(lambda: world.send(), 409, "newer pending plan plan-2")
-        world.send(plan_id="plan-2")
+        refused(lambda: world.send(), 409, f"newer pending plan {PLAN_2}")
+        world.send(plan_id=PLAN_2)
         assert len(received(world.sqs, world.apply_url)) == 1
 
     def test_authorization(self, world):
@@ -517,8 +521,8 @@ class TestApply:
     def test_newer_plans_that_cannot_apply_do_not_supersede(self, world):
         world.add_plan(manifest())
         for plan_id, fields in (
-            ("plan-2", dict(expires_at=NOW - HOUR / 4)),
-            ("plan-3", dict(storage="preview")),
+            (PLAN_2, dict(expires_at=NOW - HOUR / 4)),
+            (PLAN_3, dict(storage="preview")),
         ):
             world.add_plan(
                 manifest(
@@ -538,14 +542,14 @@ class TestApply:
         world.state()
         world.reconcile()
         newer = manifest(
-            plan_id="plan-2",
+            plan_id=PLAN_2,
             run_id="run-2",
             created=NOW - HOUR / 2,
             plan_key="tf/east/run-2/network/terraform.tfplan",
         )
         key = world.add_plan(newer)
         # saved after the last reconcile, and still counted
-        refused(lambda: world.send(), 409, "newer pending plan plan-2")
+        refused(lambda: world.send(), 409, f"newer pending plan {PLAN_2}")
         # discarded in the store but still pending in the projection
         world.reconcile()
         world.plans().write(key, newer.moved("discarded", NOW))
@@ -573,7 +577,7 @@ class TestApply:
         world.send()
         messages = sqs.receive_message(QueueUrl=url, AttributeNames=["All"])["Messages"]
         assert messages[0]["Attributes"]["MessageGroupId"] == "east"
-        assert messages[0]["Attributes"]["MessageDeduplicationId"] == "apply-plan-1"
+        assert messages[0]["Attributes"]["MessageDeduplicationId"] == f"apply-{PLAN_1}"
 
     def test_fifo_defaults(self, world):
         sqs = boto3.client("sqs", region_name="us-east-1")
@@ -605,7 +609,7 @@ class TestReplan:
         assert body["type"] == "io.tfworker.plan.requested.v1"
         data = body["data"]
         assert data["run_id"] == "run-1"
-        assert data["source_plan_id"] == "plan-1"
+        assert data["source_plan_id"] == PLAN_1
         assert data["labels"] == {"origin": "ci"}
         assert data["metadata"] == {"pipeline": "4821", "attempt": 2}
         assert data["commit"] == "4be1c09"
@@ -623,10 +627,10 @@ class TestPreview:
         world.state()
         world.reconcile()
         check = world.actions().trigger_preview(
-            OPERATOR, "prod", "plan-1", "apply", NOW, URL
+            OPERATOR, "prod", PLAN_1, "apply", NOW, URL
         )
         assert check.refused is None and check.queue == QUEUE
-        assert check.message.body["data"]["plan_id"] == "plan-1"
+        assert check.message.body["data"]["plan_id"] == PLAN_1
         assert received(world.sqs, world.apply_url) == [] and world.audit() == []
 
     def test_says_why_it_would_be_refused(self, world):
@@ -634,11 +638,11 @@ class TestPreview:
         world.state(serial=5)
         world.reconcile()
         check = world.actions().trigger_preview(
-            OPERATOR, "prod", "plan-1", "apply", NOW, URL
+            OPERATOR, "prod", PLAN_1, "apply", NOW, URL
         )
         assert "stale" in check.refused and check.message is None
         denied = world.actions().trigger_preview(
-            VIEWER, "prod", "plan-1", "plan", NOW, URL
+            VIEWER, "prod", PLAN_1, "plan", NOW, URL
         )
         assert "operator" in denied.refused
 
@@ -650,7 +654,7 @@ class TestPreview:
             Bucket=BUCKET, Key="tf/east/network/terraform.tfstate", Body=b"[1]"
         )
         check = world.actions().trigger_preview(
-            OPERATOR, "prod", "plan-1", "apply", NOW, URL
+            OPERATOR, "prod", PLAN_1, "apply", NOW, URL
         )
         assert "could not be read" in check.refused
 
@@ -658,11 +662,11 @@ class TestPreview:
         world.add_plan(manifest())
         world.reconcile()
         world.plans().write(
-            world.plans().record_key("network", "plan-1"),
+            world.plans().record_key("network", PLAN_1),
             manifest().moved("discarded", NOW),
         )
         check = world.actions().trigger_preview(
-            OPERATOR, "prod", "plan-1", "apply", NOW, URL
+            OPERATOR, "prod", PLAN_1, "apply", NOW, URL
         )
         assert "discarded" in check.refused
         assert world.row().status == "pending"
@@ -674,7 +678,7 @@ class TestPreview:
         world.add_plan(manifest(provenance=PROVENANCE))
         world.reconcile()
         check = world.actions().trigger_preview(
-            OPERATOR, "prod", "plan-1", "plan", NOW, URL
+            OPERATOR, "prod", PLAN_1, "plan", NOW, URL
         )
         assert "can't be rendered" in check.refused
         refused(lambda: world.send(action="plan"), 409, "can't be rendered")
@@ -718,16 +722,16 @@ class TestScreens:
         world.add_plan(manifest(provenance=PROVENANCE))
         world.state()
         world.reconcile()
-        page = client.get("/plans/prod/plan-1").text
-        assert 'href="/plans/prod/plan-1/apply"' in page
-        assert 'href="/plans/prod/plan-1/replan"' in page
-        confirm = client.get("/plans/prod/plan-1/apply").text
+        page = client.get(f"/plans/prod/{PLAN_1}").text
+        assert f'href="/plans/prod/{PLAN_1}/apply"' in page
+        assert f'href="/plans/prod/{PLAN_1}/replan"' in page
+        confirm = client.get(f"/plans/prod/{PLAN_1}/apply").text
         assert 'Apply <span class="mono">network</span> in east?' in confirm
         assert "io.tfworker.apply.requested.v1" in confirm
-        assert "https://console.example.com/plans/prod/plan-1" in confirm
-        assert 'action="/plans/prod/plan-1/apply"' in confirm
-        done = client.post("/plans/prod/plan-1/apply", data={"back": "plan"})
-        assert done.url.path == "/plans/prod/plan-1"
+        assert f"https://console.example.com/plans/prod/{PLAN_1}" in confirm
+        assert f'action="/plans/prod/{PLAN_1}/apply"' in confirm
+        done = client.post(f"/plans/prod/{PLAN_1}/apply", data={"back": "plan"})
+        assert done.url.path == f"/plans/prod/{PLAN_1}"
         assert 'class="notice ok"' in done.text and "apply requested" in done.text
         assert len(received(world.sqs, world.apply_url)) == 1
         assert "plan.apply" in client.get("/audit").text
@@ -736,27 +740,27 @@ class TestScreens:
         world.add_plan(manifest())
         world.state(serial=8)
         world.reconcile()
-        confirm = client.get("/plans/prod/plan-1/apply").text
+        confirm = client.get(f"/plans/prod/{PLAN_1}/apply").text
         assert "can't be sent" in confirm and "stale" in confirm
         assert "Send apply" not in confirm
 
     def test_unknown_pages(self, world, client):
         world.add_plan(manifest())
         world.reconcile()
-        assert client.get("/plans/prod/plan-1/destroy").status_code == 404
+        assert client.get(f"/plans/prod/{PLAN_1}/destroy").status_code == 404
         assert client.get("/plans/prod/nope/replan").status_code == 404
 
     def test_definition_page_buttons_and_reasons(self, world, client):
         world.add_plan(manifest())
         world.add_plan(
             manifest(
-                plan_id="plan-2",
+                plan_id=PLAN_2,
                 run_id="run-2",
                 created=NOW - HOUR / 2,
                 plan_key="tf/east/run-2/network/terraform.tfplan",
             )
         )
-        world.add_plan(manifest(deployment="west", plan_id="plan-3", status="applied"))
+        world.add_plan(manifest(deployment="west", plan_id=PLAN_3, status="applied"))
         for deployment in ("east", "west"):
             put(
                 world.s3,
@@ -766,38 +770,38 @@ class TestScreens:
             )
         world.reconcile()
         page = client.get("/definitions/network").text
-        assert 'href="/plans/prod/plan-2/apply"' in page
-        assert 'href="/plans/prod/plan-1/apply"' not in page
+        assert f'href="/plans/prod/{PLAN_2}/apply"' in page
+        assert f'href="/plans/prod/{PLAN_1}/apply"' not in page
         assert "superseded by a newer pending plan" in page
-        assert 'href="/plans/prod/plan-1/replan"' in page
+        assert f'href="/plans/prod/{PLAN_1}/replan"' in page
         # west has no pending plan: re-plan from its newest, no apply
         assert "No plan is pending" in page
-        assert 'href="/plans/prod/plan-3/replan"' in page
+        assert f'href="/plans/prod/{PLAN_3}/replan"' in page
         assert "the plan is applied" not in page
 
     def test_no_buttons_for_a_viewer(self, world, client, monkeypatch):
         world.add_plan(manifest())
         world.reconcile()
         monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", VIEWER)
-        page = client.get("/plans/prod/plan-1").text
-        assert 'href="/plans/prod/plan-1/apply"' not in page
+        page = client.get(f"/plans/prod/{PLAN_1}").text
+        assert f'href="/plans/prod/{PLAN_1}/apply"' not in page
         assert "needs the operator role on Production" in page
 
     def test_a_store_without_triggers_has_no_buttons(self, world, client):
         quiet = bucket("quiet")
         plans = S3ManifestStore(quiet, "quiet", "terraform/state/east")
         plan = manifest(
-            plan_id="quiet-1", plan_key="terraform/state/east/network/terraform.tfplan"
+            plan_id=QUIET, plan_key="terraform/state/east/network/terraform.tfplan"
         )
-        plans.write(plans.record_key("network", "quiet-1"), plan)
+        plans.write(plans.record_key("network", QUIET), plan)
         Reconciler(
             load_stores(client.app.state.settings.stores_file),
             world.sessions,
             lambda: NOW,
             GROUPS,
         ).reconcile_all()
-        page = client.get("/plans/quiet/quiet-1").text
-        assert "/quiet-1/apply" not in page and "Re-plan" not in page
+        page = client.get(f"/plans/quiet/{QUIET}").text
+        assert f"/{QUIET}/apply" not in page and "Re-plan" not in page
 
     @pytest.mark.parametrize(
         "fields, why",
@@ -832,9 +836,9 @@ class TestScreens:
         world.add_plan(manifest())
         world.reconcile()
         monkeypatch.setattr("tfworker_console.security.DEV_PRINCIPAL", VIEWER)
-        page = client.post("/plans/prod/plan-1/apply", data={"back": "plan"})
+        page = client.post(f"/plans/prod/{PLAN_1}/apply", data={"back": "plan"})
         assert 'class="notice bad"' in page.text and "operator role" in page.text
-        api = client.post("/api/v1/plans/prod/plan-1/replan")
+        api = client.post(f"/api/v1/plans/prod/{PLAN_1}/replan")
         assert api.status_code == 403
         assert received(world.sqs, world.plan_url) == []
 
@@ -842,10 +846,10 @@ class TestScreens:
         world.add_plan(manifest())
         world.state()
         world.reconcile()
-        response = client.post("/api/v1/plans/prod/plan-1/replan")
+        response = client.post(f"/api/v1/plans/prod/{PLAN_1}/replan")
         assert response.status_code == 200, response.text
         assert response.json()["action"] == "replan"
         (body,) = received(world.sqs, world.plan_url)
-        assert body["source"] == "https://console.example.com/plans/prod/plan-1"
-        again = client.post("/api/v1/plans/prod/plan-1/apply")
+        assert body["source"] == f"https://console.example.com/plans/prod/{PLAN_1}"
+        again = client.post(f"/api/v1/plans/prod/{PLAN_1}/apply")
         assert again.status_code == 200

@@ -24,7 +24,7 @@ from tfworker_console.cli import main as console_cli
 from tfworker_console.groups import Group, GroupsFile, Rule
 from tfworker_console.logs import LogSettings
 from tfworker_console.settings import ENV_PREFIX, ConsoleSettings
-from tfworker_console.stores import Credentials, StoreConfig, StoresFile
+from tfworker_console.stores import Credentials, FullPlans, StoreConfig, StoresFile
 from tfworker_console.triggers import (
     DEFAULT_MESSAGES,
     TriggerConfig,
@@ -126,6 +126,9 @@ def render() -> str:
     lines += ["### stores[].credentials", ""]
     lines += [_escape(Credentials.__doc__ or ""), ""]
     lines += _model_table(Credentials)
+    lines += ["### full_plans", ""]
+    lines += [_escape(FullPlans.__doc__ or ""), ""]
+    lines += _model_table(FullPlans)
     lines += _triggers()
     lines += [
         "## Groups file",
