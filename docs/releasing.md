@@ -81,7 +81,7 @@ The official Python images are rebuilt when Debian publishes updates, so a moved
 ## Cutting a release
 
 1. If the console needs a newer worker, release the worker first.
-2. Open a pull request that moves the changelog's `Unreleased` section under the new version, with the date. Release candidates don't get a section of their own: their changes stay under `Unreleased`, and the final release's pull request renames it. The heading is `# <version>` followed by the date, such as `# 2.2.0 (2026-12-14)`: a final release whose changelog has no entries under a `# <version>` heading fails before anything is built.
+2. Open a pull request that moves the changelog's `Unreleased` section under the new version, with the date. Release candidates don't get a section of their own: their changes stay under `Unreleased`, and the final release's pull request renames it. The heading has to be `# <version> (YYYY-MM-DD)`, such as `# 2.2.0 (2026-12-14)`: a final release whose changelog has no entries under that heading fails before anything is built.
 3. For a console release, check the `terraform-worker` range in `console/pyproject.toml`. Raise its floor to the oldest worker that has everything the console reads from `tfworker.report`.
 4. Merge, then tag the merge commit on `master` and push the tag:
 

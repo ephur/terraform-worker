@@ -3,7 +3,7 @@
 
 Usage: changelog_section.py <changelog> <semver>
 
-A final release (2.2.0) prints its `# 2.2.0 (date)` section and fails when
+A final release (2.2.0) prints its `# 2.2.0 (YYYY-MM-DD)` section and fails when
 the changelog has none or it is empty. A pre-release (2.2.0-rc.1) prints
 `# Unreleased` when it has entries, else its final version's section when
 the changelog has one, else nothing.
@@ -13,7 +13,7 @@ import re
 import sys
 from pathlib import Path
 
-HEADING = re.compile(r"^# (\S+)(?: \(.*\))?\s*$")
+HEADING = re.compile(r"^# (Unreleased|(\S+) \(\d{4}-\d{2}-\d{2}\))\s*$")
 
 
 def sections(text: str) -> dict[str, str]:
@@ -25,7 +25,11 @@ def sections(text: str) -> dict[str, str]:
             fenced = not fenced
         if not fenced and line.startswith("# "):
             match = HEADING.match(line)
-            current = found.setdefault(match.group(1), []) if match else None
+            current = (
+                found.setdefault(match.group(2) or match.group(1), [])
+                if match
+                else None
+            )
         elif current is not None:
             current.append(line)
     return {name: "\n".join(lines).strip("\n") for name, lines in found.items()}
@@ -37,7 +41,7 @@ def section_for(text: str, version: str) -> str:
     if not pre:
         body = found.get(version, "")
         if not body.strip():
-            raise LookupError(f"has no entries under '# {version} (<date>)'")
+            raise LookupError(f"has no entries under '# {version} (YYYY-MM-DD)'")
         return body
     for name in ("Unreleased", core):
         body = found.get(name, "")

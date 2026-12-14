@@ -43,6 +43,14 @@ def test_final_release_without_a_section_fails():
         changelog.section_for(TEXT, "2.2.0")
 
 
+@pytest.mark.parametrize("heading", ["# 2.0.0", "# 2.0.0 (TBD)"])
+def test_final_release_needs_a_dated_heading(heading):
+    text = TEXT.replace("# 2.0.0 (2026-12-03)", heading)
+    with pytest.raises(LookupError, match="2.0.0"):
+        changelog.section_for(text, "2.0.0")
+    assert changelog.section_for(text, "2.1.0").endswith("- Old thing.")
+
+
 def test_final_release_with_an_empty_section_fails():
     text = TEXT.replace("- First.\n", "")
     with pytest.raises(LookupError, match="2.0.0"):
