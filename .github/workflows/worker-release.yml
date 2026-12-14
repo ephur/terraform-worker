@@ -27,6 +27,7 @@ on:
     paths:
       - ".github/workflows/worker-release.yml"
       - "scripts/release_version.sh"
+      - "scripts/changelog_section.py"
   workflow_dispatch:
 
 permissions:
@@ -62,6 +63,11 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           RUN_NUMBER: ${{ github.run_number }}
         run: scripts/release_version.sh v
+
+      - name: Check the changelog
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python3 scripts/changelog_section.py CHANGELOG.md "${VERSION}" > /dev/null
 
       - name: Work out where to publish
         id: owner
@@ -291,11 +297,15 @@ jobs:
           \`pip install terraform-worker==${PYTHON_VERSION} -c terraform-worker-${PYTHON_VERSION}-constraints.txt\`
 
           Image: \`ghcr.io/${OWNER}/terraform-worker:${image_tag}\`
-
-          See CHANGELOG.md for the changes.
           NOTES
           if [ -f dist/migrate_bucket_layout.py ]; then
             printf '\n%s\n' "\`migrate_bucket_layout.py\` moves a bucket's existing objects to this release's layout; see \"Moving an existing bucket\" in docs/reporting.md." >> notes.md
+          fi
+          changes="$(python3 scripts/changelog_section.py CHANGELOG.md "${VERSION}")"
+          if [ -n "${changes}" ]; then
+            printf '\n%s\n' "${changes}" >> notes.md
+          else
+            printf '\n%s\n' "See CHANGELOG.md for the changes." >> notes.md
           fi
           args=(--title "Worker ${VERSION}" --notes-file notes.md --verify-tag)
           # generated notes start at the previous worker release (a final
