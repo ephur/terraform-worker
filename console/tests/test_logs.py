@@ -7,6 +7,7 @@ import time
 from unittest import mock
 
 import botocore.exceptions
+import click
 import pytest
 from click.testing import CliRunner
 from fastapi import APIRouter
@@ -326,8 +327,59 @@ class TestCli:
         monkeypatch.delenv("TFWORKER_CONSOLE_STORES_FILE", raising=False)
         result = CliRunner().invoke(main, ["reconcile"])
         assert result.exit_code == 0
-        assert result.stdout.strip() == "[]"
+        assert result.stdout == ""
         assert "nothing to reconcile" in json.loads(result.stderr)["message"]
+
+    def test_db_upgrade_logs_its_result(self, tmp_path, monkeypatch):
+        monkeypatch.setenv(
+            "TFWORKER_CONSOLE_DATABASE_URL", f"sqlite:///{tmp_path}/new.db"
+        )
+        result = CliRunner().invoke(main, ["db", "upgrade"])
+        assert result.exit_code == 0, result.output
+        assert result.stdout == ""
+        records = [json.loads(line) for line in result.stderr.splitlines()]
+        assert records[-1]["message"] == "the database is up to date"
+
+    def test_a_usage_error_is_one_record(self):
+        result = CliRunner().invoke(main, ["reconcile", "--nope"])
+        assert result.exit_code == 2
+        (line,) = result.output.strip().splitlines()
+        payload = json.loads(line)
+        assert payload["level"] == "ERROR"
+        assert payload["message"].startswith("usage: No such option")
+
+    def test_an_unknown_command_is_one_record(self):
+        result = CliRunner().invoke(main, ["nope"])
+        assert result.exit_code == 2
+        (line,) = result.output.strip().splitlines()
+        assert "No such command" in json.loads(line)["message"]
+
+    def test_a_top_level_usage_error_is_one_record(self):
+        result = CliRunner().invoke(main, ["--nope", "reconcile"])
+        assert result.exit_code == 2
+        (line,) = result.output.strip().splitlines()
+        assert json.loads(line)["message"].startswith("usage: No such option")
+
+    @pytest.mark.parametrize("args", [[], ["db"]])
+    def test_a_group_without_a_command_shows_its_help(self, args):
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 2
+        assert "Usage:" in result.output
+
+    def test_a_click_error_stays_clicks(self, monkeypatch):
+        monkeypatch.setenv("TFWORKER_CONSOLE_DATABASE_URL", "sqlite://")
+        with mock.patch(
+            "tfworker_console.cli.upgrade", side_effect=click.ClickException("nope")
+        ):
+            result = CliRunner().invoke(main, ["db", "upgrade"])
+        assert result.exit_code == 1
+        assert "Error: nope" in result.output
+
+    def test_a_usage_error_stays_clicks_with_text_logs(self, monkeypatch):
+        monkeypatch.setenv("TFWORKER_CONSOLE_LOG_FORMAT", "text")
+        result = CliRunner().invoke(main, ["reconcile", "--nope"])
+        assert result.exit_code == 2
+        assert "Usage:" in result.output
 
     def test_serve_hands_uvicorn_the_logging(self):
         with mock.patch("tfworker_console.cli.uvicorn.Server") as server:
