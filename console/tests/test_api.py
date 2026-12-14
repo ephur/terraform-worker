@@ -535,6 +535,142 @@ class TestDefinition:
         assert by[("dev", "sandbox")].recent_runs
         assert {d.health.store for d in prod.deployments} == {"prod"}
 
+    def test_recent_runs_show_the_definitions_own_outcome(self, client, sessions):
+        at = NOW - 10 * MINUTE
+        mixed = record(
+            "beta-us",
+            "R7",
+            at,
+            [
+                result("net", [phase("plan", "succeeded", at)], ref=None),
+                result("dns", [phase("plan", "failed", at, "Error: boom")], ref=None),
+            ],
+        )
+        mixed.definitions[0].changes = ChangeSummary()
+        assert mixed.status == "failed"
+        with sessions() as session:
+            Reconciler([], None, now=lambda: NOW)._project(
+                session, "prod", "beta-us", "run", mixed.model_dump_json(by_alias=True)
+            )
+            session.commit()
+        body = client.get("/api/v1/definitions/net").json()
+        by = {
+            (d["health"]["store"], d["health"]["deployment"]): d["recent_runs"]
+            for d in body["deployments"]
+        }
+        outcomes = {
+            key: [(r["record_id"], r["outcome"], r["plan_id"]) for r in runs]
+            for key, runs in by.items()
+        }
+        assert outcomes[("prod", "beta-us")] == [
+            ("R7", "no_changes", None),
+            ("R2", "changes", "P1"),
+        ]
+        assert outcomes[("prod", "alpha")] == [
+            ("R1", "failed", None),
+            ("R0", "applied", None),
+        ]
+        assert outcomes[("dev", "sandbox")] == [("R3", "no_changes", None)]
+        (failed,) = [r for r in by[("prod", "alpha")] if r["record_id"] == "R1"]
+        assert failed["reason"] == "exit 1"
+        (changed,) = [r for r in by[("prod", "beta-us")] if r["record_id"] == "R2"]
+        assert (changed["add"], changed["change"], changed["destroy"]) == (2, 0, 1)
+
+    def test_recent_run_chips_link_to_the_plan_or_the_run(self, client):
+        page = client.get("/definitions/net").text
+        assert "/api/v1/runs/" not in page
+        assert 'class="o-changes" href="/plans/prod/P1"' in page
+        assert 'class="o-failed" href="/runs/run-R1"' in page
+        assert "exit 1 · run run-R1" in page
+        assert 'class="o-applied" href="/runs/run-R0"' in page
+        assert "+2 ~0 -1" in page
+        assert "opens its plan" in page and "opens the run" in page
+        assert "– skipped" in page
+
+    @pytest.mark.parametrize(
+        "phases, changes, expected",
+        [
+            ({"init": "succeeded", "plan": "failed"}, None, "failed"),
+            ({"plan": "succeeded", "apply": "failed"}, {"add": 1}, "failed"),
+            ({"plan": "skipped", "apply": "succeeded"}, None, "applied"),
+            ({"plan": "succeeded", "destroy": "succeeded"}, {}, "destroyed"),
+            ({"plan": "succeeded"}, {"import": 1}, "changes"),
+            ({"plan": "succeeded"}, {"output_changes": 2}, "changes"),
+            ({"plan": "succeeded"}, {"add": 0}, "no_changes"),
+            ({"plan": "succeeded"}, None, "succeeded"),
+            ({"init": "succeeded", "plan": "skipped"}, None, "skipped"),
+            ({"init": "succeeded"}, None, "succeeded"),
+        ],
+    )
+    def test_run_outcome(self, phases, changes, expected):
+        item = {
+            "phases": {a: {"action": a, "status": s} for a, s in phases.items()},
+            "changes": changes,
+        }
+        assert queries._outcome(item) == expected
+
+    def test_a_missing_definition_is_not_the_runs_status(self):
+        assert queries._outcome(None) == "unknown"
+
+    def test_a_plan_belongs_to_the_record_that_made_it(self, client, sessions):
+        # a retry under the plan job's run id, which made no plan of its own
+        retry = record(
+            "beta-us",
+            "R8",
+            NOW - 30 * MINUTE,
+            [result("net", [phase("plan", "failed", NOW - 30 * MINUTE)])],
+        )
+        retry.run_id = "run-R2"
+        with sessions() as session:
+            Reconciler([], None, now=lambda: NOW)._project(
+                session, "prod", "beta-us", "run", retry.model_dump_json(by_alias=True)
+            )
+            orphan = _plan("prod", "beta-us", "P9", at=NOW - 30 * MINUTE)
+            orphan.run_id = None
+            session.add(orphan)
+            session.commit()
+        runs = {
+            r["record_id"]: r
+            for d in client.get("/api/v1/definitions/net").json()["deployments"]
+            if d["health"]["deployment"] == "beta-us"
+            for r in d["recent_runs"]
+        }
+        assert runs["R8"]["outcome"] == "failed"
+        assert runs["R8"]["plan_id"] is None
+        assert runs["R2"]["plan_id"] == "P1"
+
+    def test_counts_are_null_without_a_change_summary(self, client, sessions):
+        at = NOW - 5 * MINUTE
+        apply = record(
+            "beta-us",
+            "R9",
+            at,
+            [
+                result(
+                    "net",
+                    [
+                        phase("plan", "skipped", at),
+                        phase("apply", "failed", at, 'Error: "x" <y>'),
+                    ],
+                )
+            ],
+        )
+        with sessions() as session:
+            Reconciler([], None, now=lambda: NOW)._project(
+                session, "prod", "beta-us", "run", apply.model_dump_json(by_alias=True)
+            )
+            session.commit()
+        (run,) = [
+            r
+            for d in client.get("/api/v1/definitions/net").json()["deployments"]
+            for r in d["recent_runs"]
+            if r["record_id"] == "R9"
+        ]
+        assert (run["add"], run["outputs"], run["outcome"]) == (None, None, "failed")
+        page = client.get("/definitions/net").text
+        assert "Error: &#34;x&#34; &lt;y&gt;" in page
+        assert "<y>" not in page
+
     def test_unknown_is_404(self, client):
         assert client.get("/api/v1/definitions/nope").status_code == 404
         assert client.get("/definitions/nope").status_code == 404
