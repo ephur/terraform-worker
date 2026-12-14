@@ -2,6 +2,7 @@
 
 ## Breaking changes
 - Reads run records from `_tfworker/history/YYYY/MM/runs/`, plan records from `_tfworker/history/YYYY/MM/plans/<definition>/<plan_id>/manifest.json` and status snapshots from `_tfworker/live/status/`, the worker's new layout (#408). Plan actions tag the records and index entries they write, which needs `s3:PutObjectTagging`. Records only at the old keys are no longer read: the first reconcile after upgrading drops the runs and status it held for them, and a deployment's history shows again once its objects are at the new keys. Events from an older worker name keys it never wrote, so the next reconcile drops those runs too; upgrade the worker and the console together. A run or plan event whose id is not a ULID is refused.
+- Discard, expire and stale plan actions delete the plan file only at the worker's `_tfworker/live/plans/<definition>/<plan_id>.tfplan` key for that plan (#408); a plan saved at an older key is marked but its file is left in the bucket.
 
 ## Bug fixes
 - SSO sign-in works with providers that enforce one client authentication method, such as Okta (#394). With a client secret, the token request sent the client id in the form body as well as in HTTP Basic auth, and Okta refused every sign-in with `invalid_request` ("Cannot supply multiple client credentials"). The client id now goes in the body only for a public client. A refused token request logs the provider's `error` and `error_description`, which the sign-in page still leaves out.

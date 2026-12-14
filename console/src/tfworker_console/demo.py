@@ -20,6 +20,7 @@ from tfworker.report import (
     PlanManifest,
     Provenance,
     RunRecord,
+    layout,
 )
 from tfworker.report.models import LOCAL_MODULE_TAG, OutputChange, ResourceChange
 from tfworker.report.status import merge_status
@@ -384,7 +385,7 @@ def _plan(
         deployment=deployment,
         definition=definition,
         storage="backend",
-        plan_key=f"terraform/state/{deployment}/{definition}/{plan_id}.tfplan",
+        plan_key=f"terraform/state/{deployment}/{layout.ROOT}/{layout.plan_file(definition, plan_id)}",
         base_lineage="7c1e5b2a-demo-a90d",
         base_serial=412,
         sha256="0" * 64,

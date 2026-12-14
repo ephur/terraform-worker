@@ -16,11 +16,13 @@ from tfworker.custom_types.terraform import TerraformAction, TerraformStage
 from tfworker.exceptions import BackendError, HandlerError, PlanRefusedError
 from tfworker.handlers.s3 import S3Handler
 from tfworker.report import BackendLocation, layout
-from tfworker.util.plan_manifest import S3ManifestStore, manifest_key, sha256_file
+from tfworker.util.plan_manifest import S3ManifestStore, sha256_file
 
 STATE = {"lineage": "lin", "serial": 4}
 BUCKET = "test-bucket"
-KEY = "prefix/run-a/net/terraform.tfplan"
+SLOT = "prefix/_tfworker/live/slots/net/run/run-a"
+LIVE = "prefix/_tfworker/live/"
+OLD_KEY = "prefix/run-a/net/terraform.tfplan"
 
 
 def make_plan(path: Path, lineage="lin", serial=4, content="v1") -> Path:
@@ -105,12 +107,22 @@ def store(s3) -> S3ManifestStore:
     return S3ManifestStore(s3, BUCKET, "prefix")
 
 
-def record(s3, slot=KEY) -> str:
-    return store(s3).current(slot)
+def record(s3, name="net") -> str:
+    """The key of the definition's newest plan record."""
+    return max(key for key, _ in store(s3).records(name))
 
 
-def stored(s3, slot=KEY):
-    return store(s3).read(record(s3, slot))[0]
+def stored(s3, name="net"):
+    return store(s3).read(record(s3, name))[0]
+
+
+def plan_key(s3) -> str:
+    return stored(s3).plan_key
+
+
+def live(s3):
+    """What is left under live/ besides status snapshots."""
+    return [key for key in keys(s3, LIVE) if "/live/status/" not in key]
 
 
 def keys(s3, prefix):
@@ -129,7 +141,10 @@ class TestManifestWritten:
         assert m.status == "pending"
         assert m.storage == "backend"
         assert m.run_id == "run-a"
-        assert m.plan_key == KEY
+        assert m.plan_key == f"{LIVE}plans/net/{m.plan_id}.tfplan"
+        assert store(s3).current(SLOT) == record(s3)
+        folder = f"prefix/_tfworker/{layout.plan_dir('net', m.plan_id)}/"
+        assert keys(s3, folder) == [f"{folder}manifest.json", f"{folder}plan.log"]
         assert m.destroy is False
         assert m.sha256 == sha256_file(Path(d.plan_file))
         assert (m.base_lineage, m.base_serial) == ("lin", 4)
@@ -230,7 +245,7 @@ class TestManifestWritten:
         d = definition(tmp_path)
         make_plan(Path(d.plan_file))
         handler(app_state)._post_plan(definition=d, result=result(0))
-        assert keys(s3, "prefix/run-a") == []
+        assert keys(s3, "prefix/_tfworker/") == []
 
     def test_a_new_plan_supersedes_and_keeps_the_old_record(self, env, tmp_path):
         app_state, s3 = env
@@ -243,7 +258,8 @@ class TestManifestWritten:
         assert "replaced by a plan" in old.history[-1].reason
         assert stored(s3).status == "pending"
         plan = tmp_path / "downloaded.tfplan"
-        s3.download_file(BUCKET, KEY, str(plan))
+        s3.download_file(BUCKET, plan_key(s3), str(plan))
+        assert len(keys(s3, f"{LIVE}plans/")) == 1
         assert sha256_file(plan) == stored(s3).sha256
 
     def test_manifest_failure_leaves_no_plan_behind(self, env, tmp_path, monkeypatch):
@@ -258,20 +274,55 @@ class TestManifestWritten:
         make_plan(Path(d.plan_file))
         with pytest.raises(HandlerError, match="plan manifest"):
             h._post_plan(definition=d, result=result())
-        assert keys(s3, "prefix/run-a") == []
+        assert keys(s3, "prefix/_tfworker/") == []
 
     def test_upload_failure_is_a_handler_error(self, env, tmp_path, monkeypatch):
-        app_state, _ = env
+        app_state, s3 = env
         h = handler(app_state)
 
         def fail(*args, **kwargs):
             raise RuntimeError("disk")
 
-        monkeypatch.setattr(h, "_s3_put_plan", fail)
+        monkeypatch.setattr(h.store, "upload", fail)
         d = definition(tmp_path)
         make_plan(Path(d.plan_file))
         with pytest.raises(HandlerError, match="uploading planfile"):
             h._post_plan(definition=d, result=result())
+        assert keys(s3, "prefix/_tfworker/") == []
+
+    def test_log_upload_failure_still_saves_the_plan(self, env, tmp_path, monkeypatch):
+        app_state, s3 = env
+        h = handler(app_state)
+        upload = h.store.upload
+
+        def no_logs(path, key):
+            if key.endswith("plan.log"):
+                raise RuntimeError("denied")
+            upload(path, key)
+
+        monkeypatch.setattr(h.store, "upload", no_logs)
+        d = definition(tmp_path)
+        make_plan(Path(d.plan_file))
+        with patch("tfworker.handlers.s3.log.warn") as warn:
+            h._post_plan(definition=d, result=result())
+        assert "unable to upload plan log" in warn.call_args.args[0]
+        assert store(s3).current(SLOT) == record(s3)
+        assert handler(app_state).has_plan(d) is True
+
+    def test_slot_failure_discards_the_plan(self, env, tmp_path, monkeypatch):
+        app_state, s3 = env
+        h = handler(app_state)
+
+        def fail(*args, **kwargs):
+            raise BackendError("denied")
+
+        monkeypatch.setattr(h.store, "point", fail)
+        d = definition(tmp_path)
+        make_plan(Path(d.plan_file))
+        with pytest.raises(HandlerError, match="denied"):
+            h._post_plan(definition=d, result=result())
+        assert stored(s3).status == "discarded"
+        assert live(s3) == []
 
 
 class TestHasPlan:
@@ -282,13 +333,18 @@ class TestHasPlan:
 
     def test_plan_without_manifest_is_not_offered(self, env, tmp_path):
         app_state, s3 = env
-        s3.put_object(Bucket=BUCKET, Key=KEY, Body=b"older worker")
-        with patch("tfworker.handlers.s3.log.warn") as warn:
-            assert handler(app_state).has_plan(definition(tmp_path)) is False
-        assert "older than 2.0" in warn.call_args.args[0]
+        s3.put_object(Bucket=BUCKET, Key=OLD_KEY, Body=b"older worker")
+        assert handler(app_state).has_plan(definition(tmp_path)) is False
+
+    def test_slot_naming_a_missing_plan_file(self, env, tmp_path):
+        app_state, s3 = env
+        save_plan(app_state, tmp_path)
+        s3.delete_object(Bucket=BUCKET, Key=plan_key(s3))
+        assert handler(app_state).has_plan(definition(tmp_path)) is False
 
     def test_plan_check_error_is_logged(self, env, tmp_path):
         app_state, _ = env
+        save_plan(app_state, tmp_path)
         h = handler(app_state)
         error = botocore.exceptions.ClientError(
             {"Error": {"Code": "AccessDenied"}}, "HeadObject"
@@ -327,11 +383,10 @@ class TestHasPlan:
         monkeypatch.setattr(h, "_now", lambda: later)
         assert h.has_plan(definition(tmp_path)) is False
         assert stored(s3).status == "expired"
-        assert keys(s3, "prefix/run-a/") == [manifest_key(KEY)]
+        assert live(s3) == []
 
     def test_manifest_read_error_is_not_fatal(self, env, tmp_path, monkeypatch):
         app_state, s3 = env
-        s3.put_object(Bucket=BUCKET, Key=KEY, Body=b"plan")
         h = handler(app_state)
 
         def fail(key):
@@ -357,7 +412,7 @@ class TestGate:
 
         h._post_apply(definition=d)
         assert stored(s3).status == "applied"
-        assert keys(s3, "prefix/run-a/") == [manifest_key(KEY)]
+        assert live(s3) == []
 
     def test_concurrent_take_has_one_winner(self, env, tmp_path):
         """Both runs read the manifest as pending before either writes."""
@@ -387,14 +442,14 @@ class TestGate:
         app_state, s3 = env
         save_plan(app_state, tmp_path)
         other = make_plan(tmp_path / "other.tfplan", content="tampered")
-        s3.put_object(Bucket=BUCKET, Key=KEY, Body=other.read_bytes())
+        s3.put_object(Bucket=BUCKET, Key=plan_key(s3), Body=other.read_bytes())
         d = definition(tmp_path)
         assert handler(app_state).get_plan(d) is False
         assert not Path(d.plan_file).exists()
         m = stored(s3)
         assert m.status == "discarded"
         assert "sha256" in m.history[-1].reason
-        assert keys(s3, "prefix/run-a/") == [manifest_key(KEY)]
+        assert live(s3) == []
 
     def test_plan_expiring_between_check_and_download(self, env, tmp_path, monkeypatch):
         app_state, s3 = env
@@ -430,12 +485,12 @@ class TestGate:
         )
         assert handler(app_state).get_plan(definition(tmp_path)) is False
         assert stored(s3).status == "stale"
-        assert keys(s3, "prefix/run-a/") == [f"{KEY}.manifest.json"]
+        assert live(s3) == []
 
     def test_plan_file_gone_from_the_bucket(self, env, tmp_path):
         app_state, s3 = env
         save_plan(app_state, tmp_path)
-        s3.delete_object(Bucket=BUCKET, Key=KEY)
+        s3.delete_object(Bucket=BUCKET, Key=plan_key(s3))
         assert handler(app_state).get_plan(definition(tmp_path)) is False
 
     def test_plan_file_vanishing_after_download(self, env, tmp_path):
@@ -455,7 +510,7 @@ class TestGate:
     def test_plan_without_manifest_is_not_used(self, env, tmp_path):
         app_state, s3 = env
         plan = make_plan(tmp_path / "older.tfplan")
-        s3.put_object(Bucket=BUCKET, Key=KEY, Body=plan.read_bytes())
+        s3.put_object(Bucket=BUCKET, Key=OLD_KEY, Body=plan.read_bytes())
         d = definition(tmp_path)
         assert handler(app_state).get_plan(d) is False
         assert not Path(d.plan_file).exists()
@@ -559,9 +614,9 @@ class TestPlanFileWithBackendPlans:
 
     def test_nothing_to_take_without_a_manifest(self, env, tmp_path):
         app_state, s3 = env
-        s3.put_object(Bucket=BUCKET, Key=KEY, Body=b"older worker")
+        s3.put_object(Bucket=BUCKET, Key=OLD_KEY, Body=b"older worker")
         handler(app_state)._pre_apply(definition=definition(tmp_path))
-        assert keys(s3, "prefix/run-a/") == [KEY]
+        assert keys(s3, "prefix/run-a/") == [OLD_KEY]
 
     def test_unreadable_manifest_is_refused(self, env, tmp_path):
         app_state, s3 = env
@@ -598,7 +653,7 @@ class TestFinishing:
         m = stored(s3)
         assert m.status == "failed"
         assert [c.status for c in m.history] == ["applying", "failed"]
-        assert keys(s3, "prefix/run-a/") == [manifest_key(KEY)]
+        assert live(s3) == []
 
     def test_terraform_never_started_releases_the_plan(self, env, tmp_path):
         app_state, s3 = env
@@ -609,7 +664,7 @@ class TestFinishing:
         m = stored(s3)
         assert m.status == "pending"
         assert "released" in m.history[-1].reason
-        assert KEY in keys(s3, "prefix/run-a/")
+        assert plan_key(s3) in live(s3)
         assert handler(app_state).has_plan(definition(tmp_path / "next")) is True
 
     def test_refusal_error_stage_leaves_the_plan_alone(self, env, tmp_path):
@@ -660,7 +715,7 @@ class TestFinishing:
         handler(app_state)._move(record(s3), "failed", reason="operator")
         h._post_apply(definition=d)
         assert stored(s3).status == "failed"
-        assert KEY in keys(s3, "prefix/run-a/")
+        assert plan_key(s3) in live(s3)
 
     def test_new_plan_while_applying_keeps_both_histories(self, env, tmp_path):
         app_state, s3 = env
@@ -672,7 +727,7 @@ class TestFinishing:
         assert applied.status == "applied"
         newer = stored(s3)
         assert newer.status == "stale"
-        assert KEY not in keys(s3, "prefix/run-a/")
+        assert keys(s3, f"{LIVE}plans/") == []
 
 
 class TestEagerStaleness:
@@ -691,14 +746,13 @@ class TestEagerStaleness:
         h._pre_apply(definition=d)
         h._post_apply(definition=d)
 
-        assert stored(s3).status == "applied"
-        other = stored(s3, "prefix/run-b/net/terraform.tfplan")
+        net = sorted(key for key, _ in store(s3).records("net"))
+        applied, other = (store(s3).read(key)[0] for key in net)
+        assert applied.status == "applied"
         assert other.status == "stale"
         assert "run-a" in other.history[-1].reason
-        assert keys(s3, "prefix/run-b/") == [
-            manifest_key("prefix/run-b/net/terraform.tfplan")
-        ]
-        assert stored(s3, "prefix/run-c/dns/terraform.tfplan").status == "pending"
+        assert keys(s3, f"{LIVE}plans/net/") == []
+        assert stored(s3, "dns").status == "pending"
 
 
 class TestForcePlan:
@@ -706,12 +760,15 @@ class TestForcePlan:
         app_state, s3 = env
         save_plan(app_state, tmp_path)
         app_state.terraform_options.force_plan = True
-        handler(app_state)._check_plan("dep", definition(tmp_path))
+        d = definition(tmp_path)
+        make_plan(Path(d.plan_file), content="stale local plan")
+        handler(app_state)._check_plan("dep", d)
+        assert not Path(d.plan_file).exists()
         m = stored(s3)
         assert m.status == "superseded"
         assert "forced plan" in m.history[-1].reason
         assert keys(s3, "prefix/_tfworker/live/pending/") == []
-        assert keys(s3, "prefix/run-a/") == [manifest_key(KEY)]
+        assert live(s3) == []
 
     @pytest.mark.parametrize("run_id", ["run-z", "run-a"])
     def test_older_preview_plans_are_never_applied(self, env, tmp_path, run_id):
@@ -727,7 +784,7 @@ class TestForcePlan:
         app_state.root_options.run_id = run_id
         h = handler(app_state)
         assert h.has_plan(d) is False
-        h._plans["net"] = h._slot(KEY)
+        h._plans["net"] = h._slot(SLOT)
         with pytest.raises(PlanRefusedError, match="preview plans .* never applied"):
             h._pre_apply(definition=d)
         assert store(s3).read(key)[0].status == "pending"

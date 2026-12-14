@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 from zipfile import ZipFile
 
 import boto3
@@ -7,6 +8,7 @@ import botocore.exceptions
 import pytest
 from moto import mock_aws
 
+import tfworker.util.plan_manifest as plan_manifest
 from tfworker.exceptions import BackendError, ReportConflictError
 from tfworker.report.plans import InvalidTransition, PlanManifest
 from tfworker.report.ulid import new_ulid
@@ -312,33 +314,85 @@ class TestS3ManifestStore:
             "prefix/_tfworker/live/pending/net/new"
         ]
 
-    def test_pointer(self, s3):
+    def test_slots(self, s3):
         store = S3ManifestStore(s3, BUCKET, "prefix")
-        assert store.current("prefix/net/terraform.tfplan") is None
+        slot = store.slot_key("net", "run-1")
+        assert slot == "prefix/_tfworker/live/slots/net/run/run-1"
+        assert store.slot_key("net") == "prefix/_tfworker/live/slots/net/default"
+        assert store.current(slot) is None
         key = store.record_key("net", P1)
         assert key == f"prefix/_tfworker/history/2026/11/plans/net/{P1}/manifest.json"
-        store.point("prefix/net/terraform.tfplan", key)
-        assert store.current("prefix/net/terraform.tfplan") == key
+        store.point(slot, key)
+        assert store.current(slot) == key
+        tags = s3.get_object_tagging(Bucket=BUCKET, Key=slot)["TagSet"]
+        assert tags == [{"Key": "tfworker-retention", "Value": "plan"}]
+        store.unpoint(slot, store.record_key("net", P2))
+        assert store.current(slot) == key
+        store.unpoint(slot, key)
+        assert store.current(slot) is None
 
-    def test_retire_removes_the_plan_and_log(self, s3):
+    @pytest.mark.parametrize("method", ["get_object", "delete_object"])
+    def test_unpoint_failure_is_logged(self, s3, monkeypatch, method):
         store = S3ManifestStore(s3, BUCKET, "prefix")
-        plan = "prefix/net/terraform.tfplan"
-        for k in (plan, "prefix/net/terraform.log"):
-            s3.put_object(Bucket=BUCKET, Key=k, Body=b"x")
+        slot = store.slot_key("net")
+        store.point(slot, "k")
+
+        def fail(**kwargs):
+            raise botocore.exceptions.ClientError({"Error": {"Code": "500"}}, "op")
+
+        monkeypatch.setattr(s3, method, fail)
+        with mock.patch.object(plan_manifest.log, "warn") as warn:
+            store.unpoint(slot, "k")
+        assert "unable to clear plan slot" in warn.call_args.args[0]
+
+    def test_unpoint_keeps_a_slot_repointed_after_it_was_read(self, s3, monkeypatch):
+        store = S3ManifestStore(s3, BUCKET, "prefix")
+        slot = store.slot_key("net")
+        store.point(slot, "mine")
+        real_get = s3.get_object
+
+        def get(**kwargs):
+            found = real_get(**kwargs)
+            store.point(slot, "theirs")
+            return found
+
+        monkeypatch.setattr(s3, "get_object", get)
+        with mock.patch.object(plan_manifest.log, "warn") as warn:
+            store.unpoint(slot, "mine")
+        warn.assert_not_called()
+        monkeypatch.undo()
+        assert store.current(slot) == "theirs"
+
+    def test_plan_files_and_logs(self, s3, tmp_path):
+        store = S3ManifestStore(s3, BUCKET, "prefix")
+        plan = store.plan_key("net", P1)
+        assert plan == f"prefix/_tfworker/live/plans/net/{P1}.tfplan"
+        logged = store.log_key("net", P1)
+        assert logged == f"prefix/_tfworker/history/2026/11/plans/net/{P1}/plan.log"
+        source = tmp_path / "x"
+        source.write_text("x")
+        store.upload(source, plan)
+        store.upload(source, logged)
+
+        def tag(key):
+            return s3.get_object_tagging(Bucket=BUCKET, Key=key)["TagSet"][0]["Value"]
+
+        assert (tag(plan), tag(logged)) == ("plan", "history")
+
+    def test_retire_removes_the_plan_file_and_its_slots(self, s3):
+        store = S3ManifestStore(s3, BUCKET, "prefix")
         key = store.record_key("net", P1)
-        store.point(plan, key)
-        store.retire(key, manifest(plan_key=plan))
-        assert [o["Key"] for o in s3.list_objects_v2(Bucket=BUCKET)["Contents"]] == [
-            manifest_key(plan)
-        ]
-
-    def test_retire_leaves_a_newer_plan_alone(self, s3):
-        store = S3ManifestStore(s3, BUCKET, "prefix")
-        plan = "prefix/net/terraform.tfplan"
-        s3.put_object(Bucket=BUCKET, Key=plan, Body=b"newer")
-        store.point(plan, store.record_key("net", P2))
-        store.retire(store.record_key("net", P1), manifest(plan_key=plan))
-        assert s3.get_object(Bucket=BUCKET, Key=plan)["Body"].read() == b"newer"
+        plan = store.plan_key("net", P1)
+        logged = store.log_key("net", P1)
+        for k in (plan, logged):
+            s3.put_object(Bucket=BUCKET, Key=k, Body=b"x")
+        store.point(store.slot_key("net"), key)
+        store.point(store.slot_key("net", "run-1"), key)
+        store.point(store.slot_key("net", "run-2"), key)
+        store.retire(key, manifest(plan_key=plan, run_id="run-1"))
+        assert sorted(
+            o["Key"] for o in s3.list_objects_v2(Bucket=BUCKET)["Contents"]
+        ) == sorted([logged, store.slot_key("net", "run-2")])
 
     def test_records_span_months_and_definitions(self, s3):
         store = S3ManifestStore(s3, BUCKET, "prefix")
@@ -482,6 +536,8 @@ class TestS3ManifestStore:
             store.keys_for("net")
         with pytest.raises(BackendError):
             store.current("prefix/net/terraform.tfplan")
+        with pytest.raises(BackendError):
+            store.records()
         with pytest.raises(BackendError):
             store.point("prefix/net/terraform.tfplan", "k")
 

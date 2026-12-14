@@ -43,6 +43,10 @@ def test_plan_paths():
     )
     assert layout.pending() == "live/pending/"
     assert layout.pending("net") == "live/pending/net/"
+    assert layout.plan_log("net", ID) == f"history/2026/12/plans/net/{ID}/plan.log"
+    assert layout.plan_file("net", ID) == f"live/plans/net/{ID}.tfplan"
+    assert layout.slot("net") == "live/slots/net/default"
+    assert layout.slot("net", "r-1") == "live/slots/net/run/r-1"
     with pytest.raises(ValueError):
         layout.plan_record("net", "plan-1")
 
@@ -51,5 +55,8 @@ def test_tagging():
     assert layout.tagging(layout.run_record(ID)) == "tfworker-retention=history"
     assert layout.tagging(layout.plan_record("net", ID)) == "tfworker-retention=history"
     assert layout.tagging(layout.pending("net") + ID) == "tfworker-retention=plan"
+    assert layout.tagging(layout.plan_file("net", ID)) == "tfworker-retention=plan"
+    assert layout.tagging(layout.slot("net")) == "tfworker-retention=plan"
+    assert layout.tagging(layout.plan_log("net", ID)) == "tfworker-retention=history"
     assert layout.tagging(layout.status("net")) == ""
     assert layout.tagging("live/other/x") == ""
