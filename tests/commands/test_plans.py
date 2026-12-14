@@ -445,6 +445,15 @@ class TestGc:
         self.gc(state)
         assert status_of(s3, key).status == "stale"
 
+    def test_state_gone_after_check_is_skipped(self, env):
+        state, s3 = env
+        key = save(s3, A, base_state_version_id="old")
+        cmd = command(state)
+        with mock.patch("tfworker.commands.plans.read_state", return_value=None):
+            with pytest.raises(SystemExit):
+                cmd.gc(False, None, False)
+        assert status_of(s3, key).status == "pending"
+
     def test_unreadable_state_is_skipped(self, env):
         state, s3 = env
         key = save(s3, A)

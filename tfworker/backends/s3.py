@@ -1,7 +1,9 @@
 import json
 import os
-from contextlib import closing
-from typing import TYPE_CHECKING, Generator, Optional, Tuple, Union
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from typing import TYPE_CHECKING, Generator, List, Optional, Tuple, Union
 from urllib.parse import quote
 
 import boto3.dynamodb
@@ -22,6 +24,8 @@ from .base import BaseBackend, validate_backend_empty
 from .lock import LockInfo, WorkerLease
 
 LEASE_SUFFIX = ".tfworker-lease"
+MISSING = ("NoSuchKey", "NotFound", "404")
+STATE_CHECK_WORKERS = 10
 REPORT_DIR = "_tfworker"
 
 if TYPE_CHECKING:
@@ -49,7 +53,7 @@ class S3Backend(BaseBackend):
         _s3_client (botocore.client.S3): The boto3 S3 client
         _deployment (str): The deployment name or "undefined"
         _ddb_client (botocore.client.DynamoDB): The boto3 DynamoDB client
-        _bucket_files (set): A set of the keys in the bucket that correspond to all the definitions in a deployment
+        _bucket_files (list): The configured definitions with state, checked on first use of `remotes`
     """
 
     auth_tag = "aws"
@@ -92,30 +96,37 @@ class S3Backend(BaseBackend):
             self._authenticator.backend_session.client("s3")
         )
 
-        try:
-            if provision:
+        self._bucket_files: Optional[List[str]] = None
+        self._bucket_files_lock = threading.Lock()
+        if provision:
+            with _auth_errors():
                 self._ensure_locking_table()
                 self._ensure_backend_bucket()
-            self._bucket_files: list = self._list_bucket_definitions()
-        except (
-            botocore.exceptions.TokenRetrievalError,
-            botocore.exceptions.NoCredentialsError,
-            botocore.exceptions.PartialCredentialsError,
-        ) as e:
-            raise BackendError(f"AWS authentication failed: {e}") from e
+        else:
+            self._check_bucket()
+
+    def _check_bucket(self) -> None:
+        """Fail early on bad credentials or a missing bucket, without creating anything."""
+        bucket = self._app_state.root_options.backend_bucket
+        try:
+            with _auth_errors():
+                self._s3_client.head_bucket(Bucket=bucket)
         except botocore.exceptions.ClientError as e:
-            error_code = e.response.get("Error", {}).get("Code", "")
-            if error_code in (
-                "ExpiredToken",
-                "InvalidClientTokenId",
-                "SignatureDoesNotMatch",
-                "AccessDenied",
-            ):
+            code = e.response.get("Error", {}).get("Code")
+            if code in ("403", "400"):
                 raise BackendError(f"AWS authentication failed: {e}") from e
-            raise
+            if code in MISSING:
+                raise BackendError(f"backend bucket {bucket} not found") from e
+            raise BackendError(f"unable to check backend bucket {bucket}: {e}") from e
+        except botocore.exceptions.BotoCoreError as e:
+            raise BackendError(f"unable to check backend bucket {bucket}: {e}") from e
 
     @property
     def remotes(self) -> list:
+        """Configured definitions that have state, checked once on first use."""
+        with self._bucket_files_lock:
+            if self._bucket_files is None:
+                self._bucket_files = self._definitions_with_state()
         return list(self._bucket_files)
 
     def clean(self, deployment: str, limit: tuple = None) -> None:
@@ -305,13 +316,16 @@ class S3Backend(BaseBackend):
         )
 
     def state_version(self, definition: str) -> Optional[Tuple[str, int]]:
-        text = self._get_object_text(self._state_key(definition))
-        if not text:
+        state = read_state(
+            self._s3_client,
+            self._app_state.root_options.backend_bucket,
+            self._state_key(definition),
+        )
+        if state is None:
             return None
         try:
-            state = json.loads(text)
             return str(state["lineage"]), int(state["serial"])
-        except (ValueError, KeyError, TypeError) as e:
+        except (KeyError, TypeError, ValueError) as e:
             raise BackendError(
                 f"unable to read the lineage of {definition} state: {e}"
             ) from e
@@ -700,28 +714,24 @@ class S3Backend(BaseBackend):
             )
             self._create_table(locking_table_name)
 
-    def _list_bucket_definitions(self) -> set:
+    def _definitions_with_state(self) -> List[str]:
         """
-        Return the names of the definitions that have a state file in the
-        deployment's prefix, see _definition_from_state_key.
+        The definitions in the full configuration, in order, whose state exists.
+
+        Only configured names are checked, so state left behind by a removed
+        definition, or written by anything else, never becomes a remote.
         """
-        bucket_files = set()
-        root_options = click.get_current_context().obj.root_options
-        bucket = root_options.backend_bucket
-        prefix = root_options.backend_prefix.format(deployment=self._deployment)
-        log.trace(f"listing definition prefixes in: {bucket}/{prefix}")
-        s3_paginator = self._s3_client.get_paginator("list_objects_v2").paginate(
-            Bucket=bucket, Prefix=prefix
-        )
-
-        for page in s3_paginator:
-            for key in page.get("Contents", []):
-                name = _definition_from_state_key(key["Key"], prefix)
-                if name is not None:
-                    bucket_files.add(name)
-        log.trace(f"bucket files: {bucket_files}")
-
-        return bucket_files
+        bucket = self._app_state.root_options.backend_bucket
+        names = list(self._app_state.loaded_config.definitions)
+        log.debug(f"checking state of {len(names)} definitions in {bucket}")
+        with ThreadPoolExecutor(max_workers=STATE_CHECK_WORKERS) as pool:
+            found = pool.map(
+                lambda name: head_state(self._s3_client, bucket, self._state_key(name)),
+                names,
+            )
+            with_state = [name for name, head in zip(names, found) if head is not None]
+        log.trace(f"definitions with state: {with_state}")
+        return with_state
 
     def get_state(self, remote: str) -> JSONType:
         """
@@ -735,24 +745,72 @@ class S3Backend(BaseBackend):
             JSONType: A JSON representation of the state item
         """
 
-        # check if remote is a valid remote
-        if remote not in self.remotes:
+        state_key = self._state_key(remote)
+        if _definition_from_state_key(state_key, self._rendered_prefix) != remote:
             raise BackendError(f"remote {remote} not found in backend")
-
-        # get the terraform state file from S3
-        state_key = (
-            f"{self._app_state.root_options.backend_prefix}/{remote}/terraform.tfstate"
-        )
         log.debug(f"getting state file: {state_key}")
-        state_obj = self._s3_client.get_object(
-            Bucket=self._app_state.root_options.backend_bucket, Key=state_key
+        state = read_state(
+            self._s3_client, self._app_state.root_options.backend_bucket, state_key
         )
-
-        # load the state file as JSON
-        with closing(state_obj["Body"]) as body:
-            state = json.load(body)
-
+        if state is None:
+            raise BackendError(f"remote {remote} not found in backend")
         return state
+
+
+def head_state(client, bucket: str, key: str) -> Optional[dict]:
+    """HEAD a state object: its metadata (with `VersionId`), or None when it is missing."""
+    try:
+        with _auth_errors():
+            return client.head_object(Bucket=bucket, Key=key)
+    except botocore.exceptions.ClientError as e:
+        if e.response.get("Error", {}).get("Code") in MISSING:
+            return None
+        raise BackendError(f"unable to check state {key}: {e}") from e
+    except botocore.exceptions.BotoCoreError as e:
+        raise BackendError(f"unable to check state {key}: {e}") from e
+
+
+def read_state(client, bucket: str, key: str) -> Optional[dict]:
+    """A state object's JSON, or None when it is missing or empty."""
+    try:
+        with _auth_errors():
+            obj = client.get_object(Bucket=bucket, Key=key)
+        with closing(obj["Body"]) as body:
+            text = body.read()
+        if not text:
+            return None
+        state = json.loads(text)
+    except botocore.exceptions.ClientError as e:
+        if e.response.get("Error", {}).get("Code") in MISSING:
+            return None
+        raise BackendError(f"unable to read state {key}: {e}") from e
+    except (botocore.exceptions.BotoCoreError, ValueError) as e:
+        raise BackendError(f"unable to read state {key}: {e}") from e
+    if not isinstance(state, dict):
+        raise BackendError(f"state {key} is not a terraform state")
+    return state
+
+
+@contextmanager
+def _auth_errors():
+    """Report AWS credential failures as a BackendError."""
+    try:
+        yield
+    except (
+        botocore.exceptions.TokenRetrievalError,
+        botocore.exceptions.NoCredentialsError,
+        botocore.exceptions.PartialCredentialsError,
+    ) as e:
+        raise BackendError(f"AWS authentication failed: {e}") from e
+    except botocore.exceptions.ClientError as e:
+        if e.response.get("Error", {}).get("Code", "") in (
+            "ExpiredToken",
+            "InvalidClientTokenId",
+            "SignatureDoesNotMatch",
+            "AccessDenied",
+        ):
+            raise BackendError(f"AWS authentication failed: {e}") from e
+        raise
 
 
 def _definition_from_state_key(key: str, prefix: str) -> Union[str, None]:

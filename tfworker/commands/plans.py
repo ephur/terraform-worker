@@ -8,12 +8,12 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, List, Literal, Optional, Sequence, Set, Tuple, get_args
 
-import botocore.exceptions
 import click
 from pydantic import BaseModel
 
 import tfworker.util.log as log
 from tfworker.backends import Backends
+from tfworker.backends.s3 import head_state, read_state
 from tfworker.commands.base import BaseCommand
 from tfworker.exceptions import BackendError
 from tfworker.report import DefinitionStatus, layout
@@ -342,27 +342,12 @@ class PlansCommand(BaseCommand):
         return self._bucket, f"{self._prefix}/{manifest.definition}/terraform.tfstate"
 
     def _head(self, bucket: str, key: str) -> Optional[dict]:
-        try:
-            return self._client.head_object(Bucket=bucket, Key=key)
-        except botocore.exceptions.ClientError as e:
-            if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
-                return None
-            raise BackendError(f"unable to check state {key}: {e}") from e
-        except botocore.exceptions.BotoCoreError as e:
-            raise BackendError(f"unable to check state {key}: {e}") from e
+        return head_state(self._client, bucket, key)
 
     def _state_base(self, bucket: str, key: str) -> Tuple[Optional[str], Optional[int]]:
-        try:
-            obj = self._client.get_object(Bucket=bucket, Key=key)
-            state = json.loads(obj["Body"].read())
-        except (
-            botocore.exceptions.ClientError,
-            botocore.exceptions.BotoCoreError,
-            ValueError,
-        ) as e:
-            raise BackendError(f"unable to read state {key}: {e}") from e
-        if not isinstance(state, dict):
-            raise BackendError(f"state {key} is not a terraform state")
+        state = read_state(self._client, bucket, key)
+        if state is None:
+            raise BackendError(f"unable to read state {key}: it no longer exists")
         return state.get("lineage") or None, state.get("serial")
 
     def _why_changed(self, manifest: PlanManifest, serial: Optional[int]) -> str:
