@@ -2,9 +2,13 @@
 
 ## Breaking changes
 - The worker's objects under `<prefix>/_tfworker/` are split by how long they live (#408): `live/` for what is rewritten or removed, and `history/YYYY/MM/` for what is kept, by the month its id was made, so one lifecycle rule on `history/` sets how long history is kept. Run records move from `runs/YYYY/MM/DD/` to `history/YYYY/MM/runs/`, and status snapshots from `status/` to `live/status/`. Objects already written stay at the old keys and nothing moves them; readers of the old keys, including older consoles, no longer find new records. Upgrade the worker and the console together.
+- `--backend-use-all-remotes` only adds data sources for definitions named in the configuration that have state (#423). Before, any `<prefix>/<name>/terraform.tfstate` became a remote, including state left by a removed definition or written by another configuration sharing the deployment. `--limit` does not narrow the list.
 
 ## Features and changes
 - History objects are tagged `tfworker-retention=history` (#408), so one tag-filtered lifecycle rule per bucket sets how long history is kept across every deployment prefix; see "Retention" in docs/reporting.md. Tagging needs `s3:PutObjectTagging`; without it the worker logs a warning and writes the object untagged.
+
+## Bug fixes
+- The S3 backend no longer lists every object under the deployment prefix (#423). That prefix also holds run records, plan manifests and saved plans, so on a large deployment `worker plans gc`, `list` and `discard`, and every `worker terraform` run, spent minutes or longer listing before doing anything, with nothing logged. `--backend-use-all-remotes` now checks each configured definition's state with one HEAD request, in parallel. Hooks read a remote's state directly, so `TF_REMOTE_*` also finds state created after the run started and renders `{deployment}` in `--backend-prefix` like the rest of the backend. `worker plans gc` checks and reads state with the same code as the backend.
 
 # 2.1.0 (2026-12-07)
 
