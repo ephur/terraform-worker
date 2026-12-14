@@ -272,6 +272,10 @@ def plan_json(
         raise HTTPException(413, f"the plan JSON of {plan_id} is over its size limit")
     if state == "unreadable":
         raise HTTPException(502, f"the plan JSON of {plan_id} can't be read")
+    if state == "busy":
+        raise HTTPException(
+            503, "the console is reading other plan JSON", {"Retry-After": "10"}
+        )
     if body is None:
         raise HTTPException(404, f"no full plan for {plan_id} in {plan_store}")
     headers = {
