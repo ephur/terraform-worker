@@ -160,6 +160,7 @@ class Plan(Base):
     change_count: Mapped[int] = mapped_column(default=0)
     destroy_count: Mapped[int] = mapped_column(default=0)
     import_count: Mapped[int] = mapped_column(default=0)
+    move_count: Mapped[int] = mapped_column(default=0)
     resource_count: Mapped[int] = mapped_column(default=0)
 
 
@@ -176,8 +177,9 @@ class PlanResource(Base):
     position: Mapped[int] = mapped_column(primary_key=True)
     deployment: Mapped[str] = mapped_column(String(255))
     address: Mapped[str] = mapped_column(String(1024))
-    # replace, delete, update, create or import
+    # replace, delete, update, create, import or move
     action: Mapped[str] = mapped_column(String(16))
+    moved_from: Mapped[Optional[str]] = mapped_column(String(1024))
 
 
 class Lock(Base):

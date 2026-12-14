@@ -27,7 +27,7 @@
 </div>
 {% endmacro %}
 {% macro change(c, open) %}
-<details class="rc" data-filter-text="{{ c.address }}"{% if open %} open{% endif %}><summary><span class="sym a-{{ c.action }}" aria-hidden="true">{{ symbol(c.action) }}</span><span>{{ c.address }}</span><span class="why">{{ c.why }}</span></summary>
+<details class="rc" data-filter-text="{{ c.address }}{% if c.moved_from %} {{ c.moved_from }}{% endif %}"{% if open %} open{% endif %}><summary><span class="sym a-{{ c.action }}" aria-hidden="true">{{ symbol(c.action) }}</span><span>{{ c.address }}</span><span class="why">{{ c.why }}</span></summary>
 {% if c.lines or c.hidden %}{{ diff(c) }}{% endif %}</details>
 {% endmacro %}
 {% macro full_plan(full, attrs, p) %}

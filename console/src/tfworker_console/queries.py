@@ -269,6 +269,7 @@ class ResourceChangeView(BaseModel):
     address: str
     actions: List[str]
     importing: bool = False
+    moved_from: Optional[str] = None
 
 
 class OutputChangeView(BaseModel):
@@ -456,7 +457,7 @@ def _failing(body: dict) -> bool:
     return not successes or failure.at >= max(successes)
 
 
-RESOURCE_COUNTS = ("add", "change", "destroy", "import")
+RESOURCE_COUNTS = ("add", "change", "destroy", "import", "move")
 
 
 def _unapplied_changes(
@@ -782,6 +783,7 @@ def _changes_outputs_only(row: db.Plan) -> bool:
         or row.change_count
         or row.destroy_count
         or row.import_count
+        or row.move_count
     )
 
 
@@ -794,6 +796,7 @@ def _outputs_only():
         db.Plan.change_count == 0,
         db.Plan.destroy_count == 0,
         db.Plan.import_count == 0,
+        db.Plan.move_count == 0,
     )
 
 
@@ -936,7 +939,10 @@ def _searched(needle: str):
         .where(
             db.PlanResource.store == db.Plan.store,
             db.PlanResource.plan_id == db.Plan.plan_id,
-            db.PlanResource.address.icontains(needle, autoescape=True),
+            or_(
+                db.PlanResource.address.icontains(needle, autoescape=True),
+                db.PlanResource.moved_from.icontains(needle, autoescape=True),
+            ),
         )
         .exists()
     )
@@ -952,7 +958,10 @@ def _address_hits(session: Session, needle: str, keys: List[Tuple[str, str]]) ->
         select(db.PlanResource.store, db.PlanResource.plan_id, db.PlanResource.address)
         .where(
             tuple_(db.PlanResource.store, db.PlanResource.plan_id).in_(keys),
-            db.PlanResource.address.icontains(needle, autoescape=True),
+            or_(
+                db.PlanResource.address.icontains(needle, autoescape=True),
+                db.PlanResource.moved_from.icontains(needle, autoescape=True),
+            ),
         )
         .order_by(
             db.PlanResource.store, db.PlanResource.plan_id, db.PlanResource.position
@@ -1133,11 +1142,16 @@ def _change_views(body: dict) -> List[Tuple[str, ResourceChangeView]]:
     changes = (body.get("changes") or {}).get("resources") or []
     return [
         (
-            action_of(rc.get("actions") or [], bool(rc.get("importing"))),
+            action_of(
+                rc.get("actions") or [],
+                bool(rc.get("importing")),
+                bool(rc.get("moved_from")),
+            ),
             ResourceChangeView(
                 address=rc.get("address", ""),
                 actions=rc.get("actions") or [],
                 importing=bool(rc.get("importing")),
+                moved_from=rc.get("moved_from") or None,
             ),
         )
         for rc in changes

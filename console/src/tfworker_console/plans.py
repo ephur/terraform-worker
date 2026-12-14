@@ -3,7 +3,7 @@ Plan manifests in the projection: the summary columns lists filter on, and
 the changed resources of pending plans for address search.
 """
 
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
@@ -12,10 +12,10 @@ from tfworker.report import PlanManifest
 from . import db
 
 # most destructive first, the order the plan page lists them in
-ACTIONS = ("replace", "delete", "update", "create", "import")
+ACTIONS = ("replace", "delete", "update", "create", "import", "move")
 
 
-def action_of(actions: List[str], importing: bool = False) -> str:
+def action_of(actions: List[str], importing: bool = False, moved: bool = False) -> str:
     """One word for terraform's list of actions on a resource."""
     if "delete" in actions and "create" in actions:
         return "replace"
@@ -27,6 +27,8 @@ def action_of(actions: List[str], importing: bool = False) -> str:
         return "create"
     if importing:
         return "import"
+    if moved and actions == ["no-op"]:
+        return "move"
     return actions[0] if actions else "no-op"
 
 
@@ -47,16 +49,21 @@ def columns(manifest: PlanManifest) -> dict:
         "change_count": changes.change if changes else 0,
         "destroy_count": changes.destroy if changes else 0,
         "import_count": changes.import_ if changes else 0,
+        "move_count": changes.move if changes else 0,
         "resource_count": len(changes.resources) if changes else 0,
     }
 
 
-def resources(manifest: PlanManifest) -> List[Tuple[str, str]]:
-    """(address, action) for each changed resource, in manifest order."""
+def resources(manifest: PlanManifest) -> List[Tuple[str, str, Optional[str]]]:
+    """(address, action, moved from) for each changed resource, in manifest order."""
     if manifest.changes is None:
         return []
     return [
-        (rc.address, action_of(rc.actions, rc.importing))
+        (
+            rc.address,
+            action_of(rc.actions, rc.importing, bool(rc.moved_from)),
+            rc.moved_from,
+        )
         for rc in manifest.changes.resources
     ]
 
@@ -81,7 +88,10 @@ def project(session: Session, store: str, deployment: str, manifest: PlanManifes
                 deployment=deployment,
                 address=address[:1024],
                 action=action,
+                moved_from=moved_from[:1024] if moved_from else None,
             )
-            for position, (address, action) in enumerate(resources(manifest))
+            for position, (address, action, moved_from) in enumerate(
+                resources(manifest)
+            )
         )
     return row

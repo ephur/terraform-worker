@@ -25,7 +25,7 @@ MAX_TEXT = 2000
 # a list diff past this many element comparisons shows removed and added
 MAX_MATCH = 250_000
 # order of the action groups, as on the plan summary
-ACTIONS = ("replace", "delete", "forget", "update", "create", "import", "read")
+ACTIONS = ("replace", "delete", "forget", "update", "create", "import", "read", "move")
 REASONS = {
     "replace_because_tainted": "tainted",
     "replace_because_cannot_update": "can't update in place",
@@ -72,6 +72,7 @@ class Change:
     lines: List[Line] = field(default_factory=list)
     hidden: int = 0
     cut: bool = False
+    moved_from: Optional[str] = None
 
 
 @dataclass
@@ -90,12 +91,16 @@ class FullPlan:
         ]
 
 
-def action_of(actions: List[str], importing: bool = False) -> Optional[str]:
+def action_of(
+    actions: List[str], importing: bool = False, moved: bool = False
+) -> Optional[str]:
     if sorted(actions) in (["create", "delete"], ["create", "forget"]):
         return "replace"
     if actions in (["create"], ["delete"], ["update"], ["read"], ["forget"]):
         return actions[0]
-    return "import" if importing else None
+    if importing:
+        return "import"
+    return "move" if moved and actions == ["no-op"] else None
 
 
 def build(
@@ -110,22 +115,27 @@ def build(
     for rc in _dicts(plan.get("resource_changes")):
         change = rc.get("change") if isinstance(rc.get("change"), dict) else {}
         actions = _strings(change.get("actions"))
-        action = action_of(actions, isinstance(change.get("importing"), dict))
+        address = rc.get("address") if isinstance(rc.get("address"), str) else "?"
+        moved = rc.get("previous_address")
+        moved = moved if isinstance(moved, str) and moved not in ("", address) else None
+        importing = isinstance(change.get("importing"), dict)
+        action = action_of(actions, importing, moved is not None)
         if action is None or rc.get("mode") == "data" and action != "read":
             continue
-        found.append((action, actions, change, rc))
+        found.append((action, actions, change, rc, address, moved))
     found.sort(key=lambda f: ACTIONS.index(f[0]))
     keep = found if limit is None else found[:limit]
     resources = []
-    for action, actions, change, rc in keep:
-        address = rc.get("address") if isinstance(rc.get("address"), str) else "?"
+    for action, actions, change, rc, address, moved in keep:
         result = _change(address, action, actions, change, all_attributes, False)
         reason = rc.get("action_reason")
         if isinstance(reason, str) and reason:
             result.why += f" · {REASONS.get(reason, reason)}"
-        moved = rc.get("previous_address")
-        if isinstance(moved, str) and moved and moved != address:
+        if action == "move":
+            result.why = f"moved from {moved} · no changes"
+        elif moved:
             result.why += f" · moved from {moved}"
+        result.moved_from = moved
         resources.append(result)
     outputs = []
     changes = plan.get("output_changes")
@@ -165,7 +175,7 @@ def _change(address, action, actions, change, all_attributes, output) -> Change:
     try:
         if output:
             renderer.node("= ", before, after, has, change, (), 0)
-        elif action != "import":
+        elif action not in ("import", "move"):
             counts = renderer.block(before, after, has, change, (), 0)
             result.hidden = counts[State.SAME]
             if action in ("update", "replace"):
