@@ -1,4 +1,4 @@
-"""Writes that tag objects for bucket lifecycle rules."""
+"""Write S3 objects with the tags that bucket lifecycle rules match."""
 
 import threading
 from typing import Any, Dict, Optional, Set
