@@ -1,35 +1,35 @@
-"""Move a bucket's terraform-worker objects to the `_tfworker` live/history layout.
+"""Move a bucket's terraform-worker history to the `_tfworker` live/history layout.
 
 Usage:
     migrate_bucket_layout.py --bucket BUCKET --prefix PREFIX [--prefix ...]
         [--dry-run] [--keep-old] [--delete-orphans] [--profile P] [--region R]
 
 PREFIX is a deployment's rendered `--backend-prefix`, as the worker writes it;
-deployments nested below it are left alone. Run this with the terraform-worker
-release it ships with installed, after stopping every worker run against those
-prefixes: a prefix holding a terraform lock or a worker lease is refused (runs
-locking with DynamoDB leave no such object). It copies, under
-`<prefix>/_tfworker/`:
+deployments nested below it are left alone. Run it with the terraform-worker
+release it ships with installed.
+
+Workers of that release still read pending plans that 2.x workers saved at the
+old keys, so saved plans and their slots are left where they are: they are
+applied, superseded or expire, and the worker removes their old keys. This
+script moves what no longer changes, under `<prefix>/_tfworker/`:
 
 - run records, `runs/YYYY/MM/DD/<id>.json`, to `history/YYYY/MM/runs/`
-- status snapshots, `status/<definition>.json`, to `live/status/`
-- plan records, `plans/<definition>/<plan_id>.json`, to
-  `history/YYYY/MM/plans/<definition>/<plan_id>/manifest.json`
+- status snapshots, `status/<definition>.json`, merged into `live/status/`
+  event by event, the newer of each kept
+- records of finished plans, `plans/<definition>/<plan_id>.json`, to
+  `history/YYYY/MM/plans/<definition>/<plan_id>/manifest.json`, deleting their
+  `pending/` index entries
 
-and moves each pending saved plan, `<prefix>/[<run_id>/]<definition>/`
-`terraform.tfplan` with its `terraform.tfplan.manifest.json` slot,
-`terraform.log` and `pending/` index entry, to `live/plans/`, `live/slots/`,
-its history folder and `live/pending/`, rewriting its record's `plan_key`.
-Objects are tagged as the worker tags them. Files of plans that are no longer
-pending are deleted. Anything it can't place is listed and left. A
-`terraform.tfplan` without a slot, saved by a worker older than 2.0, is listed,
-and deleted only with --delete-orphans.
+Records of plans still pending or applying are listed and left. A
+`terraform.tfplan` without a slot pointer, saved by a worker older than 2.0, is
+listed, and deleted only with --delete-orphans; a 2.x worker would apply it
+without the apply gate.
 
-Every object written is checked before any old key is deleted, and an object
-already at its new key is kept, so the script can be run again. --dry-run lists
-what would change, and --keep-old leaves the old keys. Afterwards, run
-`tfworker-console reconcile --rebuild` against every console that reads the
-bucket.
+Every copy is checked before any old key is deleted, and status snapshots are
+written and deleted conditionally, so the script can run while workers run, and
+again later for what 2.x workers wrote since. --dry-run lists what would change, and
+--keep-old leaves the old keys. Afterwards, run `tfworker-console reconcile
+--rebuild` against every console that reads the bucket.
 """
 
 import argparse
@@ -37,20 +37,51 @@ import json
 import re
 import sys
 from datetime import datetime
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple, get_args
 
 import boto3
 import botocore.exceptions
 
-from tfworker.report import layout
+from tfworker.report import DefinitionStatus, layout
+from tfworker.report.plans import TRANSITIONS, PlanStatus
 
 PLAN = "terraform.tfplan"
 POINTER = "terraform.tfplan.manifest.json"
-LOG = "terraform.log"
 OLD_RUN = re.compile(r"^runs/(\d{4})/(\d{2})/\d{2}/([^/]+)\.json$")
 OLD_STATUS = re.compile(r"^status/([^/]+)\.json$")
 OLD_RECORD = re.compile(r"^plans/([^/]+)/([^/]+)\.json$")
 OLD_PENDING = re.compile(r"^pending/([^/]+)/([^/]+)$")
+EVENTS = ("last_plan", "last_apply", "last_failure", "pending_plan")
+
+
+def finished(status) -> bool:
+    """Whether a plan record's status can no longer change."""
+    return status in get_args(PlanStatus) and status not in TRANSITIONS
+
+
+def merge(old: DefinitionStatus, live: Optional[DefinitionStatus]) -> DefinitionStatus:
+    """Both snapshots' events, the newer of each kept, as the worker merges them."""
+    if live is None:
+        return old
+    merged = live.model_copy(deep=True)
+    for field in EVENTS:
+        event = getattr(old, field)
+        current = getattr(merged, field)
+        if event is not None and (current is None or event.at > current.at):
+            setattr(merged, field, event)
+    pending, applied = merged.pending_plan, merged.last_apply
+    if (
+        pending is not None
+        and applied is not None
+        and applied.status == "succeeded"
+        and applied.at >= pending.at
+    ):
+        merged.pending_plan = None
+    if old.updated_at > live.updated_at:
+        merged.updated_at = old.updated_at
+        merged.updated_by_run = old.updated_by_run
+        merged.state = old.state
+    return merged
 
 
 class Refused(Exception):
@@ -87,14 +118,15 @@ class Migration:
         self.written: Dict[str, int] = {}
         self.old: Dict[str, None] = {}
         self.orphans: Dict[str, None] = {}
+        # merged status snapshots, deleted only if unchanged since read
+        self.statuses: Dict[str, str] = {}
         self.tag_denied = False
 
     def run(self) -> None:
         self.objects = self._list()
-        self._check_runs()
-        records: Dict[str, Tuple[str, str]] = {}
-        pending: List[Tuple[str, str, str]] = []
-        plans: Dict[str, Dict[str, str]] = {}
+        finished: Dict[str, str] = {}
+        pending: List[Tuple[str, str]] = []
+        slots: Dict[str, Dict[str, str]] = {}
         for key in self.objects:
             if key.startswith(self.root):
                 rel = key[len(self.root) :]
@@ -106,143 +138,113 @@ class Migration:
                     )
                     self._copy(key, self._key(path), "history")
                 elif m := OLD_STATUS.match(rel):
-                    self._copy(key, self._key(layout.status(m[1])), "")
+                    self._status(key, self._key(layout.status(m[1])))
                 elif m := OLD_RECORD.match(rel):
-                    records[key] = (m[1], m[2])
+                    record = self._record(key, m[1], m[2])
+                    if record:
+                        finished[f"{m[1]}/{m[2]}"] = record
                 elif m := OLD_PENDING.match(rel):
-                    pending.append((m[1], m[2], key))
+                    pending.append((f"{m[1]}/{m[2]}", key))
                 else:
                     self._leave(key, "not a key this script moves")
                 continue
             folder, _, name = key.rpartition("/")
-            if name in (PLAN, POINTER, LOG):
-                plans.setdefault(folder, {})[name] = key
-
-        manifests = {key: self._manifest(key, *ids) for key, ids in records.items()}
-        moved = self._plans(plans, records, manifests)
-        for key, (definition, plan_id) in sorted(records.items()):
-            found = manifests[key]
-            if found is None:
-                continue
-            self._record(key, found[0], moved.get(key))
-            manifest = found[1]
-            if key not in moved and manifest.get("status") == "pending":
-                if manifest.get("storage") == "backend":
-                    self.out(f"note {key}: pending plan with no slot to move")
-        for definition, plan_id, key in pending:
-            record = self.root + f"plans/{definition}/{plan_id}.json"
-            if record in moved:
-                body = manifests[record][0].encode()
-                entry = self._key(layout.pending(definition) + plan_id)
-                self._write(entry, body, "plan", "text/plain")
-            if record in moved or manifests.get(record) is not None:
+            if name in (PLAN, POINTER):
+                slots.setdefault(folder, {})[name] = key
+        for plan, key in pending:
+            if plan in finished:
                 self.old[key] = None
-            else:
-                self._leave(key, "its plan record could not be read")
-
+        for found in slots.values():
+            if POINTER not in found:
+                self.orphans[found[PLAN]] = None
         self._verify()
-        self._check_runs()
         self._delete()
 
-    def _check_runs(self) -> None:
-        keys = self._list() if self.written else self.objects
-        held = [k for k in keys if k.endswith(".tflock") or ".tfworker-lease" in k]
-        if held:
-            raise Refused(
-                f"{self.prefix} has locks or leases held, stop its runs first: "
-                + ", ".join(held)
-            )
-
-    def _manifest(
-        self, key: str, definition: str, plan_id: str
-    ) -> Optional[Tuple[str, dict]]:
-        """The record's new key and its current content, new copy first."""
+    def _record(self, key: str, definition: str, plan_id: str) -> Optional[str]:
+        """Copy a finished plan's record to the history; return its new key."""
         try:
-            old = self._json(key)
-            if not isinstance(old, dict):
-                raise ValueError("not a JSON object")
-            month = history_month(plan_id, "")
-            if not month:
-                created = old.get("created_at") or ""
-                when = (
-                    datetime.fromisoformat(created)
-                    if created
-                    else self.objects[key]["LastModified"]
-                )
-                month = when.strftime("%Y/%m")
-            dest = self._key(
-                f"{layout.HISTORY}/{month}/plans/{definition}/{plan_id}/manifest.json"
-            )
-            current = self._json(dest) if dest in self.objects else old
-            if not isinstance(current, dict):
+            manifest = self._json(key)
+            if not isinstance(manifest, dict):
                 raise ValueError("not a JSON object")
         except ValueError as e:
             self._leave(key, f"unreadable plan record: {e}")
             return None
-        return dest, current
+        if not finished(manifest.get("status")):
+            why = f"plan is {manifest.get('status')}; workers read it in place"
+            self._leave(key, why)
+            return None
+        month = history_month(plan_id, "")
+        if not month:
+            created = manifest.get("created_at") or ""
+            when = (
+                datetime.fromisoformat(created)
+                if created
+                else self.objects[key]["LastModified"]
+            )
+            month = when.strftime("%Y/%m")
+        dest = self._key(
+            f"{layout.HISTORY}/{month}/plans/{definition}/{plan_id}/manifest.json"
+        )
+        self._copy(key, dest, "history")
+        return dest
 
-    def _plans(
-        self,
-        plans: Dict[str, Dict[str, str]],
-        records: Dict[str, Tuple[str, str]],
-        manifests: Dict[str, Optional[Tuple[str, dict]]],
-    ) -> Dict[str, str]:
-        """Move each pending saved plan; return the new plan key by record key."""
-        moved: Dict[str, str] = {}
-        for folder, found in sorted(plans.items()):
-            pointer = found.get(POINTER)
-            if pointer is None:
-                if PLAN in found:
-                    self.orphans.update(dict.fromkeys(found.values()))
-                else:
-                    self._leave(found[LOG], "not a key this script moves")
-                continue
-            record = self._read(pointer).decode().strip()
-            rel = folder[len(self.prefix) + 1 :]
-            if record not in records:
-                for key in found.values():
-                    self._leave(key, "its slot names no plan record of this prefix")
-                continue
-            definition, plan_id = records[record]
-            if manifests[record] is None or (
-                rel != definition and not rel.endswith("/" + definition)
-            ):
-                for key in found.values():
-                    self._leave(key, "not a key this script moves")
-                continue
-            dest, manifest = manifests[record]
-            plan_key = self._key(layout.plan_file(definition, plan_id))
-            if (
-                manifest.get("status") != "pending"
-                or manifest.get("storage") != "backend"
-            ):
-                self.old.update(dict.fromkeys(found.values()))
-                continue
-            if PLAN not in found and plan_key not in self.objects:
-                for key in found.values():
-                    self._leave(key, "slot of a pending plan whose file is missing")
-                continue
-            if PLAN in found:
-                self._copy(found[PLAN], plan_key, "plan")
-            if LOG in found:
-                log = dest.rpartition("/")[0] + "/plan.log"
-                self._copy(found[LOG], log, "history")
-            run_id = rel[: -len(definition)].strip("/")
-            slot = self._key(layout.slot(definition, run_id or None))
-            self._write(slot, dest.encode(), "plan", "text/plain")
-            self.old[pointer] = None
-            moved[record] = plan_key
-        return moved
-
-    def _record(self, key: str, dest: str, plan_key: Optional[str]) -> None:
-        if plan_key is None:
-            self._copy(key, dest, "history")
+    def _status(self, key: str, dest: str) -> None:
+        """
+        Merge a status snapshot into the live one, event by event, then delete
+        it. Both writes are conditional, so a snapshot a worker rewrote
+        meanwhile is kept for the next run of the script.
+        """
+        try:
+            old, old_tag = self._snapshot(key)
+            live, live_tag = self._snapshot(dest)
+        except ValueError as e:
+            self._leave(key, f"unreadable status snapshot: {e}")
             return
-        manifest = self._json(key)
-        manifest["plan_key"] = plan_key
-        body = json.dumps(manifest, indent=2, sort_keys=True).encode()
-        self._write(dest, body, "history", "application/json")
-        self.old[key] = None
+        if old is None:
+            return
+        merged = merge(old, live)
+        if merged == live:
+            self.out(f"kept {dest}: holds everything {key} does")
+        else:
+            self.out(f"merge {key} -> {dest}")
+            condition = {"IfMatch": live_tag} if live else {"IfNoneMatch": "*"}
+            if not self._conditional(
+                self.client.put_object,
+                key,
+                Bucket=self.bucket,
+                Key=dest,
+                Body=merged.model_dump_json(by_alias=True).encode(),
+                ContentType="application/json",
+                **condition,
+            ):
+                return
+        self.statuses[key] = old_tag
+
+    def _snapshot(self, key: str) -> Tuple[Optional[DefinitionStatus], Optional[str]]:
+        try:
+            obj = self.client.get_object(Bucket=self.bucket, Key=key)
+        except botocore.exceptions.ClientError as e:
+            if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey"):
+                return None, None
+            raise
+        body = obj["Body"].read()
+        return DefinitionStatus.model_validate_json(body), obj["ETag"]
+
+    def _conditional(self, call, key: str, **kwargs) -> bool:
+        """Make a conditional write or delete; False when `key` changed meanwhile."""
+        if self.dry_run:
+            return True
+        try:
+            call(**kwargs)
+            return True
+        except botocore.exceptions.ClientError as e:
+            if e.response.get("Error", {}).get("Code") not in (
+                "PreconditionFailed",
+                "ConditionalRequestConflict",
+            ):
+                raise
+        self.out(f"left {key}: changed meanwhile; run the script again")
+        return False
 
     def _leave(self, key: str, why: str) -> None:
         self.out(f"left {key}: {why}")
@@ -295,17 +297,6 @@ class Migration:
         args = dict(Bucket=self.bucket, Key=dest, CopySource=source)
         self._tagged(self.client.copy_object, args, tag, TaggingDirective="REPLACE")
 
-    def _write(self, dest: str, body: bytes, tag: str, content_type: str) -> None:
-        if dest in self.objects:
-            self.out(f"kept {dest}: already there")
-            return
-        self.out(f"write {dest}")
-        self.written[dest] = len(body)
-        if self.dry_run:
-            return
-        args = dict(Bucket=self.bucket, Key=dest, Body=body, ContentType=content_type)
-        self._tagged(self.client.put_object, args, tag)
-
     def _tagged(self, call, args: dict, tag: str, **tagged) -> None:
         if not tag:
             call(**args)
@@ -340,6 +331,13 @@ class Migration:
         gone = [] if self.keep_old else list(self.old)
         for key in gone:
             self.out(f"delete {key}")
+        for key, tag in self.statuses.items():
+            if self.keep_old:
+                break
+            self.out(f"delete {key}")
+            self._conditional(
+                self.client.delete_object, key, Bucket=self.bucket, Key=key, IfMatch=tag
+            )
         if self.delete_orphans:
             gone += list(self.orphans)
         if self.dry_run or not gone:
