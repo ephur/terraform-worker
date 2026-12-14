@@ -2,7 +2,7 @@ import gzip
 
 import pytest
 from test_actions import PLAN_1, manifest
-from test_full_plans import client, keep, world  # noqa: F401
+from test_full_plans import REF, client, keep, world  # noqa: F401
 from test_reconcile import aws  # noqa: F401
 from test_reconcile import engine  # noqa: F401
 from test_reconcile import sessions  # noqa: F401
@@ -173,6 +173,22 @@ def test_a_busy_console(page, world, monkeypatch):  # noqa: F811
         for _ in range(fullplans.READERS):
             reader._reading.release()
     assert 'class="rc"' in page.get(PAGE).text
+
+
+def test_off_never_waits_for_a_reader(page, world, monkeypatch):  # noqa: F811
+    keep(world, encode(PLAN))
+    monkeypatch.setattr(fullplans, "WAIT", 0)
+    reader = page.app.state.full_plans
+    monkeypatch.setattr(reader, "setting", lambda store, deployment: (False, None))
+    for _ in range(fullplans.READERS):
+        reader._reading.acquire()
+    try:
+        response = page.get(PAGE)
+        assert "the console is busy" not in response.text
+        assert reader.download(REF, gzipped=True) == ("off", None)
+    finally:
+        for _ in range(fullplans.READERS):
+            reader._reading.release()
 
 
 def test_another_group_never_reads_the_store(page, world):  # noqa: F811

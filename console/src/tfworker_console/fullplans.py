@@ -132,6 +132,8 @@ class FullPlans:
         body is not read.
         """
         on, source = self.setting(plan.store, plan.deployment)
+        if not on:
+            return FullPlanView(on=False, source=source, state="off")
         if not render:
             state, _, written = self.body(plan, read=False)
             return FullPlanView(on=on, source=source, state=state, written_at=written)
@@ -160,6 +162,8 @@ class FullPlans:
         The plan's JSON to send, gzipped as kept or unpacked. Either way it is
         unpacked first, within `max_json_size`, so only a sound body is sent.
         """
+        if not self.setting(plan.store, plan.deployment)[0]:
+            return "off", None
         if not self._reading.acquire(timeout=WAIT):
             return "busy", None
         try:
