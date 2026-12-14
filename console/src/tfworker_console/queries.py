@@ -341,6 +341,34 @@ class RunView(BaseModel):
     definitions: List[str]
 
 
+RunOutcome = Literal[
+    "failed",
+    "applied",
+    "destroyed",
+    "changes",
+    "no_changes",
+    "skipped",
+    "succeeded",
+    "unknown",
+]
+
+
+class DefinitionRunView(RunView):
+    """A run as one definition saw it."""
+
+    outcome: RunOutcome
+    # the plan's counts; None when the record has no change summary
+    add: Optional[int] = None
+    change: Optional[int] = None
+    destroy: Optional[int] = None
+    imports: Optional[int] = None
+    outputs: Optional[int] = None
+    # the first failed phase's reason
+    reason: Optional[str] = None
+    # the plan this record saved for the definition
+    plan_id: Optional[str] = None
+
+
 PlanDetail.model_rebuild()
 
 
@@ -354,7 +382,7 @@ class DefinitionDeployment(BaseModel):
     # the riskiest changes of the newest pending plan
     preview: List[ResourceChangeView] = []
     lock: Optional[LockView] = None
-    recent_runs: List[RunView]
+    recent_runs: List[DefinitionRunView]
 
 
 class DefinitionView(BaseModel):
@@ -1357,6 +1385,68 @@ def _run_view(row: db.Run, scope: Scope) -> RunView:
     )
 
 
+def _outcome(item: Optional[dict]) -> RunOutcome:
+    """How a run went for one definition, from its part of the run record."""
+    if item is None:
+        return "unknown"
+    statuses = {
+        action: phase.get("status")
+        for action, phase in (item.get("phases") or {}).items()
+        if isinstance(phase, dict)
+    }
+    if "failed" in statuses.values():
+        return "failed"
+    if statuses.get("destroy") == "succeeded":
+        return "destroyed"
+    if statuses.get("apply") == "succeeded":
+        return "applied"
+    changes = item.get("changes")
+    if statuses.get("plan") == "succeeded" and isinstance(changes, dict):
+        counted = ("add", "change", "destroy", "import", "output_changes")
+        return "changes" if any(changes.get(k) for k in counted) else "no_changes"
+    beyond_init = {a: s for a, s in statuses.items() if a != "init"}
+    if beyond_init and set(beyond_init.values()) == {"skipped"}:
+        return "skipped"
+    return "succeeded"
+
+
+def _definition_run(
+    row: db.Run, name: str, scope: Scope, plan_id: Optional[str]
+) -> DefinitionRunView:
+    item = next(
+        (
+            d
+            for d in row.body.get("definitions", [])
+            if isinstance(d, dict) and d.get("definition") == name
+        ),
+        None,
+    )
+    changes = (item or {}).get("changes")
+    counts = (
+        {
+            "add": changes.get("add") or 0,
+            "change": changes.get("change") or 0,
+            "destroy": changes.get("destroy") or 0,
+            "imports": changes.get("import") or 0,
+            "outputs": changes.get("output_changes") or 0,
+        }
+        if isinstance(changes, dict)
+        else {}
+    )
+    failed = [
+        phase
+        for phase in ((item or {}).get("phases") or {}).values()
+        if isinstance(phase, dict) and phase.get("status") == "failed"
+    ]
+    return DefinitionRunView(
+        **_run_view(row, scope).model_dump(),
+        outcome=_outcome(item),
+        **counts,
+        reason=failed[0].get("reason") if failed else None,
+        plan_id=plan_id,
+    )
+
+
 def runs(
     session: Session,
     scope: Scope,
@@ -1536,8 +1626,10 @@ def definition(
             )
             .limit(recent)
         )
+        rows = db.by_key(session, db.Run, recent_keys)
+        saved = _saved_plans(session, health, name, rows)
         runs = [
-            _run_view(row, scope) for row in db.by_key(session, db.Run, recent_keys)
+            _definition_run(row, name, scope, saved.get(row.record_id)) for row in rows
         ]
         deployments_.append(
             DefinitionDeployment(
@@ -1551,6 +1643,36 @@ def definition(
             )
         )
     return DefinitionView(definition=name, deployments=deployments_)
+
+
+def _saved_plans(
+    session: Session, health: "DefinitionHealth", name: str, runs: List[db.Run]
+) -> Dict[str, str]:
+    """
+    The newest plan each run record saved for the definition, by record id.
+
+    A plan job, its apply job and retries can share a run id, so a plan
+    belongs to the record with its run id that was running when it was made.
+    """
+    if not runs:
+        return {}
+    rows = session.execute(
+        select(db.Plan.run_id, db.Plan.plan_id, db.Plan.created_at)
+        .where(
+            db.Plan.store == health.store,
+            db.Plan.deployment == health.deployment,
+            db.Plan.definition == name,
+            db.Plan.run_id.in_({run.run_id for run in runs}),
+        )
+        .order_by(db.Plan.created_at, db.Plan.plan_id)
+    ).all()
+    saved: Dict[str, str] = {}
+    for run in runs:
+        end = run.finished_at or run.started_at
+        for run_id, plan_id, created in rows:
+            if run_id == run.run_id and run.started_at <= created <= end:
+                saved[run.record_id] = plan_id
+    return saved
 
 
 def timeline(
