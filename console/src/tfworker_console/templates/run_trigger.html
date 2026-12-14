@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% from "_event.html" import changes %}
 {% block title %}{{ label }} all · run {{ run.run_id }} · tfworker console{% endblock %}
-{% block content %}<script src="/static/sort.js" defer></script>{% set base = '/runs/' ~ (run.run_id | urlencode) %}{% set n = bulk.rows | length %}
+{% block content %}<script type="module" src="/static/sort.js"></script><script type="module" src="/static/columns.js"></script>{% set base = '/runs/' ~ (run.run_id | urlencode) %}{% set n = bulk.rows | length %}
 <div class="page-head"><div><nav class="crumbs" aria-label="Breadcrumb"><a href="{{ link('/runs') }}">Runs</a> / <a class="mono" href="{{ link(base) }}">{{ run.run_id }}</a> / {{ label | lower }} all</nav></div></div>
 <section class="card confirm wide" aria-labelledby="confirm-title">
   {% if action == 'apply' %}

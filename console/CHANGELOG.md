@@ -6,6 +6,10 @@
 ## Bug fixes
 - Every line the console writes on stderr is one JSON record with JSON logs (#401). The reconcile summary used to span a dozen lines per store, which log collectors such as Datadog split into separate unparsed entries. `db upgrade` logs its result instead of printing it, and a usage error, top-level options included, is one `ERROR` record (exit status 2) instead of click's multi-line text. Text logs keep click's, and a group run without a command still shows its help.
 - SSO sign-in works with providers that enforce one client authentication method, such as Okta (#394). With a client secret, the token request sent the client id in the form body as well as in HTTP Basic auth, and Okta refused every sign-in with `invalid_request` ("Cannot supply multiple client credentials"). The client id now goes in the body only for a public client. A refused token request logs the provider's `error` and `error_description`, which the sign-in page still leaves out.
+- A definition's **Recent runs** chips show how each run went for that definition, not for the whole run (#396). A chip was red when any definition in the run failed, while the definition's own plan had succeeded. Chips now mark no changes (✓), changes (●), applied (▲), destroyed (▼), failed (✕) or skipped (–), and their tooltip and accessible name give the counts, the failure reason and the run id. A chip opens the plan that run record saved for the definition, or the run's page, instead of the run record's JSON. `GET /api/v1/definitions/{name}` adds `outcome`, `add`, `change`, `destroy`, `imports`, `outputs` (null when the record has no change summary), `reason` and `plan_id` to each recent run.
+
+## Features and changes
+- An unquoted date or timestamp in a trigger message template (YAML reads `2026-12-05` as a date) is sent as its ISO 8601 string, such as `"2026-12-05"` or `"2026-12-05T10:30:00+00:00"`, instead of being refused with "quote dates and times" (#386). A timestamp without a zone is sent without an offset.
 
 # 1.1.0 (2026-12-07)
 

@@ -123,7 +123,7 @@ _ONE_EXPRESSION = re.compile(
 )
 
 
-class _Missing(Undefined):
+class _UndefinedOmits(Undefined):
     """Undefined that stops a render instead of printing nothing."""
 
     def __str__(self) -> str:
@@ -135,10 +135,10 @@ class _Missing(Undefined):
         return iter(())  # pragma: no cover
 
 
-_ENV = SandboxedEnvironment(undefined=_Missing, autoescape=False)
+_ENV = SandboxedEnvironment(undefined=_UndefinedOmits, autoescape=False)
 
 
-class _Omit(Exception):
+class _OmitValue(Exception):
     """A value that renders to nothing is left out of the message."""
 
 
@@ -184,7 +184,7 @@ class TriggerSpec(BaseModel):
                 json.dumps(render(self.message, SAMPLE_CONTEXT), allow_nan=False)
             if self.message_group_id:
                 render_value(self.message_group_id, SAMPLE_CONTEXT)
-        except _Omit:
+        except _OmitValue:
             pass
         except (TemplateError, ValueError) as e:
             raise ValueError(str(e)) from None
@@ -236,9 +236,9 @@ def merge(base: Any, override: Any) -> Any:
     return out
 
 
-def _drop_nones(value: Any) -> Any:
+def _without_null_settings(value: Any) -> Any:
     if isinstance(value, Mapping):
-        return {k: _drop_nones(v) for k, v in value.items() if v is not None}
+        return {k: _without_null_settings(v) for k, v in value.items() if v is not None}
     return value
 
 
@@ -247,7 +247,7 @@ def build(
 ) -> TriggerConfig:
     """Merge a store's trigger over the global one and validate the result."""
     merged = merge(global_trigger or {}, store_trigger or {})
-    return TriggerConfig.model_validate(_drop_nones(merged))
+    return TriggerConfig.model_validate(_without_null_settings(merged))
 
 
 def _jsonable(value: Any) -> Any:
@@ -258,7 +258,7 @@ def _jsonable(value: Any) -> Any:
 
 
 def render_value(value: Any, context: Mapping[str, Any]) -> Any:
-    """Render one template value; raises _Omit when it renders to nothing."""
+    """Render one template value; raises _OmitValue when it renders to nothing."""
     if isinstance(value, Mapping):
         return render(value, context)
     if isinstance(value, list):
@@ -266,11 +266,11 @@ def render_value(value: Any, context: Mapping[str, Any]) -> Any:
         for item in value:
             try:
                 out.append(render_value(item, context))
-            except _Omit:
+            except _OmitValue:
                 continue
         return out
     if isinstance(value, (datetime.date, datetime.time)):
-        raise TemplateError(f"{value!r} is not JSON; quote dates and times")
+        return value.isoformat()
     if not isinstance(value, str):
         return _jsonable(value)
     names = _strict(context)
@@ -281,13 +281,13 @@ def render_value(value: Any, context: Mapping[str, Any]) -> Any:
                 **names
             )
             if result is None or isinstance(result, Undefined):
-                raise _Omit()
+                raise _OmitValue()
             return _jsonable(result)
         rendered = _ENV.from_string(value).render(**names)
-    except _Omit:
+    except _OmitValue:
         raise
     except UndefinedError:
-        raise _Omit() from None
+        raise _OmitValue() from None
     except TemplateSyntaxError as e:
         raise TemplateError(f"{value!r}: {e.message}") from None
     except Exception as e:
@@ -301,14 +301,16 @@ def render(template: Mapping[str, Any], context: Mapping[str, Any]) -> Dict[str,
     for key, value in template.items():
         try:
             out[str(key)] = render_value(value, context)
-        except _Omit:
+        except _OmitValue:
             continue
     return out
 
 
 def _strict(context: Mapping[str, Any]) -> Dict[str, Any]:
     """The context with None values as undefined, so they leave their value out."""
-    return {k: (_Missing(name=k) if v is None else v) for k, v in context.items()}
+    return {
+        k: (_UndefinedOmits(name=k) if v is None else v) for k, v in context.items()
+    }
 
 
 @dataclass
@@ -333,7 +335,7 @@ def render_message(
     if spec.message_group_id:
         try:
             group = render_value(spec.message_group_id, context)
-        except _Omit:
+        except _OmitValue:
             raise TemplateError("message_group_id rendered to nothing") from None
         group_id = str(group)
     dedup_id = f"apply-{context['plan_id']}"[:128] if action == "apply" else None

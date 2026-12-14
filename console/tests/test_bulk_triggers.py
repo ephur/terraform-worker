@@ -197,7 +197,9 @@ class TestScreens:
         assert "Apply 2 plans for the plans the list matches?" in confirm
         assert '<span class="mono">dns</span> in east: the plan is stale' in confirm
         assert 'action="/bulk/plans/apply"' in confirm
-        assert 'name="digest"' in confirm and "/static/sort.js" in confirm
+        assert 'name="digest"' in confirm
+        assert '<script type="module" src="/static/sort.js"></script>' in confirm
+        assert '<script type="module" src="/static/columns.js"></script>' in confirm
         empty = client.get("/bulk/plans/apply?outputs_only=true").text
         assert "Nothing these filters match" in empty
         replan = client.get("/bulk/plans/replan?status=all").text

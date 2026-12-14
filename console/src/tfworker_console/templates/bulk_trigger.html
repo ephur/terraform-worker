@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% set what = 'definitions Fleet matches' if source == 'fleet' else 'plans the list matches' %}
 {% block title %}{{ label }} all {{ what }} · tfworker console{% endblock %}
-{% block content %}<script src="/static/sort.js" defer></script>{% set n = bulk.rows | length %}{% set back_href = link(back, **args) %}
+{% block content %}<script type="module" src="/static/sort.js"></script><script type="module" src="/static/columns.js"></script>{% set n = bulk.rows | length %}{% set back_href = link(back, **args) %}
 <div class="page-head"><div><nav class="crumbs" aria-label="Breadcrumb"><a href="{{ back_href }}">{{ 'Fleet' if source == 'fleet' else 'Plans' }}</a> / {{ label | lower }} all matching</nav></div></div>
 <section class="card confirm wide" aria-labelledby="confirm-title">
   {% if action == 'apply' %}
