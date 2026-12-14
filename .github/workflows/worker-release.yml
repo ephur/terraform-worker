@@ -9,7 +9,8 @@ name: Worker release
 #     it is the newest final release in those lines (a pre-release is tagged
 #     only <version>)
 #   - a GitHub release with the wheel, the sdist and a pip constraints file
-#     pinning the dependency versions the release was tested with
+#     pinning the dependency versions the release was tested with, plus
+#     scripts/migrate_bucket_layout.py while the repository has it
 #
 # A pull request that changes this workflow, and a manual run (even one
 # started from a tag), do everything except log in, push and release, so the
@@ -119,6 +120,13 @@ jobs:
             --package terraform-worker \
             --output-file "extra/terraform-worker-${VERSION}-constraints.txt"
 
+      - name: Add the bucket migration script
+        run: |
+          set -euo pipefail
+          if [ -f scripts/migrate_bucket_layout.py ]; then
+            cp scripts/migrate_bucket_layout.py extra/
+          fi
+
       - name: Install the wheel with its constraints
         run: |
           set -euo pipefail
@@ -172,7 +180,7 @@ jobs:
       IMAGE: ghcr.io/${{ needs.version.outputs.owner }}/terraform-worker
       VERSION: ${{ needs.version.outputs.version }}
       IMAGE_TAGS: ${{ needs.version.outputs.image-tags }}
-      # the release attaches only the Python packages and constraints
+      # the release attaches only the Python packages, constraints and scripts
       DOCKER_BUILD_RECORD_UPLOAD: false
     steps:
       - uses: actions/checkout@v4
@@ -286,6 +294,9 @@ jobs:
 
           See CHANGELOG.md for the changes.
           NOTES
+          if [ -f dist/migrate_bucket_layout.py ]; then
+            printf '\n%s\n' "\`migrate_bucket_layout.py\` moves a bucket's existing objects to this release's layout; see \"Moving an existing bucket\" in docs/reporting.md." >> notes.md
+          fi
           args=(--title "Worker ${VERSION}" --notes-file notes.md --verify-tag)
           # generated notes start at the previous worker release (a final
           # release skips the pre-releases before it)
