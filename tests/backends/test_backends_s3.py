@@ -297,7 +297,7 @@ class TestS3BackendRemotes:
             # none of these are remotes
             "prefix/removed/terraform.tfstate",
             "prefix/def2/terraform.tfplan",
-            "prefix/_tfworker/runs/2026/11/27/run.json",
+            "prefix/_tfworker/history/2026/11/runs/run.json",
             "prefix-other/def4/terraform.tfstate",
         )
         backend = S3Backend(mock_authenticators, "test-deployment")
