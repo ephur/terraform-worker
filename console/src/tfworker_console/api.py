@@ -1,16 +1,18 @@
 """The JSON API, served under /api/v1 (see /docs for OpenAPI)."""
 
+import re
 from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Callable, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from . import queries, triggers
 from .actions import ActionError, Actions, BatchCheck
 from .auth import Principal
+from .fullplans import PlanAt
 from .queries import Scope
 from .security import require_admin, require_operator, require_viewer
 
@@ -221,6 +223,65 @@ def plan(
     if view is None:
         raise HTTPException(404, f"no plan {plan_id} in {plan_store}")
     return view
+
+
+def _file_name(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name)
+
+
+def _accepts_gzip(header: str) -> bool:
+    for part in header.split(","):
+        token, _, params = part.partition(";")
+        if token.strip().lower() != "gzip":
+            continue
+        for param in params.split(";"):
+            name, _, value = param.strip().partition("=")
+            if name.strip().lower() == "q":
+                try:
+                    return float(value) > 0
+                except ValueError:
+                    return False
+        return True
+    return False
+
+
+@router.get(
+    "/plans/{plan_store}/{plan_id}/json",
+    responses={200: {"content": {"application/json": {}}}},
+)
+def plan_json(
+    plan_store: str,
+    plan_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+    scope: Scope = Depends(get_scope),
+):
+    """
+    A plan's JSON as the worker keeps it in the store, with sensitive values
+    removed by the worker; only where the plan's group or store shows full
+    plans.
+    """
+    row = queries.plan_row(session, scope, plan_store, plan_id)
+    if row is None:
+        raise HTTPException(404, f"no plan {plan_id} in {plan_store}")
+    reader = request.app.state.full_plans
+    gzipped = _accepts_gzip(request.headers.get("accept-encoding", ""))
+    at = PlanAt(row.store, row.deployment, row.definition, row.plan_id)
+    state, body = reader.download(at, gzipped) if reader else ("off", None)
+    if state == "too_large":
+        raise HTTPException(413, f"the plan JSON of {plan_id} is over its size limit")
+    if state == "unreadable":
+        raise HTTPException(502, f"the plan JSON of {plan_id} can't be read")
+    if body is None:
+        raise HTTPException(404, f"no full plan for {plan_id} in {plan_store}")
+    headers = {
+        "Content-Disposition": f'attachment; filename="{_file_name(plan_id)}.json"',
+        "Cache-Control": "private, no-store",
+        "Vary": "Accept-Encoding",
+    }
+    if gzipped:
+        headers["Content-Encoding"] = "gzip"
+    return Response(body, media_type="application/json", headers=headers)
 
 
 @router.get("/locks", response_model=List[queries.LockView])
