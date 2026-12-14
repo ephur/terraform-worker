@@ -15,6 +15,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from abc import ABC, abstractmethod
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -34,6 +35,10 @@ from tfworker.util.s3_tagging import put_tagged, upload_tagged
 
 MANIFEST_SUFFIX = ".manifest.json"
 PLAN_NAME = "terraform.tfplan"
+# where workers before the live/history layout kept plan records and the
+# pending index, relative to `_tfworker/`; read until their plans are gone
+OLD_RECORDS = "plans/"
+OLD_PENDING = "pending/"
 CONFLICT_CODES = ("PreconditionFailed", "ConditionalRequestConflict", "412", "409")
 
 
@@ -199,6 +204,15 @@ class S3ManifestStore(ManifestStore):
     def slot_key(self, definition: str, run_id: Optional[str] = None) -> str:
         return self._key(layout.slot(definition, run_id))
 
+    def old_slot_key(self, definition: str, run_id: Optional[str] = None) -> str:
+        """The slot pointer workers before the live/history layout wrote."""
+        run = f"{run_id}/" if run_id else ""
+        return manifest_key(f"{self._prefix}/{run}{definition}/{PLAN_NAME}")
+
+    def is_old(self, key: str) -> bool:
+        """Whether `key` is a plan record in the layout before live/history."""
+        return key.startswith(self._key(OLD_RECORDS))
+
     def upload(self, path: Path, key: str) -> None:
         """Upload a file, tagged by where it goes."""
         upload_tagged(self._client, path, self._bucket, key, self._tagging(key))
@@ -269,21 +283,52 @@ class S3ManifestStore(ManifestStore):
         Delete a retired plan's file and any slot still pointing to it; its
         record and log stay in the history.
         """
+        if self.is_old(key):
+            self._retire_old(key, manifest)
+            return
+        self._delete(manifest.plan_key, "retired plan")
+        for run_id in dict.fromkeys((None, manifest.run_id)):
+            self.unpoint(self.slot_key(manifest.definition, run_id), key)
+
+    def _retire_old(self, key: str, manifest: PlanManifest) -> None:
+        self.clear_old_slot(manifest_key(manifest.plan_key), key)
+
+    def clear_old_slot(self, pointer: str, key: str) -> None:
+        """
+        Delete the plan file, log and pointer of the old-layout slot at
+        `pointer` if it still names `key`, or names nothing. Every plan of an
+        old slot shares one file key, so nothing is deleted while the slot
+        names another plan. The file goes first, since a 2.x worker applies a
+        file without a pointer without the apply gate.
+        """
         try:
-            self._client.delete_object(Bucket=self._bucket, Key=manifest.plan_key)
+            current = self.current(pointer)
+        except BackendError as e:
+            log.warn(f"unable to clear the old plan slot {pointer}: {e}")
+            return
+        if current not in (None, key):
+            return
+        folder = pointer[: -len(PLAN_NAME + MANIFEST_SUFFIX)]
+        self._delete(folder + PLAN_NAME, "retired plan")
+        self._delete(folder + "terraform.log", "retired plan log")
+        if current is not None:
+            self.unpoint(pointer, key)
+
+    def _delete(self, key: str, what: str) -> None:
+        try:
+            self._client.delete_object(Bucket=self._bucket, Key=key)
         except (
             botocore.exceptions.ClientError,
             botocore.exceptions.BotoCoreError,
         ) as e:
-            log.warn(f"unable to remove retired plan {manifest.plan_key}: {e}")
-        for run_id in dict.fromkeys((None, manifest.run_id)):
-            self.unpoint(self.slot_key(manifest.definition, run_id), key)
+            log.warn(f"unable to remove {what} {key}: {e}")
 
-    def _index_key(self, manifest: PlanManifest) -> str:
-        return self._key(layout.pending(manifest.definition) + manifest.plan_id)
+    def _index_key(self, key: str, manifest: PlanManifest) -> str:
+        index = OLD_PENDING if self.is_old(key) else layout.pending()
+        return self._key(f"{index}{manifest.definition}/{manifest.plan_id}")
 
     def _update_index(self, key: str, manifest: PlanManifest) -> None:
-        index = self._index_key(manifest)
+        index = self._index_key(key, manifest)
         try:
             if manifest.status == "pending" and manifest.storage == "backend":
                 self._put(index, Body=key.encode())
@@ -337,9 +382,13 @@ class S3ManifestStore(ManifestStore):
         is skipped, so one bad entry never hides the others. With `prune` off,
         nothing is deleted.
         """
-        index = self._key(layout.pending(definition))
+        within = f"{definition}/" if definition else ""
         keys = []
-        entries = [key for key, _ in self._list(index, "pending plans")]
+        entries = [
+            key
+            for index in (layout.pending(), OLD_PENDING)
+            for key, _ in self._list(self._key(index + within), "pending plans")
+        ]
         for entry in entries:
             try:
                 key = self._entry_key(entry, prune)
@@ -361,7 +410,8 @@ class S3ManifestStore(ManifestStore):
     ) -> List[Tuple[str, datetime]]:
         """
         The keys of every plan record, with when each was last written; only
-        those of the ``YYYY/MM`` `months` when given.
+        those of the ``YYYY/MM`` `months` when given. Records in the layout
+        before live/history are always included.
         """
         within = "plans/" + (f"{definition}/" if definition is not None else "")
         folders = (
@@ -369,11 +419,19 @@ class S3ManifestStore(ManifestStore):
             if months is None
             else [self._key(f"{layout.HISTORY}/{month}/") for month in months]
         )
-        return [
+        found = [
             (key, modified)
             for folder in folders
             for key, modified in self._list(folder + within, "plan records")
             if key.endswith("/manifest.json")
+        ]
+        old = self._key(OLD_RECORDS)
+        return found + [
+            (key, modified)
+            for key, modified in self._list(
+                old + within[len("plans/") :], "plan records"
+            )
+            if re.fullmatch(r"[^/]+/[^/]+\.json", key[len(old) :])
         ]
 
     def _months(self) -> List[str]:

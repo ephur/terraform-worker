@@ -2,7 +2,7 @@ import json
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -178,6 +178,52 @@ class S3Handler(BaseHandler):
             raise HandlerError(f"Error reading plan manifest: {e}")
         return _Slot(pointer, key, found[0] if found else None)
 
+    def _slots(self, name: str) -> List[_Slot]:
+        """
+        The slots that can hold this run's plan for `name`: the live/history
+        layout's, then the one workers before it wrote. An old slot that
+        can't be read counts as empty, and one naming a missing or finished
+        record is removed, so it is read once.
+        """
+        live = self._slot(self.slot_key(name))
+        run_id = self.app_state.root_options.run_id
+        pointer = self.store.old_slot_key(name, run_id)
+        try:
+            old = self._slot(pointer)
+        except HandlerError as e:
+            log.warn(f"unable to read the old plan slot {pointer}: {e}")
+            return [live, _Slot(pointer, None, None)]
+        if old.unreadable or (not old.empty and old.manifest.status != "pending"):
+            self.store.clear_old_slot(pointer, old.key)
+            old = _Slot(pointer, None, None)
+        return [live, old]
+
+    def _current(self, name: str) -> _Slot:
+        """
+        The slot holding the plan a run applies for `name`. When both layouts
+        hold a pending plan, the newer one is used and the other superseded.
+        """
+        slots = self._slots(name)
+        live = slots[0]
+        pending = [
+            s
+            for s in slots
+            if not s.empty and not s.unreadable and s.manifest.status == "pending"
+        ]
+        if live.unreadable or not pending:
+            return live
+        if not live.empty and live.manifest.status == "applying":
+            return live
+        newest = max(pending, key=lambda s: s.manifest.plan_id)
+        for slot in pending:
+            if slot is not newest:
+                self._retire(
+                    slot,
+                    "superseded",
+                    reason=f"replaced by the newer plan {newest.manifest.plan_id}",
+                )
+        return newest
+
     def _move(self, key: str, status: str, manifest=None, **kwargs):
         """Move a manifest, logging rather than failing when the store errors."""
         try:
@@ -257,11 +303,10 @@ class S3Handler(BaseHandler):
         if not self.is_ready():
             return False
 
-        pointer = self.slot_key(definition.name)
         try:
-            slot = self._slot(pointer)
+            slot = self._current(definition.name)
         except HandlerError as e:
-            log.warn(f"saved plan in {pointer} is not offered: {e}")
+            log.warn(f"saved plan of {definition.name} is not offered: {e}")
             return False
         if slot.empty:
             return False
@@ -321,8 +366,9 @@ class S3Handler(BaseHandler):
             # leave the superseded plan in place for a later apply to run.
             if planfile.exists():
                 planfile.unlink()
-            slot = self._slot(self.slot_key(definition.name))
-            if not slot.empty and not slot.unreadable:
+            for slot in self._slots(definition.name):
+                if slot.empty or slot.unreadable:
+                    continue
                 if self._retire(
                     slot,
                     "superseded",
@@ -354,7 +400,7 @@ class S3Handler(BaseHandler):
         statefile = f"{self.prefix}/{definition.name}/terraform.tfstate"
         planfile = Path(definition.plan_file)
 
-        slot = self._slot(self.slot_key(definition.name))
+        slot = self._current(definition.name)
         if slot.empty:
             log.debug(f"no saved plan in {slot.pointer}")
             return False
@@ -459,13 +505,13 @@ class S3Handler(BaseHandler):
         """Describe the plan about to be uploaded, superseding a pending one it replaces."""
         name = definition.name
         modules = plan_module_sources(definition, working_dir)
-        slot = self._slot(self.slot_key(name))
-        if not slot.empty and not slot.unreadable:
-            self._retire(
-                slot,
-                "superseded",
-                reason=f"replaced by a plan from run {self.run_id}",
-            )
+        for slot in self._slots(name):
+            if not slot.empty and not slot.unreadable:
+                self._retire(
+                    slot,
+                    "superseded",
+                    reason=f"replaced by a plan from run {self.run_id}",
+                )
         options = self.app_state.terraform_options
         ttl = parse_duration(getattr(options, "plan_ttl", None) or 0)
         if self._provenance is None:
@@ -558,11 +604,10 @@ class S3Handler(BaseHandler):
         with self._lock:
             slot = self._plans.pop(name, None)
         if slot is None:
-            pointer = self.slot_key(name)
             try:
-                slot = self._slot(pointer)
+                slot = self._current(name)
             except HandlerError as e:
-                raise PlanRefusedError(f"saved plan in {pointer}: {e}")
+                raise PlanRefusedError(f"saved plan of {name}: {e}")
         if slot.unreadable:
             raise PlanRefusedError(f"saved plan {slot.key} has an unreadable manifest")
         if slot.empty:
