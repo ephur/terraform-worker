@@ -1,4 +1,4 @@
-# Unreleased
+# 1.2.0 (2026-12-15)
 
 ## Breaking changes
 - Reads run records from `_tfworker/history/YYYY/MM/runs/`, plan records from `_tfworker/history/YYYY/MM/plans/<definition>/<plan_id>/manifest.json` and status snapshots from `_tfworker/live/status/`, the worker's new layout (#408). Plan actions tag the records and index entries they write, which needs `s3:PutObjectTagging`. Records only at the old keys are no longer read: the first reconcile after upgrading drops the runs and status it held for them, and a deployment's history shows again once its objects are at the new keys. Events from an older worker name keys it never wrote, so the next reconcile drops those runs too; upgrade the worker and the console together. A run or plan event whose id is not a ULID is refused.
@@ -17,7 +17,7 @@
 - An unquoted date or timestamp in a trigger message template (YAML reads `2026-12-05` as a date) is sent as its ISO 8601 string, such as `"2026-12-05"` or `"2026-12-05T10:30:00+00:00"`, instead of being refused with "quote dates and times" (#386). A timestamp without a zone is sent without an offset.
 
 ## Tooling
-- The console now requires `terraform-worker>=2.2.0rc1,<3`, for the bucket layout in `tfworker.report.layout` (#408, #432).
+- The console now requires `terraform-worker>=2.2.0,<3`, for the bucket layout in `tfworker.report.layout` (#408, #432).
 
 # 1.1.0 (2026-12-07)
 
