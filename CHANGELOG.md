@@ -10,7 +10,7 @@
 - History objects are tagged `tfworker-retention=history` (#408), so one tag-filtered lifecycle rule per bucket sets how long history is kept across every deployment prefix, and pending plan index entries, saved plan files and slot pointers `tfworker-retention=plan`, so a rule can remove any a killed run left behind; see "Retention" in docs/reporting.md. Tagging needs `s3:PutObjectTagging`; without it the worker logs a warning and writes the object untagged.
 
 ## Bug fixes
-- `migrate_bucket_layout.py --delete-orphans` also deletes the `terraform.log` beside each saved plan without a slot pointer, and a `terraform.log` that an earlier run left with neither a plan nor a pointer, so no folder is left holding only a log (#434). Without the flag both are listed as kept.
+- `migrate_bucket_layout.py --delete-orphans` also deletes the `terraform.log` beside each saved plan without a slot pointer, and a `terraform.log` left with neither a plan nor a pointer in a folder where workers saved plans (#434). Without the flag both are listed as kept.
 - The S3 backend no longer lists every object under the deployment prefix (#423). That prefix also holds run records, plan manifests and saved plans, so on a large deployment `worker plans gc`, `list` and `discard`, and every `worker terraform` run, spent minutes or longer listing before doing anything, with nothing logged. `--backend-use-all-remotes` now checks each configured definition's state with one HEAD request, in parallel. Hooks read a remote's state directly, so `TF_REMOTE_*` also finds state created after the run started and renders `{deployment}` in `--backend-prefix` like the rest of the backend. `worker plans gc` checks and reads state with the same code as the backend.
 
 ## Tooling

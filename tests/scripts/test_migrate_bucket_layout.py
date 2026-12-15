@@ -288,6 +288,56 @@ def test_dry_run_lists_orphan_logs_without_deleting(old):
     assert {f"{P}/web/terraform.tfplan", f"{P}/web/terraform.log"} <= keys(old)
 
 
+def test_logs_outside_orphan_plan_folders_are_left(old):
+    kept = {
+        f"{P}/terraform.log",
+        f"{P}/net/debug/2026/terraform.log",
+        f"{P}/run-8/dns/terraform.log",
+        f"{P}/run-8/dns/terraform.tfplan.manifest.json",
+    }
+    for key in kept:
+        put(old, key)
+    lines = run(old, delete_orphans=True)
+    assert kept <= keys(old)
+    assert not [line for line in lines if any(key in line for key in kept)]
+
+
+def test_orphans_are_gone_after_one_run(old):
+    put(old, f"{P}/run-5/api/terraform.log", "left by an earlier run")
+    run(old, delete_orphans=True)
+    lines = run(old, delete_orphans=True)
+    assert not [line for line in lines if "without a" in line]
+
+
+def test_dry_run_lists_lone_logs(old):
+    put(old, f"{P}/run-5/api/terraform.log", "left by an earlier run")
+    lines = run(old, delete_orphans=True, dry_run=True)
+    assert (
+        f"delete {P}/run-5/api/terraform.log: plan log without a plan or a slot"
+        in lines
+    )
+    assert f"{P}/run-5/api/terraform.log" in keys(old)
+
+
+def test_orphans_given_a_slot_meanwhile_are_left(old):
+    lines = []
+    m = migrate.Migration(old, BUCKET, P, delete_orphans=True, out=lines.append)
+    verify = m._verify
+
+    def worker_saves_a_plan():
+        verify()
+        put(old, f"{P}/web/terraform.tfplan.manifest.json", "pointer")
+
+    m._verify = worker_saves_a_plan
+    m.run()
+    assert {f"{P}/web/terraform.tfplan", f"{P}/web/terraform.log"} <= keys(old)
+    assert (
+        f"left {P}/web/terraform.tfplan: changed meanwhile; run the script again"
+        in lines
+    )
+    assert not [line for line in lines if line.startswith(f"delete {P}/web/")]
+
+
 def test_failed_deletes_fail_the_run(old, monkeypatch):
     status_key = f"{ROOT}/status/net.json"
     monkeypatch.setattr(

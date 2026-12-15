@@ -24,8 +24,11 @@ Records of plans still pending or applying are listed and left. A
 `terraform.tfplan` without a slot pointer, saved by a worker older than 2.0, is
 listed, and deleted with the `terraform.log` beside it only with
 --delete-orphans; a 2.x worker would apply it without the apply gate. A
-`terraform.log` with neither a plan nor a slot pointer beside it, left by an
-earlier --delete-orphans, is treated the same way.
+`terraform.log` with neither a plan nor a slot pointer beside it, in a folder
+where workers saved plans (`<definition>/` or `<run_id>/<definition>/` below the
+prefix), is treated the same way: a worker or an earlier --delete-orphans
+removed its plan. Each orphan's folder is checked for a slot pointer again just
+before it is deleted.
 
 Every copy is checked before any old key is deleted, and status snapshots are
 written and deleted conditionally, so the script can run while workers run, and
@@ -164,7 +167,7 @@ class Migration:
                 self.orphans[found[PLAN]] = "saved plan without a slot"
                 if LOG in found:
                     self.orphans[found[LOG]] = "log of a saved plan without a slot"
-            else:
+            elif self._plan_folder(found[LOG]):
                 self.orphans[found[LOG]] = "plan log without a plan or a slot"
         self._verify()
         self._delete()
@@ -333,7 +336,24 @@ class Migration:
                 + ", ".join(wrong)
             )
 
+    def _plan_folder(self, key: str) -> bool:
+        """Whether `key` is in a folder where workers saved plans."""
+        return 1 <= key[len(self.prefix) + 1 :].count("/") <= 2
+
+    def _recheck_orphans(self) -> None:
+        """Drop orphans whose folder got a slot pointer since the listing."""
+        folders: Dict[str, bool] = {}
+        for key in list(self.orphans):
+            folder = key.rpartition("/")[0]
+            if folder not in folders:
+                folders[folder] = self._size(f"{folder}/{POINTER}") is not None
+            if folders[folder]:
+                del self.orphans[key]
+                self._leave(key, "changed meanwhile; run the script again")
+
     def _delete(self) -> None:
+        if self.delete_orphans and not self.dry_run:
+            self._recheck_orphans()
         for key, why in self.orphans.items():
             verb = "delete" if self.delete_orphans else "orphan, kept"
             self.out(f"{verb} {key}: {why}")
